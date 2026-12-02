@@ -1,0 +1,202 @@
+# Yedi Tepe — Yol Haritası (İstanbul → Türkiye)
+
+Bu liste adım adım işlenir. Her madde bitince işaretlenir.
+
+## Çalışma kuralları
+- Her adım kendi dalında (`fix/...`, `feat/...`) yapılır. `main` dalına doğrudan dokunulmaz.
+- **Commit, push ve Vercel'e gönderim yalnızca açık onayla yapılır.**
+- Her adım bitince 8 test karesiyle önce/sonra karşılaştırması yapılır (aşağıda).
+- Bir adım bitmeden sonrakine geçilmez. Kullanıcı bakıp onay verir.
+
+## Görsel test (adım 0.3'te kuruldu)
+1. `npx vite --port 5173`, tarayıcıda `http://localhost:5173`
+2. Konsolda: `await __yt.boot(); await __yt.shotAll('once')` → `.shots/once/` (8 kare, ≈12 sn, 1280×720)
+3. Değişikliği yap, sayfa yenilenince: `await __yt.boot(); await __yt.shotAll('sonra')`
+4. `node scripts/compare-shots.mjs once sonra` → tablo + `.shots/fark-once-sonra/` (sol önce, orta sonra, sağ fark)
+- Taban gürültüsü (kod değişmeden iki tur): kare başına %0–1 değişen piksel. **%1 üstü gerçek farktır.**
+- Noktalar `src/dev/shots.js` → `SHOTS`. Tek nokta: `await __yt.shot('levent', 'deneme')`.
+- Çekim sırasında saat, bulutlar ve su sabitlenir; otomatik gölge kapatma devre dışıdır. Sayfa arka plandayken de çalışır.
+
+---
+
+## Faz 0 — İstanbul'u cilala (genişlemeden önce)
+
+Buradaki sorunlar genişleyince milyonlarca binada tekrarlanacak, o yüzden önce bunlar.
+
+### 0.1 Pencere ve cephe karıncalanması ✅ (yapıldı, commit edilmedi)
+- [x] Neden: bina tohum değeri (`vF`) enterpolasyonla geliyordu, hash fonksiyonu küçük hataları büyütüp piksel piksel farklı stil seçtiriyordu.
+- [x] Düzeltme: `src/gfx/materials.js` içinde `vF` → `flat varying` (2 satır).
+- [x] Kadıköy'de önce/sonra doğrulandı, konsol temiz.
+- [ ] Kullanıcı onayıyla commit (dal: `fix/pencere-karincalanma`).
+
+### 0.2 Aynı hatanın başka yerlerde olup olmadığını kontrol et ✅ (yapıldı, commit edilmedi)
+- [x] `src/farCity.js`: `vSeed` aynı hatayı taşıyordu. Yalnızca gece ışıklı pencereleri etkiliyordu (uzak silüette tuz-biber gibi tek piksel ışıklar). `flat` yapıldı.
+- [x] Tüm `varying`'ler tarandı. Başka etkilenen yok: `vPave`, `vA`, `vGW` yumuşak geçiş için, hash'e girmiyor.
+- [x] Gece, 140 m yükseklikten Kadıköy'den doğuya bakarak önce/sonra karşılaştırıldı. Konsol temiz.
+- Aynı dalda (`fix/pencere-karincalanma`), çünkü aynı hata ailesi.
+
+### 0.3 Görsel test noktaları ve karşılaştırma aracı ✅ (yapıldı, commit edilmedi)
+- [x] 8 nokta: Sultanahmet, Galata Köprüsü, Kadıköy sokak, Kadıköy gece silüeti, 15 Temmuz, Levent, Bağcılar, Beykoz (Adalar yerine gece silüeti alındı, 0.2'yi test ediyor).
+- [x] `src/dev/shots.js` (yalnızca `npm run dev`), `vite.config.js` (kareleri diske yazan, yalnızca dev sunucusunda çalışan eklenti), `scripts/compare-shots.mjs`, `main.js` DEV bloğuna `boot`, `freezeTime`, `renderNow`, `freezePerf`. `.shots/` git dışı.
+- [x] Oyun koduna tek etki: `main.js` animasyon döngüsünde `frozenElapsed` (normalde `null`, davranış değişmez). Yayın derlemesinde araçtan iz olmadığı doğrulandı.
+- [x] 8 kare ≈12 sn. Taban gürültüsü %0–1.
+- Kareler çekilirken fark edilenler (0.7 için): Sultanahmet meydanı sıradan apartmanlarla dolu; Levent gökdelen camları düz desen.
+- Dal: `fix/pencere-karincalanma` üzerinde. Commit'te ayrı commit olarak (`test: görsel test kareleri aracı`) ayrılabilir.
+
+### 0.4 Hızlı seyahat dar sokağa bırakmasın ✅ (yapıldı, commit edilmedi)
+- [x] Neden: en yakın yol seçiliyordu (servis aralıkları dahil). Ayrıca OSM'de "cadde/sokak" olup 2,8–3,8 m girilmiş yollar vardı (Kapalıçarşı, Galata, Karaköy, Maltepe).
+- [x] Düzeltme: `world.js` → `findSpawnRoad`: puan = uzaklık + ceza. Cezalar: servis yolu +150, <4 m +200, <5,5 m +80, iki yanı bina +60, iki yönde de 40 m'den kısa +100. Otoyol cezasız (15 Temmuz noktası köprünün kendisi).
+- [x] `main.js` → `resolveFastTravel`: önü 30 m'de bitiyorsa (4 m'den dar devamlar sayılmaz) araç yolun açık tarafına döner. Bulunamazsa eski davranış.
+- [x] Test aracı: `await __yt.checkTravel('etiket')` → 38 noktanın her birine gider, yol sınıfı/genişlik/uzaklık/yan binaları ölçer, araç görüntüsünü kaydeder.
+- [x] Sonuç: sorunlu nokta 14/38 → 0/38. Ortalama uzaklık 35 m → 59 m (en fazla 235 m, Haydarpaşa). Karşılaştırma: `.shots/hizli-seyahat-ONCE.png` / `SONRA.png`.
+- Kalan küçükler: Süleymaniye'de araç T kavşağında binaya bakıyor (dönülebilir). Haydarpaşa istasyonun arka yolunda. Gerekirse nokta koordinatları (`landmarks.js` → `FAST_TRAVEL_SPOTS`) elle düzeltilebilir.
+
+### 0.5 Performans ölçümü ✅ (yapıldı, commit edilmedi)
+- [x] Yöntem: FPS sayacı yerine her karenin GPU süresi (WebGL zamanlayıcı sorgusu) ve CPU süresi. Tarayıcının kare sınırından (panel, vsync, arka plan) bağımsız. "En fazla FPS" = 1000 / max(GPU, CPU). 1920×1080 gerçek piksel, RTX 3050 Laptop.
+- [x] Araç: `await __yt.profile('etiket')` → `.shots/perf/<etiket>.json` (≈72 sn). `main.js` döngüsü adlandırılmış `frame` fonksiyonu oldu (davranış aynı).
+- [x] Ölçüm gürültüsü: aynı noktada iki ölçüm arası ±1 ms. 1 ms altı farklar anlamsız.
+
+Kalite × nokta (GPU ms / CPU ms → en fazla FPS):
+
+| Nokta | Yüksek | Orta | Düşük | Üçgen (yüksek) |
+|---|---|---|---|---|
+| Sultanahmet | 13,4 / 12,1 → 74 | 14,1 / 12,3 → 71 | 9,6 / 7,7 → 104 | 10,0 M |
+| Galata Köprüsü | 11,7 / 11,3 → 86 | 10,9 / 9,8 → 92 | 7,7 / 5,2 → 130 | 8,3 M |
+| Kadıköy sokak | 13,5 / 4,5 → 74 | 14,9 / 5,5 → 67 | 10,0 / 4,1 → 100 | 10,4 M |
+| Kadıköy gece | 15,5 / 5,6 → 65 | 14,4 / 5,8 → 69 | 10,5 / 4,3 → 96 | 10,7 M |
+| 15 Temmuz | 12,4 / 5,9 → 81 | 12,2 / 4,6 → 82 | 8,3 / 3,9 → 121 | 10,4 M |
+| Levent | 15,0 / 4,3 → 67 | 15,4 / 5,0 → 65 | 10,2 / 4,2 → 98 | 13,6 M |
+| **Bağcılar** | **19,5** / 5,1 → **51** | **19,9** / 5,8 → **50** | 12,8 / 4,1 → 78 | **18,3 M** |
+| Beykoz | 12,9 / 3,2 → 78 | 10,7 / 3,0 → 94 | 7,1 / 2,1 → 140 | 8,2 M |
+
+Bulgular:
+- **Orta ayar yüksekle aynı.** Orta yalnızca SSR'ı kapatıp MSAA'yı 2'ye indiriyor, ikisi de neredeyse bedava. Ayar şu an anlamsız.
+- **Son işlem efektleri neredeyse bedava.** AO, SSR, bloom, ışık huzmesi ve MSAA'yı tek tek kapatmak ±1 ms içinde, gürültü düzeyinde.
+- **En pahalı 3 kalem:**
+  1. **Sahne geometrisi ve cephe gölgelendiricisi:** gölgesiz ve trafiksiz bile ~10 ms GPU. Bağcılar'da 18 M üçgen. Gölgelendiricinin payı henüz ayrıca ölçülmedi.
+  2. **Gölgeler:** üçgenlerin yaklaşık yarısı gölge geçişinde (10,6 M → 5,1 M). Maliyet 1,6–2,5 ms GPU ve Sultanahmet'te 6 ms'ye kadar CPU (1.676 → 1.150 çizim çağrısı). 4096 → 2048 harita fark etmiyor.
+  3. **Trafik ve yayalar:** 1,2–1,7 ms GPU, 1,6–3,2 ms CPU.
+- 60 FPS için bütçe 16,7 ms. Bağcılar dışında her nokta sınırın üstünde, ama payı dar (65–90 FPS üst sınır). Bağcılar yüksek ve orta ayarda 50 FPS'te kalıyor.
+
+### 0.6 Performans iyileştirme (0.5'in sonucuna göre) — devam ediyor
+- [x] Ölçüldü (`__yt.breakdown(nokta, {hide})`: kare içi her render çağrısının GPU süresi, istenen nesne grubunu gizleyerek):
+  - Bağcılar'da 18,6 ms'nin 15,8 ms'si ana sahne geçişi (gölge dahil). Son işlem, bulut ve atmosfer toplam ~2,7 ms.
+  - Çözünürlük 1080p → 720p (%56 daha az piksel) GPU'yu yalnızca %5–22 düşürüyor: piksel boyama darboğaz değil.
+  - Cephe gölgelendiricisi darboğaz değil: cepheleri gizlemek süreyi düşürmüyor.
+  - Sokak eşyası, balkon, park etmiş araba ve lambalar gizlenince ana geçiş −3,3 ms. En büyük kalem.
+  - Bağcılar'daki üçgenlerin kaynağı: balkonlar 2,75 M (hepsi gölge düşürüyor, gölge üçgenlerinin ~%70'i), uzak şehir kutuları 2,1 M (171 bin kutu, gölgesiz), park etmiş arabalar 1,5 M, lambalar 0,7 M.
+- [x] **Balkonlar:** karo başına tek parça yerine 250 m'lik parçalar. Ekran dışı parçalar çizilmiyor, gölgeyi yalnızca 200 m içindekiler düşürüyor. Sonuç: Bağcılar üçgen 18,3 → 13,9 M, GPU ~19,5 → ~18,3 ms. 15 Temmuz ~12,4 → ~10,9 ms. Levent ~15,0 → ~14,1 ms. Görüntü farkı yok (8 karede ≤ %0,4).
+  - Not: 125 m'lik parçalar denendi. Çizim çağrısı 9 → 188'e çıktı ve kazancı yedi. 250 m dengeli.
+- [x] Denendi, etkisiz, geri alındı: en dış halkada (500 m – 1,25 km) küçük eşyaları gizlemek. Çizim çağrısı değişmedi.
+- [x] Ölçüm güvenilirliği: aynı kodla iki ölçüm çoğu noktada < 0,5 ms farklı, ama ara sıra 2–3 ms sapma oluyor. 1 ms'lik kazançlar için en az iki ölçüm gerekli.
+- [ ] **Hâlâ hedefte değil:** Bağcılar yüksek/orta ~18 ms (≈55 FPS).
+- [ ] Sıradaki: "Orta" ayarı anlamlı yap. Gerçekten pahalı olan kalemleri azaltsın, son işlem efektlerini değil: park etmiş araba ve balkon mesafesi (3×3 karo → yakın çevre), gölge mesafesi (gölge kamerası 420 m → daha kısa), uzak şehir kutu yoğunluğu, trafik ve yaya yoğunluğu. "Yüksek" bugünkü görüntüyü korur.
+- [ ] Hedef: orta ayarda 1080p'de her test noktasında en az 16,7 ms altı (60 FPS), Bağcılar dahil. Her değişiklikten sonra `profile` + `shotAll` ile görüntü kaybı kontrolü.
+
+### 0.6b Araç içi (birinci şahıs) kamera ✅ (kullanıcı isteği, yapıldı, commit edilmedi)
+- [x] Eski hâli: V ile "Sürücü / Birinci Şahıs" vardı ama kamera dış modelin kabuğunun içine giriyordu (kaput yok, ızgaranın arkası, havada direkler).
+- [x] `src/cockpit.js`: birinci şahısta dış model gizlenir, aracın ölçülerinden (L/W/H) kokpit üretilir. İçinde: aracın renginde kaput, gösterge paneli, hız ve devir göstergeleri (tuvale çizilir, gece aydınlatmalı), direksiyonla dönen direksiyon simidi, ön ve orta direkler, tavan, güneşlikler, ayna.
+- [x] Kokpit gövdeye bağlı: viraj ve frende yalpalama hissedilir. Fare ile etrafa bakılır, C ile arkaya.
+- [x] Otomobil, minibüs (Transit/Vito/Doblo/ambulans: kısa kaput), otobüs ve kamyonet (kabinli, yüksek göz) ayrı oranlarla.
+- [x] Birinci şahısta kameranın yakın kırpma düzlemi 0,4 → 0,12 m (kokpit gözden ~0,3 m'de). Diğer modlarda eskisi gibi.
+- [x] Test: taksi, otobüs, Transit, spor araba, gece. Takip kamerasına dönüşte dış model geri geliyor. `.shots/kokpit-araclar.png`.
+- [ ] Bilinen eksikler: arkaya bakınca (C) arka koltuk/cam yok; ayna gerçek yansıma göstermiyor (pahalı); birinci şahısta aracın kendi gölgesi düşmüyor. Elle sürüşte hissi senin denemen lazım.
+
+### 0.7 Binaların tekdüzeliği
+- [ ] Mevcut stil sayısını çıkar (`world.js` ≈ satır 625–645: `seed`, `st`, kolon genişliği, kat sayısı) ve gölgelendiricideki stil dallarını (`style < 0.5 … > 3.5`) listele.
+- [ ] Sultanahmet, Kadıköy ve Bağcılar'dan gerçek fotoğraflara göre eksik cephe tiplerini belirle. Örnekler: cumbalı ahşap ev, 70'ler betonarme apartman, yeni rezidans, gecekondu.
+- [ ] Yeni stillerin her birini ayrı bir alt adım olarak ekle. Her biri için OSM etiketinden (`building:levels`, `building`, yapım yılı varsa) seçim kuralı yaz.
+- [ ] Çatı çeşitliliği: kiremit / düz / teras oranlarını semte göre ayarla.
+- Bitti sayılır: Aynı sokaktaki bitişik binalar birbirinin kopyası gibi görünmüyor. 0.3 karelerinde fark açıkça görülüyor.
+
+### 0.8 Faz 0 kapanışı
+- [ ] Tüm Faz 0 dallarını kullanıcı onayıyla birleştir.
+- [ ] Kullanıcı onayıyla Vercel'e gönder.
+
+---
+
+## Faz 1 — Altyapı: haritanın büyüyebilmesi
+
+Amaç: İstanbul'un görüntüsü hiç değişmeden, sistemin 1.600 km'lik bir ülkeyi taşıyabilir hale gelmesi.
+
+### 1.1 Mevcut boru hattını belgeleyip ölç
+- [ ] `scripts/build-tiles.mjs` adımlarını çıkar: PBF okuma → yollar → binalar (OSM + Microsoft) → DEM → karolar → `far.bin`, `farb/`, `lines.json`, `bridges.json`, `index.json`, `map_overview.json`, `overview.png`.
+- [ ] Kaynak verileri yeniden indir (`.cache/` depoda yok): İstanbul PBF, Terrarium DEM z14, Microsoft bina verisi. Hangi URL'den, ne boyutta, kaydet.
+- [ ] Mevcut çıktıyı birebir yeniden üretebildiğini doğrula (dosya dosya karşılaştır).
+- Bitti sayılır: Tek komutla bugünkü `public/tiles` aynen üretilebiliyor. Bu yapılmadan hiçbir şeye dokunulmaz.
+
+### 1.2 Kayan merkez (floating origin)
+- [ ] Sorun: `config.js` → tek `ORIGIN` (Sultanahmet), düz projeksiyon (`MX`, `MZ` sabit). Yüzlerce km uzakta float32 hassasiyeti bozulur (titreme) ve `cos(lat)` sabit olduğu için mesafeler kayar.
+- [ ] Dünya koordinatını "bölge + yerel ofset" olarak tut. Oyuncu belli bir mesafeyi (ör. 2 km) aşınca sahneyi kaydır.
+- [ ] Kayma noktalarını bul ve uyarlamak için listele: `toXZ`/`toLatLon` kullanan her yer, gölgelendiricilerdeki `vGW` tabanlı desenler (dünya koordinatına bağlı gürültü kaymasın), gölge haritası, lamba haritası (`createLampMap`), okyanus, bulutlar, trafik/yaya/tramvay/vapur konumları.
+- [ ] Test: İstanbul'da 30 km sürüş, sahne kayması anında görsel sıçrama olmamalı.
+- Bitti sayılır: İstanbul aynı görünüyor, oyuncu kaydırmalardan haberdar olmuyor.
+
+### 1.3 Ülke çapında karo adresleme
+- [ ] Şu an karo anahtarı `tx_tz` ve tek bir `index.json` tüm karoları listeliyor (İstanbul'da 7.140 karo). Türkiye'de milyonlarca karo olur, tek liste olmaz.
+- [ ] Hiyerarşik dizin: ülke → bölge (ör. 32×32 km) → karo. Bölge dizinleri ihtiyaç oldukça yüklensin.
+- [ ] Karo koordinatlarını küresel bir projeksiyona bağla (ör. tüm Türkiye için tek bir TM/UTM benzeri projeksiyon).
+- Bitti sayılır: İstanbul yeni adreslemeyle aynen yükleniyor.
+
+### 1.4 Bölge bölge karo üretimi
+- [ ] Üretici şu an tüm PBF'yi belleğe alıyor (5,2 milyon nokta sınırı). Türkiye PBF'si için bu imkânsız.
+- [ ] `osmium extract` ile bölge kesimi + bölge başına üretim. Bölge sınırlarında yol ve binaların kesintisiz eklenmesi (kenar payı ile üret, karoya kırp).
+- [ ] Bellek sınırı: her bölge 4 GB altında üretilebilmeli.
+- Bitti sayılır: İstanbul iki bölgeye bölünerek üretildiğinde, tek parça üretimle aynı karoları veriyor.
+
+### 1.5 Uzak arazi ve uzak bina katmanı (LOD)
+- [ ] `far.bin` tek dosya, tüm İstanbul. Ülke için seviyeli (LOD) uzak arazi gerekli: yakında detaylı, uzakta kaba.
+- [ ] `farb/` uzak bina kütleleri için de aynı mantık.
+- Bitti sayılır: Bir tepeden bakınca ufka kadar arazi görünüyor, bellek sabit kalıyor.
+
+### 1.6 Karoları Vercel dışında barındırma
+- [ ] Seçenekleri karşılaştır (Cloudflare R2, S3 + CDN, vb.): maliyet, bant genişliği, CORS. Karar kullanıcının.
+- [ ] Karo adresini yapılandırılabilir yap (`BASE_URL` yerine ayrı bir `TILE_URL`).
+- [ ] Sıkıştırma: karolar şu an JSON (172 MB). İkili formata geçişi ve boyut kazancını ölç.
+- Bitti sayılır: Oyun Vercel'den, karolar ayrı servisten geliyor, İstanbul aynı çalışıyor.
+
+### 1.7 İstanbul'a özel içeriği veriye dönüştür
+- [ ] Şu an koda gömülü: semtler (`config.js` NB listesi), anıtlar (`landmarks.js`), camiler (`mosques.js`), meydanlar (`squares.js`), vapurlar (`ferries.js`), köprüler.
+- [ ] Bunları şehir başına veri dosyalarına taşı (ör. `cities/istanbul.json`). Kod genel kalsın.
+- Bitti sayılır: İstanbul aynı görünüyor ama özel içerik koddan değil veriden geliyor.
+
+---
+
+## Faz 2 — İlk genişleme: Gebze–İzmit
+
+Kartal'dan doğuya kesintisiz sürüş, altyapının gerçek testi.
+
+- [ ] 2.1 Kocaeli (Gebze → İzmit) bölgelerini üret.
+- [ ] 2.2 Kartal → Gebze → İzmit kesintisiz sürüş testi (D-100 ve TEM).
+- [ ] 2.3 Semt listesi ve hızlı seyahat noktaları (Gebze, Darıca, Dilovası, Körfez, İzmit merkez).
+- [ ] 2.4 Osmangazi Köprüsü (özel model gerekir).
+- [ ] 2.5 Performans: 0.5'teki ölçümü yeni bölgelerde tekrarla.
+- Bitti sayılır: Sultanahmet'ten İzmit'e durmadan sürülebiliyor.
+
+## Faz 3 — Marmara
+
+- [ ] 3.1 Yalova, Bursa, Sakarya, Tekirdağ, Kırklareli, Edirne, Çanakkale, Balıkesir (her biri ayrı adım).
+- [ ] 3.2 Çanakkale Köprüsü, feribot hatları (Yalova, Eskihisar–Topçular, Bandırma).
+- [ ] 3.3 Her ilde önce sürülebilirlik, sonra özel içerik.
+
+## Faz 4 — Büyük şehirlerin özel içeriği
+
+- [ ] Ankara, İzmir, Antalya, Bursa, Konya, Adana, Gaziantep, Trabzon, Eskişehir, Kayseri (her biri ayrı adım).
+- [ ] Her şehir için: semtler, 5–15 simge yapı, meydanlar, toplu taşıma hatları.
+
+## Faz 5 — Şehirlerarası ağ ve kırsal
+
+- [ ] Otoyol ve devlet yolları ağı.
+- [ ] Kırsal için daha düşük ayrıntı seviyesi: tarla, orman, köy kümeleri.
+- [ ] Sürüş mesafeleri için hızlı seyahat ve şehirler arası yolculuk tasarımı (gerçek ölçekte İstanbul–Ankara saatler sürer).
+
+## Faz 6 — Kalan bölgeler
+
+- [ ] Ege, Akdeniz, İç Anadolu, Karadeniz, Doğu ve Güneydoğu Anadolu (bölge bölge).
+
+---
+
+## Açık kararlar (kullanıcının)
+- Karoların barındırılacağı servis ve bütçe (1.6).
+- Kırsalda ne kadar ayrıntı istendiği (Faz 5).
+- Gerçek ölçek mi, kısaltılmış mesafeler mi (Faz 5).

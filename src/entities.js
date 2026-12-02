@@ -46,6 +46,7 @@ export function createPlayerCar(scene, style = 'taxi') {
   const MAT = { paint: paintMat, detail: detailMat, glass: glassMat, head: headMat, tail: tailMat };
 
   let wheels = [], doors = {}, extras = [], model = null, spec = null, token = 0;
+  let exterior = true; // birinci şahısta dış model gizlenir (kokpit çizilir)
   const headLight = new THREE.SpotLight(0xfff1cf, 0, 95, 0.54, 0.65, 1.1);
   headLight.position.set(0, 0.85, 2.2);
   const headTarget = new THREE.Object3D();
@@ -89,7 +90,9 @@ export function createPlayerCar(scene, style = 'taxi') {
       wheels.push({ pivot, spin, isFront: front });
     }
     chassis.add(model);
-    const add = (geo, mat, x, y, z) => { const m = new THREE.Mesh(geo, mat); m.position.set(x, y, z); m.castShadow = true; chassis.add(m); extras.push(m); return m; };
+    model.visible = exterior;
+    for (const w of wheels) w.pivot.visible = exterior;
+    const add = (geo, mat, x, y, z) => { const m = new THREE.Mesh(geo, mat); m.position.set(x, y, z); m.castShadow = true; m.visible = exterior; chassis.add(m); extras.push(m); return m; };
     if (spec.sign) {
       add(new THREE.BoxGeometry(0.66, 0.2, 0.24), signMat, 0, spec.H + 0.09, -0.15);
       if (t === 'taxi') for (const sx of [-1, 1]) for (let i = 0; i < 10; i++) add(new THREE.BoxGeometry(0.012, 0.07, 0.14), trimMat, sx * (spec.W / 2 + 0.004), 0.6 + (i % 2) * 0.07, -1.1 + i * 0.22);
@@ -104,6 +107,13 @@ export function createPlayerCar(scene, style = 'taxi') {
   const api = {
     root, chassis, headLight, type: typeOf(style), color: null, spec: null,
     setVehicle,
+    setExterior(on) {
+      if (on === exterior) return;
+      exterior = on;
+      if (model) model.visible = on;
+      for (const e of extras) e.visible = on;
+      for (const w of wheels) w.pivot.visible = on;
+    },
     openDoor(side, open) { doorAnim.target[side] = open ? 1 : 0; },
     updateVisuals(speed, steerAngle, braking, handbrake, headPower, dt, slip = 0) {
       const R = spec?.R || 0.33;

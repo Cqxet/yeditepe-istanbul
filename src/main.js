@@ -9,6 +9,7 @@ import { G, installGlobalPatch, loadMaterialTextures, createLampMap } from './gf
 import { LANDMARKS, setLandmarkNightGlow } from './landmarks.js';
 import { createWorld } from './world.js';
 import { createPlayerCar, createPlayerCharacter, createTrafficSystem, createTramSystem, createCityLife } from './entities.js';
+import { createCockpit } from './cockpit.js';
 import { createPeople } from './people.js';
 import { loadVehicles, specOf, typeOf, CATALOG } from './vehicleModels.js';
 import { createAudioSystem } from './audio.js';
@@ -65,6 +66,7 @@ applyGraphicsSettings();
 const lampMap = createLampMap();
 const world = createWorld(scene, textures, env.waterMat, createTrees());
 const playerCar = createPlayerCar(scene, settings.vehicleStyle);
+const cockpit = createCockpit(playerCar);
 const playerChar = createPlayerCharacter(scene);
 const traffic = createTrafficSystem(scene, world);
 const trams = createTramSystem(scene, world);
@@ -95,6 +97,7 @@ function applyTOD(idx, notify = false) {
   post.snapExposure();
 
   world.setLightingState(p.win, p.lamp, settings.lampHalos);
+  cockpit.setNight(p.win);
   setLandmarkNightGlow(p.lamp);
   if (ui) {
     ui.setTodLabel(p.name);
@@ -147,7 +150,8 @@ function resolveFastTravel() {
   const { x, z, viewX, viewZ, t } = pendingTp;
   const waited = performance.now() - t;
   if (!world.isReadyAt(x, z) && waited < 15000) return;
-  const road = world.findNearestRoad(x, z, 420, 3) || world.findNearestRoad(x, z, 1500, 4);
+  // en yakın değil en uygun yol (dar sokak/servis yolu/iki yanı bina cezalı), yoksa eskisi gibi en yakın
+  const road = world.findSpawnRoad(x, z, 420) || world.findNearestRoad(x, z, 1500, 4);
   if (!road) {
     // deniz ya da veri dışı: en yakın karaya dön
     pendingTp = null;
@@ -156,11 +160,16 @@ function resolveFastTravel() {
     footState.x = lastGood.x + 2; footState.z = lastGood.z; footState.y = lastGood.y;
     return;
   }
-  const [px, py, pz, rh, seg] = road;
+  const [px, py, pz, rh, seg, fwd, back] = road;
   // yol yönünü hedefe bakacak şekilde seç
   const toView = Math.atan2(viewX - px, viewZ - pz);
   let heading = rh;
   if (!seg.ow && Math.cos(toView - rh) < 0) heading = rh + Math.PI;
+  // önü 30 m içinde bitiyorsa ve arkası daha uzunsa yolun açık tarafına dön (çimene/duvara bakmasın)
+  if (fwd !== undefined && !seg.ow) {
+    const along = heading === rh, ahead = along ? fwd : back, behind = along ? back : fwd;
+    if (ahead < 30 && behind > ahead) heading += along ? Math.PI : -Math.PI;
+  }
   // sağ şeride al
   const off = seg.ow ? 0 : Math.min(2.2, seg.hw * 0.45);
   const cx = px - Math.cos(heading) * off, cz = pz + Math.sin(heading) * off;
@@ -823,7 +832,21 @@ function getActivePos() {
   return { x: footState.x, y: footState.y, z: footState.z, heading: footState.heading, speed: footState.speed };
 }
 
+// Kokpit görünümü açılıp kapanırken: dış model, kokpit ve yakın kırpma düzlemi (kokpit gözden ~0,3 m'de)
+let cockpitOn = false;
+const fpEuler = new THREE.Euler(), fpQuat = new THREE.Quaternion();
+function setCockpit(on) {
+  if (on === cockpitOn) return;
+  cockpitOn = on;
+  cockpit.setActive(on);
+  playerCar.setExterior(!on);
+  camera.near = on ? 0.12 : 0.4;
+  camera.updateProjectionMatrix();
+}
+
 function updateCamera(dt) {
+  const inCar = mode === 'car' && camMode === 2 && toolMode !== 3;
+  setCockpit(inCar);
   if (mode === 'freecam') {
     camera.position.set(freeCam.x, freeCam.y, freeCam.z);
     const lx = freeCam.x + Math.sin(freeCam.yaw) * Math.cos(freeCam.pitch) * 20;
@@ -856,6 +879,21 @@ function updateCamera(dt) {
   const lookBack = keys.KeyC ? Math.PI : 0;
   const yaw = p.heading + camYawOffset + lookBack;
   const fx = Math.sin(yaw), fz = Math.cos(yaw);
+
+  // Araç içi (sürücü koltuğu): dış model gizli, kokpit çizili. Kamera gövdeye bağlı (yalpalamayı hisseder).
+  if (inCar) {
+    cockpit.update(carState.speed, carState.steer, carState.rpm, performance.now());
+    const ch = playerCar.chassis;
+    ch.updateWorldMatrix(true, false);
+    camera.position.copy(cockpit.eye);
+    ch.localToWorld(camera.position);
+    // gövde yönü × bakış (fare ile çevrilebilir; C ile arkaya)
+    ch.getWorldQuaternion(camera.quaternion);
+    // varsayılan bakış ~6° aşağı: yol, kaput ve göstergeler birlikte görünsün
+    fpEuler.set(-(camPitch - 0.22) * 0.8 - 0.1, Math.PI + camYawOffset + lookBack, 0, 'YXZ');
+    camera.quaternion.multiply(fpQuat.setFromEuler(fpEuler));
+    return;
+  }
 
   // Dürbün veya 1. Şahıs kamera
   if (toolMode === 3 || camMode === 2) {
@@ -1000,11 +1038,12 @@ let frameNo = 0;
 let overviewSynced = false;
 let autoDowngraded = false;
 const perf = { t: 0, n: 0 };
+let frozenElapsed = null; // yalnızca geliştirme test kareleri için (bulut/su/rüzgâr sabit)
 
-renderer.setAnimationLoop((now) => {
+function frame(now) {
   const dt = Math.min(0.05, (now - last) / 1000);
   last = now;
-  const elapsed = now * 0.001;
+  const elapsed = frozenElapsed ?? now * 0.001;
 
   if (!overviewSynced && world.getOverview()) {
     ui.setOverview(world.getOverview());
@@ -1045,7 +1084,7 @@ renderer.setAnimationLoop((now) => {
   updateCamera(dt);
 
   // Güneş gölge kutusu & gökyüzü/Boğaz suyu güncellemesi
-  env.update(elapsed, dt, camera.position);
+  env.update(elapsed, frozenElapsed === null ? dt : 0, camera.position);
   if (frameNo++ % 10 === 0) { lampMap.update(active.x, active.z, world.getLoadedTiles().values(), world.getLampVersion()); world.updateGrass(camera.position.x, camera.position.z, settings.quality !== 'low'); }
 
   // Yavaş cihazlarda otomatik gölge optimizasyonu
@@ -1106,7 +1145,8 @@ renderer.setAnimationLoop((now) => {
   }
 
   post.render(scene, camera, elapsed, dt, sunDirV);
-});
+}
+renderer.setAnimationLoop(frame);
 
 // Geliştirme sürümünde test/inceleme kancası (üretim derlemesine girmez)
 if (import.meta.env.DEV) {
@@ -1124,5 +1164,31 @@ if (import.meta.env.DEV) {
     toggleVehicleMode, stepBoarding: (dt) => boarding && stepBoarding(dt), isBoarding: () => Boolean(boarding), playerCar, nearestEnterable,
     tunnel: () => pendingTunnel, resolveTunnel,
     isTraveling: () => Boolean(pendingTp),
+    // test kareleri için: düşük FPS'te gölgelerin kendiliğinden kapanmasını engelle
+    freezePerf: () => { autoDowngraded = true; },
+    freezeTime: (t) => { frozenElapsed = t; },
+    setCamMode: (m) => { camMode = m; },
+    // performans ölçümü için: tam oyun karesi (simülasyon + çizim) ve kalite ayarlarını uygula
+    frame, applyGraphicsSettings, sun,
+    pauseLoop: (on) => renderer.setAnimationLoop(on ? null : frame),
+    // döngüyü beklemeden tek kare çiz (sayfa arka plandayken tarayıcı döngüyü neredeyse durdurur)
+    renderNow() {
+      const elapsed = frozenElapsed ?? performance.now() * 0.001;
+      placeCar(1 / 60);
+      updateCamera(1 / 60);
+      env.update(elapsed, 0, camera.position);
+      const a = getActivePos();
+      lampMap.update(a.x, a.z, world.getLoadedTiles().values(), world.getLampVersion());
+      post.render(scene, camera, elapsed, 1 / 60, sunDirV);
+    },
+    // açılış ekranını atlayıp oyunu başlat (test için)
+    async boot() {
+      if (playing) return true;
+      if (!bootReady) btnPlay.click();
+      while (!bootReady) await new Promise((r) => setTimeout(r, 200));
+      finishBoot();
+      return true;
+    },
   };
+  import('./dev/shots.js').then((m) => m.installShots(window.__yt));
 }

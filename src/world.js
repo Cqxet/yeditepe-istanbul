@@ -199,6 +199,19 @@ export function createWorld(scene, textures, waterMat, treeKit) {
     return mergeGeometries(parts, false);
   })();
   const balcMat = std({ roughness: 0.55, metalness: 0.15 });
+  // balkon parça boyu ve gölge düşürme mesafesi (m). Parça küçüldükçe gölge azalır ama çizim çağrısı artar:
+  // 125 m'de 3×3 karoda 188 çağrı oldu (bölmesiz 9), 250 m dengeli (en fazla 36)
+  const BALC_CELL = 250, BALC_SHADOW_R = 200;
+  // her karede: yalnızca kameraya yakın balkon parçaları gölge düşürür
+  function updateBalconyShadows(x, z) {
+    for (const t of loaded.values()) {
+      if (!t.balcMeshes) continue;
+      for (const m of t.balcMeshes) {
+        const c = m.boundingSphere.center;
+        m.castShadow = m.visible && Math.hypot(c.x - x, c.z - z) - m.boundingSphere.radius < BALC_SHADOW_R;
+      }
+    }
+  }
   sharedGeos.add(balcGeo);
   const veh = vehicleGeometries(); // uzak park araçları için düşük poligon
   for (const t of Object.values(veh)) for (const k of ['paint', 'detail', 'head', 'tail']) sharedGeos.add(t[k]);
@@ -1006,12 +1019,23 @@ export function createWorld(scene, textures, waterMat, treeKit) {
         for (let f = 0; f < nf && list.length < 2400; f++) list.push([bx, y0 + f * fh, bz, Math.atan2(nx, nz), bw * 0.94]);
       }
       if (list.length) {
-        const m = new THREE.InstancedMesh(balcGeo, balcMat, list.length), M = new THREE.Matrix4(), q = new THREE.Quaternion(), p = new THREE.Vector3(), s = new THREE.Vector3(), up = new THREE.Vector3(0, 1, 0);
-        list.forEach((e, i) => m.setMatrixAt(i, M.compose(p.set(e[0], e[1], e[2]), q.setFromAxisAngle(up, e[3]), s.set(e[4], 1, 1))));
-        m.castShadow = true; m.userData.cast = true; m.receiveShadow = true;
-        m.computeBoundingSphere();
-        d.balcMesh = m;
-        add(m);
+        // Karo 250 m'lik parçalara bölünür: ekran dışı parçalar çizilmez, gölgeyi yalnızca yakın parçalar düşürür
+        // (tek parça hâlinde 3×3 karodaki ~20 bin balkonun tamamı gölge haritasına giriyordu)
+        const cells = new Map();
+        for (const e of list) {
+          const ck = Math.floor((e[0] - d.ox) / BALC_CELL) * 64 + Math.floor((e[2] - d.oz) / BALC_CELL);
+          (cells.get(ck) || cells.set(ck, []).get(ck)).push(e);
+        }
+        const M = new THREE.Matrix4(), q = new THREE.Quaternion(), p = new THREE.Vector3(), s = new THREE.Vector3(), up = new THREE.Vector3(0, 1, 0);
+        d.balcMeshes = [];
+        for (const part of cells.values()) {
+          const m = new THREE.InstancedMesh(balcGeo, balcMat, part.length);
+          part.forEach((e, i) => m.setMatrixAt(i, M.compose(p.set(e[0], e[1], e[2]), q.setFromAxisAngle(up, e[3]), s.set(e[4], 1, 1))));
+          m.castShadow = false; m.receiveShadow = true;
+          m.computeBoundingSphere();
+          d.balcMeshes.push(m);
+          add(m);
+        }
       }
       d.balc = null;
     }
@@ -1114,7 +1138,7 @@ export function createWorld(scene, textures, waterMat, treeKit) {
     if (d.lineMesh) d.lineMesh.visible = dd <= 1;
     if (d.treeHi) { d.treeHi.visible = dd <= 0; d.treeLo.visible = dd > 0; }
     if (d.sqProps) d.sqProps.visible = dd <= 1;
-    if (d.balcMesh) d.balcMesh.visible = dd <= 1;
+    if (d.balcMeshes) for (const m of d.balcMeshes) m.visible = dd <= 1;
     const sh = dd <= 1;
     d.group.traverse((o) => { if (o.userData.cast) o.castShadow = sh; });
   }
@@ -1188,6 +1212,7 @@ export function createWorld(scene, textures, waterMat, treeKit) {
       }
       if (building.next().done) building = null;
     }
+    updateBalconyShadows(x, z);
     if (far) far.update(x, z);
   }
 
@@ -1339,6 +1364,47 @@ export function createWorld(scene, textures, waterMat, treeKit) {
     return best;
   }
 
+  // Hızlı seyahat için yol seç: en yakın değil, en uygun olan. Puan = uzaklık (m) + ceza.
+  // Servis yolu, dar yol ve iki yanı binayla kapalı yerler cezalandırılır; yaya yolları hiç seçilmez.
+  // Otoyol cezasız: köprü gibi noktalar (15 Temmuz) zaten otoyolun kendisi.
+  const SPAWN_PEN_K = [0, 0, 0, 150];
+  // s parçasında, node ucuna doğru (ucuna kalan mesafe d0) kaç metre sürülebilir yol var (en fazla max)
+  // 4 m'den dar devamlar sayılmaz (ör. Galata'da merdivenli Zürafa Sokağı)
+  function runLength(s, node, d0, max = 60) {
+    let len = d0, prev = s;
+    while (node && len < max) {
+      const next = node.nb.find((q) => q !== prev && q.k <= 3 && q.w >= 4);
+      if (!next) break;
+      len += next.len;
+      node = next.a === node ? next.b : next.a;
+      prev = next;
+    }
+    return len;
+  }
+  function findSpawnRoad(x, z, maxDist = 420) {
+    let best = null, bc = Infinity;
+    for (const t of loaded.values()) {
+      if (Math.abs(t.ox + TILE / 2 - x) > TILE / 2 + maxDist || Math.abs(t.oz + TILE / 2 - z) > TILE / 2 + maxDist) continue;
+      for (const s of t.segs) {
+        if (s.k > 3) continue;
+        const tt = clamp((x - s.ax) * s.dx + (z - s.az) * s.dz, Math.min(2, s.len / 2), Math.max(s.len - 2, s.len / 2));
+        const px = s.ax + s.dx * tt, pz = s.az + s.dz * tt;
+        const dd = Math.hypot(x - px, z - pz);
+        if (dd > maxDist) continue;
+        let cost = dd + SPAWN_PEN_K[s.k] + (s.w < 4 ? 200 : s.w < 5.5 ? 80 : 0);
+        if (cost >= bc) continue;
+        // yanlarda bina: yol kenarının 1,5 m dışı (sağ: (dz, -dx))
+        const py = s.ay + ((s.by - s.ay) * tt) / s.len, o = s.hw + 1.5;
+        if (hitsBuilding(px + s.dz * o, pz - s.dx * o, py + 1, true) && hitsBuilding(px - s.dz * o, pz + s.dx * o, py + 1, true)) cost += 60;
+        // iki yönde de kısa (kısa çıkmaz parça)
+        const fwd = runLength(s, s.b, s.len - tt), back = runLength(s, s.a, tt);
+        if (Math.max(fwd, back) < 40) cost += 100;
+        if (cost < bc) { bc = cost; best = [px, py, pz, Math.atan2(s.dx, s.dz), s, fwd, back]; }
+      }
+    }
+    return best;
+  }
+
   function collectSegments(x, z, radius, test) {
     const out = [];
     for (const t of loaded.values()) {
@@ -1407,7 +1473,7 @@ export function createWorld(scene, textures, waterMat, treeKit) {
   }
 
   return {
-    init, updateTiles, terrainHeightAt, roadAt, segAt, groundAt, streetNameAt, hitsBuilding, findNearestRoad, collectSegments, isReadyAt, nearestRoadDist,
+    init, updateTiles, terrainHeightAt, roadAt, segAt, groundAt, streetNameAt, hitsBuilding, findNearestRoad, findSpawnRoad, collectSegments, isReadyAt, nearestRoadDist,
     updateGrass, getLampVersion: () => lampVersion,
     addLoosePoly, removePoly, portals, onCarriageway, hitsProp,
     takeParked(rec) { rec.gone = true; takenParked.add(rec.key); if (rec.poly) removePoly(rec.poly); },

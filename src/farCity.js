@@ -36,14 +36,15 @@ export function createFarCity(scene, range, base) {
   blockMat.onBeforeCompile = (s) => {
     Object.assign(s.uniforms, uniforms);
     s.vertexShader = s.vertexShader
-      .replace('#include <common>', `#include <common>\n${maskFn}\nvarying vec3 vWP; varying float vUp; varying float vSeed;\nattribute vec3 roofCol; varying vec3 vRoof;`)
+      .replace('#include <common>', `#include <common>\n${maskFn}\nvarying vec3 vWP; varying float vUp; flat varying float vSeed;\nattribute vec3 roofCol; varying vec3 vRoof;`)
       .replace('#include <begin_vertex>', `#include <begin_vertex>
         vec4 wc = instanceMatrix * vec4(0.0, 0.0, 0.0, 1.0);
         if (tileLoaded(wc.xz) > 0.5) transformed = vec3(0.0, -1.0e4, 0.0);
         vWP = (instanceMatrix * vec4(position, 1.0)).xyz;
         vUp = normal.y; vSeed = fract(wc.x * 0.137 + wc.z * 0.213); vRoof = roofCol;`);
     s.fragmentShader = s.fragmentShader
-      .replace('#include <common>', `#include <common>\nvarying vec3 vWP; varying float vUp; varying float vSeed; varying vec3 vRoof; uniform float uNight;
+      // vSeed bina başına sabit: flat olmazsa enterpolasyon hatası h21'de büyür, gece ışıklı pencereler karıncalanır
+      .replace('#include <common>', `#include <common>\nvarying vec3 vWP; varying float vUp; flat varying float vSeed; varying vec3 vRoof; uniform float uNight;
         float h21(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }`)
       .replace('#include <color_fragment>', `#include <color_fragment>
         float winLit = 0.0;
