@@ -361,6 +361,98 @@ export function installShots(yt) {
         } else if (cmd === 'shots') {
           box.textContent = `RUNNING shotAll(${tag})...`;
           res.shots = await shotAll(tag);
+        } else if (cmd === 'taxi') {
+          box.textContent = `RUNNING taxi showcase(${tag})...`;
+          const restore = fixSize();
+          try {
+            yt.freezePerf();
+            await yt.playerCar.setVehicle('taxi');
+            const c = yt.carState, h = c.heading;
+            const fx = Math.sin(h), fz = Math.cos(h), rx = Math.cos(h), rz = -Math.sin(h);
+            // Korkuluktan şeridin ortasına çek (temiz vitrin kadrajı)
+            c.x += rx * 2.4; c.z += rz * 2.4;
+            yt.playerCar.root.position.set(c.x, c.y, c.z);
+            const lookCar = (ox, oy, oz, tx = 0, ty = 0.72, tz = 0) => {
+              const cx = c.x + rx * ox + fx * oz, cy = c.y + oy, cz = c.z + rz * ox + fz * oz;
+              const lx = c.x + rx * tx + fx * tz, ly = c.y + ty, lz = c.z + rz * tx + fz * tz;
+              const dx = lx - cx, dz = lz - cz;
+              yt.fly(cx, cy, cz, Math.atan2(dx, dz), Math.atan2(ly - cy, Math.hypot(dx, dz)));
+            };
+            // 1) Altın saat önden 3/4 yakın plan
+            yt.applyTOD(3);
+            yt.playerCar.updateVisuals(0, 0.35, false, false, 0.2, 0.016, 0);
+            lookCar(2.6, 1.45, 3.6, 0, 0.72, 0.15);
+            await frames(25);
+            await save(tag, 'front34', 'png', await grab());
+            // 2) Arkadan 3/4 yakın plan (fren lambaları açık)
+            yt.playerCar.updateVisuals(0, 0, true, false, 0.2, 0.016, 0);
+            lookCar(-2.5, 1.45, -3.5, 0, 0.72, -0.15);
+            await frames(20);
+            await save(tag, 'rear34', 'png', await grab());
+            // 3) Ön sol jant + fren diski + kırmızı kaliper yakın plan
+            yt.playerCar.updateVisuals(0, 0.22, false, false, 0, 0.016, 0);
+            lookCar(1.65, 0.48, 1.65, 0.74, 0.34, 1.35);
+            await frames(20);
+            await save(tag, 'wheel', 'png', await grab());
+            // 4) Gece önden 3/4 (farlar + yola düşen çift far huzmesi + ışıklı TAKSİ tepeliği)
+            yt.applyTOD(5);
+            yt.playerCar.updateVisuals(0, 0.25, true, false, 1.3, 0.016, 0);
+            yt.G.uHeadPow.value = 1.3;
+            lookCar(2.9, 1.55, 4.1, 0, 0.70, 0.4);
+            await frames(25);
+            await save(tag, 'night', 'png', await grab());
+            // 5) 1. şahıs kokpit kamerası (canlı taksimetre, krom direksiyon, kadran)
+            yt.applyTOD(3);
+            yt.setMode('car');
+            yt.setCamMode(2);
+            await frames(25);
+            await save(tag, 'cockpit', 'png', await grab());
+          } finally { restore(); }
+        } else if (cmd === 'fleet') {
+          box.textContent = `RUNNING fleet AAA showcase(${tag})...`;
+          const restore = fixSize();
+          const prevTraffic = yt.settings.trafficDensity;
+          try {
+            yt.freezePerf();
+            yt.settings.trafficDensity = 0;
+            const c = yt.carState, h = c.heading;
+            const fx = Math.sin(h), fz = Math.cos(h), rx = Math.cos(h), rz = -Math.sin(h);
+            c.x += rx * 2.4; c.z += rz * 2.4;
+            yt.playerCar.root.position.set(c.x, c.y, c.z);
+            yt.applyTOD(3);
+            const lookCar = (ox, oy, oz, tx = 0, ty = 0.72, tz = 0) => {
+              const cx = c.x + rx * ox + fx * oz, cy = c.y + oy, cz = c.z + rz * ox + fz * oz;
+              const lx = c.x + rx * tx + fx * tz, ly = c.y + ty, lz = c.z + rz * tx + fz * tz;
+              const dx = lx - cx, dz = lz - cz;
+              yt.fly(cx, cy, cz, Math.atan2(dx, dz), Math.atan2(ly - cy, Math.hypot(dx, dz)));
+            };
+            // 1) Önce katalogdaki TÜM 34 aracın hatasız yüklendiğini doğrula
+            const { CATALOG } = await import('../vehicleModels.js');
+            const allTypes = Object.keys(CATALOG);
+            const featured = ['bmw3', 'mercedes', 'togg', 'polis', 'polissuv', 'ambulans', 'bus', 'super', 'range', 'dolmus', 'tucson', 'ranger'];
+            let ok = 0;
+            for (const t of allTypes) {
+              box.textContent = `VERIFYING ${t} (${++ok}/${allTypes.length})...`;
+              await yt.playerCar.setVehicle(t);
+              yt.playerCar.updateVisuals(0, 0.25, false, false, 0.4, 0.12, 0);
+              if (featured.includes(t)) {
+                const sp = yt.playerCar.spec;
+                const d = Math.max(3.6, sp.L * 0.78);
+                const camH = Math.max(1.35, sp.H * 0.92);
+                const tgtY = sp.H * 0.48;
+                lookCar(d * 0.72, camH, d * 0.95, 0, tgtY, sp.L * 0.04);
+                await frames(14);
+                await save(tag, `${t}-front`, 'png', await grab());
+                yt.playerCar.updateVisuals(0, 0, true, false, 0.4, 0.12, 0);
+                lookCar(-d * 0.70, camH, -d * 0.95, 0, tgtY, -sp.L * 0.04);
+                await frames(12);
+                await save(tag, `${t}-rear`, 'png', await grab());
+              } else {
+                await frames(2);
+              }
+            }
+            res.verified = allTypes.length;
+          } finally { yt.settings.trafficDensity = prevTraffic; restore(); }
         } else if (cmd === 'suite') {
           box.textContent = `RUNNING profile(${tag}-1)...`;
           const p1 = await profile(`${tag}-1`, { ablatePoints: [] });
