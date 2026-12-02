@@ -203,7 +203,8 @@ export function masonryMaterial(mat, bw = 0, bh = 0, mott = 1, band = 0) {
 // uv: x bölme (kolon) koordinatı, y kat koordinatı (0..1 zemin kat). aF: tohum, stil, kolon genişliği (m), kat sayısı
 const FACADE_PARS = /* glsl */ `
   precision highp sampler2DArray;
-  varying vec2 vFuv; varying vec4 vF; varying vec3 vGW; varying vec3 vGN;
+  // vF bina başına sabittir: enterpolasyon hatası hash'lerde büyüyüp piksel piksel farklı stil seçtiriyordu (karıncalanma)
+  varying vec2 vFuv; flat varying vec4 vF; varying vec3 vGW; varying vec3 vGN;
   uniform float uNight, uWet, uTime; uniform sampler2DArray uWallA, uWallN; uniform vec3 uSunW; uniform vec3 uSunC;
   ${NOISE}
   float fRough, fMetal; vec3 fEmis; vec3 fNrm; float fAo;
@@ -393,7 +394,7 @@ export function facadeMaterial() {
   const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.86, metalness: 0 });
   return chain(mat, (s) => {
     for (const k of ['uNight', 'uWet', 'uTime', 'uWallA', 'uWallN', 'uSunW', 'uSunC']) s.uniforms[k] = G[k];
-    s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nattribute vec4 aF; attribute vec2 fuv; varying vec2 vFuv; varying vec4 vF; varying vec3 vGW; varying vec3 vGN;')
+    s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nattribute vec4 aF; attribute vec2 fuv; varying vec2 vFuv; flat varying vec4 vF; varying vec3 vGW; varying vec3 vGN;')
       .replace('#include <project_vertex>', '#include <project_vertex>\nvFuv = fuv; vF = aF; vGW = (modelMatrix * vec4(transformed, 1.0)).xyz; vGN = normal;');
     s.fragmentShader = s.fragmentShader
       .replace('#include <common>', `#include <common>\n${FACADE_PARS}`)

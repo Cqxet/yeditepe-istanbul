@@ -1,0 +1,339 @@
+// Geliştirme aracı: sabit test noktalarından kare alır ve .shots/<etiket>/ altına kaydeder.
+// Yalnızca `npm run dev` ile çalışır (main.js'teki import.meta.env.DEV bloğundan yüklenir).
+//
+// Kullanım (tarayıcı konsolunda, oyun başladıktan sonra):
+//   await __yt.shotAll('once')            → tüm noktalar
+//   await __yt.shot('kadikoy-sokak', 'x') → tek nokta
+//   __yt.SHOTS                             → nokta listesi
+// Karşılaştırma: node scripts/compare-shots.mjs once sonra
+
+import { toXZ } from '../config.js';
+import { FAST_TRAVEL_SPOTS } from '../landmarks.js';
+
+const ROAD_K = ['otoyol', 'ana cadde', 'sokak', 'servis/yaşam', 'yaya caddesi', 'patika', 'ray', 'tramvay'];
+
+// tod: config.js TODS sırası (0 gün batımı, 1 gündüz, 2 sis, 3 altın saat, 4 yağmur, 5 gece)
+// from/to: [enlem, boylam, yerden yükseklik (m)] — ya da xyz: [x, y, z, yaw, pitch] (mutlak)
+export const SHOTS = [
+  { name: 'sultanahmet', tod: 1, from: [41.0040, 28.9822, 55], to: [41.0072, 28.9782, 20] },
+  { name: 'galata-koprusu', tod: 1, from: [41.0180, 28.9721, 14], to: [41.0256, 28.9741, 30] },
+  { name: 'kadikoy-sokak', tod: 1, xyz: [3904.1, 20.2, 1648.6, 0.9505, -0.18] },
+  { name: 'kadikoy-gece', tod: 5, xyz: [3904, 140, 1648, 0.95, -0.12] },
+  { name: '15-temmuz', tod: 1, from: [41.0468, 29.0228, 14], to: [41.0450, 29.0345, 55] },
+  { name: 'levent', tod: 1, from: [41.0745, 29.0040, 45], to: [41.0800, 29.0110, 70] },
+  { name: 'bagcilar', tod: 1, from: [41.0360, 28.8530, 45], to: [41.0400, 28.8590, 0] },
+  { name: 'beykoz', tod: 1, from: [41.1300, 29.0900, 70], to: [41.1420, 29.1100, 0] },
+];
+
+// requestAnimationFrame/setTimeout sayfa arka plandayken neredeyse durur; MessageChannel durmaz
+const yieldNow = () => new Promise((r) => { const c = new MessageChannel(); c.port1.onmessage = () => r(); c.port2.postMessage(0); });
+
+export function installShots(yt) {
+  const { world, renderer } = yt;
+  // oyun döngüsünü beklemeden n kare çiz
+  async function frames(n) { for (let i = 0; i < n; i++) { await yieldNow(); yt.renderNow(); } }
+
+  function pose(s) {
+    if (s.xyz) { const [x, y, z, yaw, pitch] = s.xyz; return { x, y, z, yaw, pitch }; }
+    const [fx, fz] = toXZ(s.from[0], s.from[1]), [tx, tz] = toXZ(s.to[0], s.to[1]);
+    const fy = (world.terrainHeightAt(fx, fz) ?? 0) + s.from[2];
+    const ty = (world.terrainHeightAt(tx, tz) ?? 0) + s.to[2];
+    const dx = tx - fx, dz = tz - fz;
+    return { x: fx, y: fy, z: fz, yaw: Math.atan2(dx, dz), pitch: Math.atan2(ty - fy, Math.hypot(dx, dz)) };
+  }
+
+  async function waitLoaded(x, z, timeout = 30000) {
+    const t0 = performance.now();
+    while (performance.now() - t0 < timeout) {
+      if (world.isReadyAt(x, z) && !world.isPending()) return true;
+      world.updateTiles(x, z, 40); // oyun karede 5 ms ayırır; hızlı seyahatteki gibi hızlandır
+      await frames(1);
+    }
+    return false;
+  }
+
+  // Kareyi çiz ve aynı görevde oku (toBlob tuvalin o anki halini alır)
+  const grab = () => new Promise((r) => { yt.renderNow(); renderer.domElement.toBlob(r, 'image/png'); });
+
+  const save = (tag, name, ext, body) => fetch(`/__shots/save?tag=${tag}&name=${name}&ext=${ext}`, { method: 'POST', body });
+
+  // Karşılaştırılabilir kareler için çizim boyutu pencereden bağımsız sabitlenir
+  const SIZE = [1280, 720];
+  function fixSize() {
+    const prev = { pr: renderer.getPixelRatio(), w: innerWidth, h: innerHeight };
+    renderer.setPixelRatio(1);
+    renderer.setSize(SIZE[0], SIZE[1], false);
+    yt.camera.aspect = SIZE[0] / SIZE[1];
+    yt.camera.updateProjectionMatrix();
+    yt.freezeTime(1000); // bulutlar, su ve rüzgâr her turda aynı
+    const wind = yt.env.clouds.uniforms.uWind.value, prevWind = wind.clone();
+    wind.set(9000, 4000); // bulut konumu sabit (applyTOD bulutları baştan çizer)
+    return () => {
+      wind.copy(prevWind);
+      yt.freezeTime(null);
+      renderer.setPixelRatio(prev.pr);
+      renderer.setSize(prev.w, prev.h, false);
+      yt.camera.aspect = prev.w / prev.h;
+      yt.camera.updateProjectionMatrix();
+    };
+  }
+
+  async function shot(name, tag = 'son') {
+    const restore = fixSize();
+    try { return await shotAt(name, tag); } finally { restore(); }
+  }
+
+  async function shotAt(name, tag) {
+    const s = SHOTS.find((q) => q.name === name);
+    if (!s) throw new Error(`Bilinmeyen nokta: ${name}`);
+    yt.freezePerf();
+    yt.applyTOD(s.tod);
+    let p = pose(s);
+    yt.fly(p.x, p.y, p.z, p.yaw, p.pitch);
+    const ok = await waitLoaded(p.x, p.z);
+    p = pose(s); // arazi artık yüklü: yükseklikleri yeniden hesapla
+    yt.fly(p.x, p.y, p.z, p.yaw, p.pitch);
+    await frames(10);
+    await waitLoaded(p.x, p.z, 10000);
+    yt.applyTOD(s.tod); // pozlamayı yeni görüntüye göre sıfırla
+    await frames(30);
+    const png = await grab();
+    await save(tag, name, 'png', png);
+    const c = renderer.domElement;
+    const meta = { name, tod: s.tod, pose: p, loaded: ok, canvas: [c.width, c.height], quality: yt.settings.quality, shadows: yt.settings.shadows, at: new Date().toISOString() };
+    await save(tag, name, 'json', JSON.stringify(meta, null, 2));
+    return meta;
+  }
+
+  async function shotAll(tag = 'son', names = SHOTS.map((s) => s.name)) {
+    const t0 = performance.now(), out = [];
+    const restore = fixSize();
+    try { for (const n of names) out.push(await shotAt(n, tag)); } finally { restore(); }
+    return { tag, seconds: Math.round((performance.now() - t0) / 1000), shots: out.map((m) => `${m.name}${m.loaded ? '' : ' (yükleme zaman aşımı)'}`) };
+  }
+
+  // ---- Hızlı seyahat denetimi: haritadaki her noktaya git, aracın nereye konduğunu ölç ----
+  // await __yt.checkTravel('once')  → .shots/once/seyahat.json (+ her nokta için araç görüntüsü tp-<id>.png)
+  async function travelTo(sp) {
+    yt.travel(sp.x, sp.z, sp.viewX, sp.viewZ, '');
+    const t0 = performance.now();
+    while (yt.isTraveling() && performance.now() - t0 < 30000) { yt.step(1 / 60); await yieldNow(); }
+    return !yt.isTraveling();
+  }
+
+  function inspect(sp) {
+    const c = yt.carState, h = c.heading;
+    // aracın üzerinde durduğu yol: 6 m içinde, aracın yönüne paralel (±15°) en yakın taşıt yolu
+    // (en yakın yol bazen paralel bir servis aralığı ya da üst üste binen yaya yolu çıkıyor)
+    const fx = Math.sin(h), fz = Math.cos(h);
+    let s = null, sd = 6;
+    for (const q of world.collectSegments(c.x, c.z, 60, (q) => q.k <= 3)) {
+      if (Math.abs(q.dx * fz - q.dz * fx) > 0.26) continue;
+      const tt = Math.max(0, Math.min(q.len, (c.x - q.ax) * q.dx + (c.z - q.az) * q.dz));
+      const d = Math.hypot(c.x - q.ax - q.dx * tt, c.z - q.az - q.dz * tt);
+      if (d < sd) { sd = d; s = q; }
+    }
+    // yanlarda bina: aracın sağına/soluna 2,5 ve 4 m'de bina var mı
+    const rx = Math.cos(h), rz = -Math.sin(h), y = c.y + 1;
+    const side = (sg) => [2.5, 4].some((d) => world.hitsBuilding(c.x + rx * d * sg, c.z + rz * d * sg, y, true));
+    const walls = (side(1) ? 1 : 0) + (side(-1) ? 1 : 0);
+    const k = s ? s.k : -1;
+    const sorun = [];
+    if (k >= 3) sorun.push(ROAD_K[k] || `k${k}`);
+    if (s && s.w < 5) sorun.push(`dar (${s.w.toFixed(1)} m)`);
+    if (walls === 2) sorun.push('iki yan bina');
+    return { id: sp.id, yol: s ? ROAD_K[k] : 'yok', k, genislik: s ? +s.w.toFixed(1) : null, uzaklik: Math.round(Math.hypot(c.x - sp.x, c.z - sp.z)), sokak: s?.name || '', sorun: sorun.join(', ') };
+  }
+
+  async function checkTravel(tag = 'seyahat', { images = true } = {}) {
+    const restore = fixSize();
+    const rows = [];
+    try {
+      for (const sp of FAST_TRAVEL_SPOTS) {
+        const ok = await travelTo(sp);
+        await frames(30); // kamera arabanın arkasına otursun
+        const r = ok ? inspect(sp) : { id: sp.id, yol: 'zaman aşımı', sorun: 'zaman aşımı' };
+        rows.push(r);
+        if (images) await save(tag, `tp-${sp.id}`, 'png', await grab());
+      }
+    } finally { restore(); }
+    await save(tag, 'seyahat', 'json', JSON.stringify(rows, null, 2));
+    const bad = rows.filter((r) => r.sorun);
+    return { toplam: rows.length, sorunlu: bad.length, sorunlar: bad.map((r) => `${r.id}: ${r.sorun}`) };
+  }
+
+  // ---- Performans ölçümü ----
+  // Tarayıcının kare zamanlayıcısından bağımsız: her kare elle çalıştırılır (yt.frame), GPU süresi zamanlayıcı sorgusuyla,
+  // CPU süresi performance.now ile ölçülür. Sonuç "bu kare en fazla kaç FPS'e izin verir" sorusunu cevaplar.
+  //   await __yt.profile('etiket')  → .shots/perf/<etiket>.json
+  const gl = renderer.getContext(), tq = gl.getExtension('EXT_disjoint_timer_query_webgl2');
+  const QUALITY_OPTS = {
+    high: { ao: true, ssr: true, bloom: true, shafts: true, samples: 4 },
+    medium: { ao: true, ssr: false, bloom: true, shafts: true, samples: 2 },
+    low: { ao: false, ssr: false, bloom: true, shafts: false, samples: 0 },
+  };
+  const stat = (a) => {
+    if (!a.length) return null;
+    const s = [...a].sort((x, y) => x - y);
+    return { ort: +(a.reduce((x, y) => x + y, 0) / a.length).toFixed(2), p95: +s[Math.min(s.length - 1, Math.floor(s.length * 0.95))].toFixed(2) };
+  };
+
+  let clock = 0;
+  async function measure(n = 60, warm = 20) {
+    const cpu = [], qs = [];
+    for (let i = 0; i < warm + n; i++) {
+      await yieldNow();
+      clock += 1000 / 60;
+      const q = tq && i >= warm ? gl.createQuery() : null;
+      if (q) gl.beginQuery(tq.TIME_ELAPSED_EXT, q);
+      const c0 = performance.now();
+      yt.frame(clock);
+      if (i >= warm) cpu.push(performance.now() - c0);
+      if (q) { gl.endQuery(tq.TIME_ELAPSED_EXT); qs.push(q); }
+    }
+    const gpu = [];
+    for (const q of qs) {
+      for (let k = 0; k < 500 && !gl.getQueryParameter(q, gl.QUERY_RESULT_AVAILABLE); k++) await yieldNow();
+      if (gl.getQueryParameter(q, gl.QUERY_RESULT_AVAILABLE) && !gl.getParameter(tq.GPU_DISJOINT_EXT)) gpu.push(gl.getQueryParameter(q, gl.QUERY_RESULT) / 1e6);
+      gl.deleteQuery(q);
+    }
+    const info = renderer.info.render;
+    const c = stat(cpu), g = stat(gpu);
+    const frameMs = Math.max(c.ort, g ? g.ort : 0);
+    return { cpu: c, gpu: g, fps: Math.round(1000 / frameMs), cizim: info.calls, ucgen: info.triangles };
+  }
+
+  let PSIZE = [1920, 1080];
+  function setQuality(q, extra = {}) {
+    yt.settings.quality = q;
+    yt.applyGraphicsSettings();
+    Object.assign(yt.post.opts, QUALITY_OPTS[q], extra.post || {});
+    renderer.setPixelRatio(1);
+    renderer.setSize(PSIZE[0], PSIZE[1], false);
+    yt.camera.aspect = PSIZE[0] / PSIZE[1];
+    yt.camera.updateProjectionMatrix();
+  }
+
+  async function goTo(name) {
+    const s = SHOTS.find((q) => q.name === name);
+    yt.applyTOD(s.tod);
+    let p = pose(s);
+    yt.fly(p.x, p.y, p.z, p.yaw, p.pitch);
+    await waitLoaded(p.x, p.z);
+    p = pose(s);
+    yt.fly(p.x, p.y, p.z, p.yaw, p.pitch);
+    await waitLoaded(p.x, p.z, 10000);
+    for (let i = 0; i < 40; i++) { world.updateTiles(p.x, p.z, 40); await yieldNow(); } // uzak sektörler de gelsin
+    yt.applyTOD(s.tod);
+  }
+
+  // Efektler: her biri temel (yüksek) ayardan tek bir şeyi kapatır
+  const ABLATE = {
+    'ao kapalı': { post: { ao: false } },
+    'ssr kapalı': { post: { ssr: false } },
+    'bloom kapalı': { post: { bloom: false } },
+    'ışık huzmesi kapalı': { post: { shafts: false } },
+    'msaa kapalı': { post: { samples: 0 } },
+    'gölge kapalı': { shadows: false },
+    'gölge 2048': { shadowSize: 2048 },
+    'trafik+yaya yok': { crowd: true },
+  };
+
+  async function profile(tag = 'perf', { qualities = ['high', 'medium', 'low'], points = SHOTS.map((s) => s.name), ablatePoints = ['sultanahmet', '15-temmuz', 'kadikoy-gece'], size = [1920, 1080] } = {}) {
+    PSIZE = size;
+    const keep = { q: yt.settings.quality, sh: yt.settings.shadows, td: yt.settings.trafficDensity, cd: yt.settings.crowdDensity, pr: renderer.getPixelRatio() };
+    yt.freezePerf();
+    yt.freezeTime(1000);
+    yt.pauseLoop(true);
+    clock = performance.now(); // oyunun son kare zamanından ileri (dt eksi olmasın)
+    const out = { gpuSorgu: !!tq, boyut: size, kalite: {}, efekt: {} };
+    try {
+      for (const name of points) {
+        await goTo(name);
+        for (const q of qualities) {
+          setQuality(q);
+          (out.kalite[q] ||= {})[name] = await measure();
+        }
+      }
+      for (const name of ablatePoints) {
+        await goTo(name);
+        setQuality('high');
+        const base = await measure();
+        const row = { temel: base };
+        for (const [label, cfg] of Object.entries(ABLATE)) {
+          if (cfg.shadows === false) { yt.settings.shadows = false; }
+          if (cfg.crowd) { yt.settings.trafficDensity = 0; yt.settings.crowdDensity = 0; }
+          setQuality('high', cfg);
+          if (cfg.shadowSize) { yt.sun.shadow.mapSize.setScalar(cfg.shadowSize); if (yt.sun.shadow.map) { yt.sun.shadow.map.dispose(); yt.sun.shadow.map = null; } }
+          const r = await measure();
+          row[label] = { ...r, gpuKazanc: base.gpu && r.gpu ? +(base.gpu.ort - r.gpu.ort).toFixed(2) : null, cpuKazanc: +(base.cpu.ort - r.cpu.ort).toFixed(2) };
+          yt.settings.shadows = keep.sh; yt.settings.trafficDensity = keep.td; yt.settings.crowdDensity = keep.cd;
+          setQuality('high');
+        }
+        out.efekt[name] = row;
+      }
+    } finally {
+      yt.settings.quality = keep.q; yt.settings.shadows = keep.sh; yt.settings.trafficDensity = keep.td; yt.settings.crowdDensity = keep.cd;
+      yt.applyGraphicsSettings();
+      renderer.setSize(innerWidth, innerHeight, false);
+      yt.camera.aspect = innerWidth / innerHeight;
+      yt.camera.updateProjectionMatrix();
+      yt.freezeTime(null);
+      yt.pauseLoop(false);
+    }
+    await save('perf', tag, 'json', JSON.stringify(out, null, 2));
+    return out;
+  }
+
+  // ---- Kare içi GPU dökümü: her renderer.render çağrısı ayrı ölçülür ----
+  //   await __yt.breakdown('bagcilar') → [{gecis, ms, adet}] (ms = kare başına ortalama)
+  // hide: (nesne) => true ise o nesne ölçüm boyunca gizlenir (ör. bir grubun maliyetini ayırmak için)
+  async function breakdown(name, { n = 40, quality = 'high', hide = null } = {}) {
+    const hidden = [];
+    const keep = { q: yt.settings.quality };
+    yt.freezePerf(); yt.freezeTime(1000); yt.pauseLoop(true);
+    clock = performance.now();
+    const orig = renderer.render;
+    const acc = new Map(), pend = [];
+    let on = false;
+    renderer.render = function (sc, cam) {
+      if (!on) return orig.call(this, sc, cam);
+      const rt = this.getRenderTarget();
+      const nm = sc === yt.scene ? 'ana sahne (+gölge)' : sc.name || (sc.children[0]?.material?.name) || sc.children[0]?.material?.type || sc.type;
+      const key = `${nm} → ${rt ? `${rt.width}x${rt.height}` : 'ekran'}`;
+      const q = gl.createQuery();
+      gl.beginQuery(tq.TIME_ELAPSED_EXT, q);
+      orig.call(this, sc, cam);
+      gl.endQuery(tq.TIME_ELAPSED_EXT);
+      pend.push([key, q]);
+    };
+    try {
+      await goTo(name);
+      setQuality(quality);
+      for (let i = 0; i < 20; i++) { await yieldNow(); clock += 1000 / 60; yt.frame(clock); }
+      if (hide) yt.scene.traverse((o) => { if (o.visible && hide(o)) { o.visible = false; hidden.push(o); } });
+      for (let i = 0; i < 5; i++) { await yieldNow(); clock += 1000 / 60; yt.frame(clock); }
+      on = true;
+      for (let i = 0; i < n; i++) { await yieldNow(); clock += 1000 / 60; yt.frame(clock); }
+      on = false;
+      for (const [key, q] of pend) {
+        for (let k = 0; k < 500 && !gl.getQueryParameter(q, gl.QUERY_RESULT_AVAILABLE); k++) await yieldNow();
+        const ms = gl.getQueryParameter(q, gl.QUERY_RESULT) / 1e6;
+        const e = acc.get(key) || acc.set(key, { ms: 0, adet: 0 }).get(key);
+        e.ms += ms; e.adet++;
+        gl.deleteQuery(q);
+      }
+    } finally {
+      for (const o of hidden) o.visible = true;
+      renderer.render = orig;
+      yt.settings.quality = keep.q; yt.applyGraphicsSettings();
+      renderer.setSize(innerWidth, innerHeight, false);
+      yt.camera.aspect = innerWidth / innerHeight; yt.camera.updateProjectionMatrix();
+      yt.freezeTime(null); yt.pauseLoop(false);
+    }
+    const rows = [...acc].map(([k, v]) => ({ gecis: k, ms: +(v.ms / n).toFixed(2), adet: +(v.adet / n).toFixed(1) })).sort((a, b) => b.ms - a.ms);
+    return { toplam: +rows.reduce((s, r) => s + r.ms, 0).toFixed(2), rows };
+  }
+
+  Object.assign(yt, { SHOTS, shot, shotAll, checkTravel, profile, measure, breakdown });
+}
