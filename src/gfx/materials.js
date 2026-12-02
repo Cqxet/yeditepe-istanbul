@@ -210,9 +210,18 @@ const FACADE_PARS = /* glsl */ `
   float fRough, fMetal; vec3 fEmis; vec3 fNrm; float fAo;
   vec3 hue(float h) { return clamp(abs(fract(h + vec3(0.0, 0.667, 0.333)) * 6.0 - 3.0) - 1.0, 0.0, 1.0); }
   float box2(vec2 p, vec2 lo, vec2 hi, vec2 fw) { vec2 a = smoothstep(lo - fw, lo + fw, p) * (1.0 - smoothstep(hi - fw, hi + fw, p)); return a.x * a.y; }
+  // Yüksek frekanslı şerit/çizgi desenini piksel büyüklüğüne göre ortalamasına eritir (moiré önleme)
+  float stripAA(float coord, float freq, float thresh, float avg) {
+    float fw = fwidth(coord * freq);
+    float fade = 1.0 - smoothstep(0.25, 0.75, fw);
+    float f = fract(coord * freq);
+    float edge = clamp(fw * 0.7, 0.01, 0.25);
+    float v = smoothstep(thresh - edge, thresh + edge, f) * (1.0 - smoothstep(1.0 - edge, 1.0, f));
+    return mix(avg, v, fade);
+  }
 
   // Pencerenin arkasındaki oda: p pencere düzleminde metre (oda köşesine göre), d içeri bakış yönü (z<0 içeri)
-  vec3 room(vec2 p, vec3 d, vec2 sz, float depth, vec2 id, float kind, float lit, out float lamp) {
+  vec3 room(vec2 p, vec3 d, vec2 sz, float depth, vec2 id, float kind, float lit, float detK, out float lamp) {
     vec3 inv = 1.0 / (abs(d) + 1e-4);
     float tx = (d.x > 0.0 ? sz.x - p.x : p.x) * inv.x, ty = (d.y > 0.0 ? sz.y - p.y : p.y) * inv.y, tz = depth * inv.z;
     float t = min(min(tx, ty), tz);
@@ -223,23 +232,31 @@ const FACADE_PARS = /* glsl */ `
     if (t == tz) { // arka duvar: dolap, tablo, kapı
       col = wall; vec2 q = h.xy / sz;
       if (kind < 0.5) {
-        float door = box2(q, vec2(0.66, 0.0), vec2(0.86, 0.74), vec2(0.01)) * step(0.5, r1); col = mix(col, vec3(0.28, 0.19, 0.12), door);
-        float art = box2(q, vec2(0.16 + 0.1 * r2, 0.46), vec2(0.4 + 0.14 * r2, 0.74), vec2(0.01)); col = mix(col, hue(r3) * 0.5 + 0.12, art);
-        float sofa = box2(q, vec2(0.08, 0.0), vec2(0.58, 0.27 + 0.05 * r1), vec2(0.012)); col = mix(col, hue(r2 + 0.3) * 0.3 + 0.12, sofa);
-        float shelf = box2(q, vec2(0.62, 0.05), vec2(0.96, 0.82), vec2(0.01)) * step(r1, 0.5); vec3 books = hue(gh(floor(q * vec2(40.0, 9.0)) + id)) * 0.42 + 0.1; col = mix(col, mix(vec3(0.25, 0.17, 0.11), books, step(0.18, fract(q.y * 9.0))), shelf);
+        float door = box2(q, vec2(0.66, 0.0), vec2(0.86, 0.74), vec2(0.015)) * step(0.5, r1); col = mix(col, vec3(0.28, 0.19, 0.12), door);
+        float art = box2(q, vec2(0.16 + 0.1 * r2, 0.46), vec2(0.4 + 0.14 * r2, 0.74), vec2(0.015)); col = mix(col, hue(r3) * 0.5 + 0.12, art);
+        float sofa = box2(q, vec2(0.08, 0.0), vec2(0.58, 0.27 + 0.05 * r1), vec2(0.015)); col = mix(col, hue(r2 + 0.3) * 0.3 + 0.12, sofa);
+        float shelf = box2(q, vec2(0.62, 0.05), vec2(0.96, 0.82), vec2(0.015)) * step(r1, 0.5);
+        vec3 books = mix(vec3(0.32, 0.27, 0.22), hue(gh(floor(q * vec2(40.0, 9.0)) + id)) * 0.42 + 0.1, detK);
+        col = mix(col, mix(vec3(0.25, 0.17, 0.11), books, mix(0.7, step(0.18, fract(q.y * 9.0)), detK)), shelf);
       } else { // dükkân: raf ve ürün
-        float row = fract(q.y * 5.0); float nx = 16.0 + 26.0 * gh(vec2(floor(q.y * 5.0), id.x)); vec2 c = floor(vec2(q.x * nx, q.y * 5.0)); float grp = gh(vec2(floor(q.x * 5.0), c.y) + id); vec3 goods = mix(vec3(0.44, 0.40, 0.35), hue(grp), 0.17) * (0.22 + 0.5 * gh(c + id + 4.0));
-        col = mix(vec3(0.30, 0.27, 0.24), goods, step(0.14, row) * step(row, 0.5 + 0.4 * gh(c + 2.2)) * step(0.12, q.y) * step(q.y, 0.86) * step(0.12, fract(q.x * nx)));
+        float row = fract(q.y * 5.0); float nx = 16.0 + 26.0 * gh(vec2(floor(q.y * 5.0), id.x)); vec2 c = floor(vec2(q.x * nx, q.y * 5.0)); float grp = gh(vec2(floor(q.x * 5.0), c.y) + id);
+        vec3 goods = mix(vec3(0.44, 0.40, 0.35), hue(grp), 0.17) * mix(0.47, 0.22 + 0.5 * gh(c + id + 4.0), detK);
+        float prodM = mix(0.45, step(0.14, row) * step(row, 0.5 + 0.4 * gh(c + 2.2)) * step(0.12, fract(q.x * nx)), detK) * step(0.12, q.y) * step(q.y, 0.86);
+        col = mix(vec3(0.30, 0.27, 0.24), goods, prodM);
       }
     } else if (t == ty) {
-      if (d.y > 0.0) { col = vec3(0.72); vec2 c = vec2(h.x / sz.x - 0.5, zz - 0.45); float l = 1.0 - smoothstep(0.07, 0.11, length(c * vec2(1.0, 1.3))); if (kind > 0.5) { vec2 g = abs(fract(vec2(h.x * 0.8, zz * 3.0)) - 0.5); l = step(g.x, 0.32) * step(g.y, 0.18); } lamp = l; }
-      else { col = mix(vec3(0.30, 0.20, 0.12), vec3(0.42, 0.40, 0.37), step(0.5, kind)); col *= 0.75 + 0.25 * step(0.06, fract(h.x * 5.0 + floor(zz * 6.0) * 0.4)); float rug = box2(vec2(h.x / sz.x, zz), vec2(0.2, 0.25), vec2(0.8, 0.8), vec2(0.01)) * step(0.4, r2) * (1.0 - step(0.5, kind)); col = mix(col, hue(r1 + 0.1) * 0.3 + 0.1, rug); }
-    } else { col = wall * 0.85; float ws = h.y / sz.y; if (kind > 0.5) { vec2 c = floor(vec2(zz * 14.0, ws * 5.0)); c.x = floor(zz * 30.0); col = mix(col, mix(vec3(0.40, 0.37, 0.33), hue(gh(vec2(floor(c.x / 6.0), c.y) + id + 3.0)), 0.22) * (0.25 + 0.45 * gh(c + 1.0)), step(0.2, fract(ws * 5.0)) * step(ws, 0.8)); } }
+      if (d.y > 0.0) { col = vec3(0.72); vec2 c = vec2(h.x / sz.x - 0.5, zz - 0.45); float l = 1.0 - smoothstep(0.07, 0.11, length(c * vec2(1.0, 1.3))); if (kind > 0.5) { vec2 g = abs(fract(vec2(h.x * 0.8, zz * 3.0)) - 0.5); l = mix(0.22, step(g.x, 0.32) * step(g.y, 0.18), detK); } lamp = l; }
+      else { col = mix(vec3(0.30, 0.20, 0.12), vec3(0.42, 0.40, 0.37), step(0.5, kind)); col *= 0.75 + 0.25 * mix(0.85, step(0.06, fract(h.x * 5.0 + floor(zz * 6.0) * 0.4)), detK); float rug = box2(vec2(h.x / sz.x, zz), vec2(0.2, 0.25), vec2(0.8, 0.8), vec2(0.015)) * step(0.4, r2) * (1.0 - step(0.5, kind)); col = mix(col, hue(r1 + 0.1) * 0.3 + 0.1, rug); }
+    } else { col = wall * 0.85; float ws = h.y / sz.y; if (kind > 0.5) { vec2 c = floor(vec2(zz * 14.0, ws * 5.0)); c.x = floor(zz * 30.0); vec3 shv = mix(vec3(0.40, 0.37, 0.33), hue(gh(vec2(floor(c.x / 6.0), c.y) + id + 3.0)), 0.22) * mix(0.47, 0.25 + 0.45 * gh(c + 1.0), detK); col = mix(col, shv, mix(0.55, step(0.2, fract(ws * 5.0)), detK) * step(ws, 0.8)); } }
     float ao = (1.0 - 0.45 * zz) * mix(0.75, 1.0, smoothstep(0.0, 0.25, h.y / sz.y));
     return col * ao;
   }
 `;
 
+// Stiller:
+// 0: Tarihi kâgir / Beyoğlu apartmanı | 1: Klasik 80-90'lar apartman | 2: Gökdelen / cam plaza (3 alt-tip)
+// 3: Tarihi taş anıt / han           | 4: Sanayi / depo / AVM        | 5: Cumbalı ahşap Osmanlı evi
+// 6: 70'ler betonarme / mozaik apt.  | 7: Modern rezidans / mantolama| 8: Gecekondu / müstakil küçük ev
 const FACADE_MAIN = /* glsl */ `
   fRough = 0.86; fMetal = 0.0; fEmis = vec3(0.0); fAo = 1.0;
   vec3 gT = normalize(vec3(vGN.z, 0.0, -vGN.x)), gB = vec3(0.0, 1.0, 0.0), gNw = normalize(vGN);
@@ -252,77 +269,197 @@ const FACADE_MAIN = /* glsl */ `
   // gT yönü duvarda uv.x'in tersine bakabilir
   float sgn = dot(dFdx(vFuv), vec2(1.0, 0.0)) * dot(dFdx(vGW), gT) + dot(dFdy(vFuv), vec2(1.0, 0.0)) * dot(dFdy(vGW), gT) < 0.0 ? -1.0 : 1.0;
   Vt.x *= sgn; gT *= sgn;
-  vec2 fw = clamp(fwidth(vFuv) * 0.7, vec2(0.0015), vec2(0.2));
+  vec2 rawFw = fwidth(vFuv);
+  float maxFw = max(rawFw.x, rawFw.y);
+  // Ekran pikseli başına düşen hücre yoğunluğuna göre kademeli anti-aliasing (gökdelen ve uzak bina karıncalanmasını önler)
+  float cellAA = 1.0 - smoothstep(0.16, 0.50, maxFw);
+  float detAA = 1.0 - smoothstep(0.04, 0.18, maxFw);
+  vec2 fw = clamp(rawFw * 0.85, vec2(0.002), vec2(0.32));
   vec2 wm = vec2(vFuv.x * bw, vGW.y); // duvarda metre
-  float lod = smoothstep(90.0, 260.0, cd), nearK = 1.0 - smoothstep(45.0, 110.0, cd);
+  float lod = smoothstep(75.0, 220.0, cd), nearK = (1.0 - smoothstep(40.0, 100.0, cd)) * detAA;
   float bh = gh(vec2(seed * 91.7, 3.1)), bh2 = gh(vec2(seed * 37.3, 8.2)), bh3 = gh(vec2(seed * 53.9, 1.4));
-  // ---- duvar malzemesi ----
-  float layer = style < 0.5 ? (bh < 0.14 ? 1.0 : bh < 0.24 ? 2.0 : bh < 0.55 ? 3.0 : bh < 0.8 ? 4.0 : 5.0) : style < 1.5 ? (bh < 0.45 ? 4.0 : bh < 0.85 ? 5.0 : 3.0) : style < 2.5 ? 6.0 : style < 3.5 ? 7.0 : 6.0;
+
+  // ---- duvar malzemesi (wall-albedo katmanları: 0..2 tuğla, 3..5 sıva, 6..7 beton) ----
+  float layer = 4.0;
+  if (style < 0.5) layer = bh < 0.18 ? 1.0 : bh < 0.30 ? 2.0 : bh < 0.55 ? 3.0 : bh < 0.8 ? 4.0 : 5.0;
+  else if (style < 1.5) layer = bh < 0.42 ? 4.0 : bh < 0.82 ? 5.0 : 3.0;
+  else if (style < 2.5) layer = 6.0;
+  else if (style < 3.5) layer = 7.0;
+  else if (style < 4.5) layer = 6.0;
+  else if (style < 5.5) layer = 5.0; // ahşap ev: ince taban + prosedürel yalı baskısı
+  else if (style < 6.5) layer = bh < 0.55 ? 6.0 : 3.0; // 70'ler mozaik/betonarme
+  else if (style < 7.5) layer = 5.0; // modern mantolama (temiz düz)
+  else layer = bh < 0.35 ? 0.0 : bh < 0.68 ? 3.0 : 4.0; // gecekondu: tuğla veya kaba sıva
+
   float ts = layer < 2.5 ? 1.8 : 2.2; if (layer > 6.5) ts = 2.7;
   vec3 wa = texture(uWallA, vec3(wm / ts, layer)).rgb;
   vec4 wn = texture(uWallN, vec3(wm / ts, layer));
   float wl = dot(wa, vec3(0.33));
   vec3 tint = diffuseColor.rgb;
-  vec3 wallC = (layer < 1.5 ? mix(wa * 1.25, wa * tint * 1.6, 0.35) : tint * mix(1.0, wl / 0.42, 0.85));
+  vec3 wallC = (layer < 1.5 ? mix(wa * 1.22, wa * tint * 1.55, 0.35) : tint * mix(1.0, wl / 0.42, style > 6.5 && style < 7.5 ? 0.45 : 0.85));
   fNrm = vec3(wn.xy * 2.0 - 1.0, 1.0) * vec3(0.9, 0.9, 1.0);
   fRough = clamp(wn.z * 0.35 + 0.62, 0.0, 1.0);
+
   // ---- yıpranma ----
   float rise = vFuv.y * 3.1;
-  float mott = gf(wm * 0.22 + seed * 70.0), fine = gf(wm * 1.9);
-  wallC *= 0.80 + 0.34 * mott; wallC *= 0.93 + 0.14 * fine;
+  float mott = gf(wm * 0.22 + seed * 70.0), fine = mix(0.5, gf(wm * 1.9), detAA);
+  float ageK = (style > 6.5 && style < 7.5) ? 0.35 : (style > 7.5 ? 1.35 : 1.0);
+  wallC *= mix(1.0, 0.80 + 0.34 * mott, ageK);
+  wallC *= mix(1.0, 0.93 + 0.14 * fine, ageK);
   float streakX = gn(vec2(wm.x * 2.6 + seed * 31.0, floor(vFuv.y) * 0.3)) * gn(vec2(wm.x * 9.0, wm.y * 0.35));
-  float underSill = (1.0 - fr.y) * smoothstep(0.35, 0.75, streakX) * (1.0 - gr);
-  wallC *= 1.0 - 0.42 * underSill * (0.4 + 0.6 * bh2);
-  float top = nfl - vFuv.y; wallC *= 1.0 - 0.30 * smoothstep(1.0, 0.0, top) * smoothstep(0.3, 0.7, gn(vec2(wm.x * 1.7, wm.y * 0.2)));
-  float splash = smoothstep(1.3, 0.0, rise) * (0.35 + 0.65 * gf(vec2(wm.x * 1.1, 2.0))); wallC = mix(wallC, wallC * vec3(0.50, 0.47, 0.43), splash * 0.75);
+  float underSill = (1.0 - fr.y) * smoothstep(0.35, 0.75, streakX) * (1.0 - gr) * detAA;
+  wallC *= 1.0 - 0.40 * underSill * (0.4 + 0.6 * bh2) * ageK;
+  float top = nfl - vFuv.y; wallC *= 1.0 - 0.28 * smoothstep(1.0, 0.0, top) * smoothstep(0.3, 0.7, gn(vec2(wm.x * 1.7, wm.y * 0.2))) * ageK;
+  float splash = smoothstep(1.3, 0.0, rise) * (0.35 + 0.65 * gf(vec2(wm.x * 1.1, 2.0))); wallC = mix(wallC, wallC * vec3(0.50, 0.47, 0.43), splash * 0.70 * ageK);
   float peel = smoothstep(0.64, 0.70, gf(wm * 0.55 + seed * 17.0)) * step(0.55, bh3) * step(style, 1.5) * nearK; wallC = mix(wallC, vec3(0.42, 0.40, 0.37) * (0.7 + 0.5 * fine), peel * 0.6);
-  float cr = abs(gn(wm * 0.7 + vec2(gn(wm * 2.0), gn(wm * 2.0 + 4.0)) * 0.8 + seed * 9.0) - 0.5); wallC *= 1.0 - 0.35 * (1.0 - smoothstep(0.0, 0.014, cr)) * step(0.4, bh2) * nearK;
-  // kat silmesi
-  if (style < 0.5 || style > 2.5) { float ledge = smoothstep(0.945, 0.955, fr.y) * (1.0 - found); wallC *= 1.0 + 0.14 * ledge; wallC *= 1.0 - 0.30 * smoothstep(0.90, 0.945, fr.y) * (1.0 - ledge); }
-  if (style > 2.5 && style < 3.5) { vec2 bk = vec2(wm.x / 0.9 + 0.5 * mod(floor(wm.y / 0.45), 2.0), wm.y / 0.45); vec2 bf = abs(fract(bk) - 0.5); float jt = smoothstep(0.46, 0.49, max(bf.x, bf.y)); wallC *= (0.86 + 0.28 * gh(floor(bk))) * (1.0 - 0.45 * jt * nearK); }
-  if (style > 3.5) { wallC *= 0.9 + 0.1 * step(0.08, fract(wm.x * 4.0)); fNrm.x += (fract(wm.x * 4.0) < 0.5 ? 0.35 : -0.35) * nearK; fRough = 0.55; }
+  float cr = abs(gn(wm * 0.7 + vec2(gn(wm * 2.0), gn(wm * 2.0 + 4.0)) * 0.8 + seed * 9.0) - 0.5); wallC *= 1.0 - 0.32 * (1.0 - smoothstep(0.0, 0.014, cr)) * step(0.4, bh2) * nearK * ageK;
+
+  // ---- stile özel cephe mimari detayları ----
+  // kat silmesi (tarihi kâgir ve taş yapılar)
+  if (style < 0.5 || (style > 2.5 && style < 3.5)) {
+    float ledge = smoothstep(0.945 - fw.y, 0.955 + fw.y, fr.y) * (1.0 - found) * cellAA;
+    wallC *= 1.0 + 0.14 * ledge;
+    wallC *= 1.0 - 0.28 * smoothstep(0.90, 0.945, fr.y) * (1.0 - ledge) * cellAA;
+  }
+  // taş blok derzi (style 3)
+  if (style > 2.5 && style < 3.5) {
+    vec2 bk = vec2(wm.x / 0.9 + 0.5 * mod(floor(wm.y / 0.45), 2.0), wm.y / 0.45);
+    vec2 bf = abs(fract(bk) - 0.5);
+    float jt = smoothstep(0.46, 0.49, max(bf.x, bf.y));
+    wallC *= mix(1.0, (0.86 + 0.28 * gh(floor(bk))) * (1.0 - 0.45 * jt), nearK);
+  }
+  // oluklu metal / sanayi (style 4) — anti-aliased
+  if (style > 3.5 && style < 4.5) {
+    float rib = stripAA(wm.x, 4.0, 0.08, 0.92);
+    wallC *= 0.90 + 0.10 * rib;
+    float ribN = (fract(wm.x * 4.0) < 0.5 ? 0.35 : -0.35) * (1.0 - smoothstep(0.2, 0.6, fwidth(wm.x * 4.0))) * nearK;
+    fNrm.x += ribN; fRough = 0.58;
+  }
+  // cumbalı ahşap ev (style 5): yatay yalı baskısı tahtalar + zemin taş kaide + cumba altı gölge + köşe ahşap pervaz
+  if (style > 4.5 && style < 5.5) {
+    if (gr > 0.5 || found > 0.5) {
+      vec3 stoneC = mix(vec3(0.48, 0.45, 0.40), wallC * 0.65, 0.35);
+      wallC = stoneC * (0.88 + 0.22 * mott);
+    } else {
+      float plank = stripAA(wm.y, 4.5, 0.14, 0.86);
+      wallC *= 0.87 + 0.15 * plank;
+      // 1. katta cumba altı destek gölgesi
+      float cumbaShd = (1.0 - smoothstep(0.0, 0.16, fr.y)) * step(cell.y, 1.5) * cellAA;
+      wallC *= 1.0 - 0.34 * cumbaShd;
+      // dikey ahşap köşe / çerçeve çıtası
+      float trimV = (1.0 - smoothstep(0.04, 0.06 + fw.x, min(fr.x, 1.0 - fr.x))) * cellAA;
+      vec3 trimCol = mix(vec3(0.84, 0.80, 0.72), vec3(0.24, 0.16, 0.10), step(0.55, bh2));
+      wallC = mix(wallC, trimCol, trimV * 0.65);
+    }
+    fRough = 0.78;
+  }
+  // 70'ler betonarme / mozaik apartman (style 6): belirgin yatay döşeme / parapet bantları
+  if (style > 5.5 && style < 6.5) {
+    float band = (1.0 - smoothstep(0.22, 0.26 + fw.y, fr.y)) * (1.0 - gr) * (1.0 - found) * cellAA;
+    vec3 bandCol = mix(wallC * 0.78, vec3(0.52, 0.50, 0.47), 0.35);
+    wallC = mix(wallC, bandCol, band * 0.75);
+    float slab = smoothstep(0.92 - fw.y, 0.94 + fw.y, fr.y) * (1.0 - found) * cellAA;
+    wallC *= 1.0 - 0.22 * slab;
+  }
+  // modern rezidans / mantolama (style 7): iki tonlu çağdaş cephe panelleri (dikey antrasit veya sıcak ahşap/kompozit vurgu)
+  if (style > 6.5 && style < 7.5) {
+    float accCol = step(0.5, mod(cell.x + floor(seed * 3.0), 3.0) < 0.5 ? 1.0 : 0.0);
+    vec3 accent = bh2 < 0.45 ? vec3(0.18, 0.20, 0.23) : bh2 < 0.78 ? vec3(0.46, 0.30, 0.18) : vec3(0.32, 0.36, 0.39);
+    float horiz = step(0.5, bh) * smoothstep(0.78 - fw.y, 0.80 + fw.y, fr.y) * (1.0 - gr);
+    wallC = mix(wallC, accent, max(accCol * (1.0 - gr), horiz) * 0.82);
+    // zemin kat koyu taş / alüminyum kaplama
+    if (gr > 0.5) wallC = mix(wallC, vec3(0.20, 0.21, 0.23), 0.75);
+    fRough = 0.66;
+  }
+  // gecekondu / müstakil (style 8): yarı sıvalı veya alt/üst farklı ton
+  if (style > 7.5) {
+    if (cell.y >= 1.5 && bh2 > 0.45) {
+      vec3 rawBrick = vec3(0.58, 0.31, 0.22) * (0.85 + 0.3 * mott);
+      wallC = mix(wallC, rawBrick, 0.75);
+    }
+    fRough = 0.92;
+  }
   wallC *= mix(1.0, 0.68, uWet * 0.7);
 
   // ---- açıklık düzeni ----
   vec2 lo = vec2(2.0), hi = vec2(-1.0); float kind = 0.0, dep = 0.17, frameW = 0.05; bool door = false, shop = false, curtainwall = false;
   float cid = gh(vec2(cell.x * 1.0, seed * 61.0));
+  float cwVariant = bh < 0.36 ? 0.0 : bh < 0.70 ? 1.0 : 2.0; // gökdelen alt tipi: 0 bantlı, 1 dikey kolonlu, 2 bronz/kafes
+  bool mechFloor = (style > 1.5 && style < 2.5) && cell.y > 4.5 && mod(cell.y, 10.0) > 8.5;
   if (found > 0.5) {}
   else if (style < 0.5) {
-    if (gr > 0.5) { if (bh3 < 0.62) { shop = true; lo = vec2(0.05, 0.06); hi = vec2(0.95, 0.70); dep = 0.32; } else if (cid < 0.22) { door = true; lo = vec2(0.28, 0.0); hi = vec2(0.72, 0.78); dep = 0.3; } else { lo = vec2(0.27, 0.24); hi = vec2(0.73, 0.76); } }
-    else { float ww = 0.19 + 0.06 * bh2; lo = vec2(0.5 - ww, 0.16); hi = vec2(0.5 + ww, 0.80); frameW = 0.045; }
+    if (gr > 0.5) { if (bh3 < 0.56) { shop = true; lo = vec2(0.05, 0.06); hi = vec2(0.95, 0.70); dep = 0.32; } else if (cid < 0.22) { door = true; lo = vec2(0.28, 0.0); hi = vec2(0.72, 0.78); dep = 0.3; } else { lo = vec2(0.27, 0.24); hi = vec2(0.73, 0.76); } }
+    else { float ww = 0.18 + 0.06 * bh2; lo = vec2(0.5 - ww, 0.16); hi = vec2(0.5 + ww, 0.80); frameW = 0.045; }
   } else if (style < 1.5) {
     float ph = mod(cell.x + floor(seed * 4.0), 4.0);
-    if (gr > 0.5) { if (bh3 < 0.55) { shop = true; lo = vec2(0.04, 0.05); hi = vec2(0.96, 0.72); dep = 0.4; } else if (cid < 0.2) { door = true; lo = vec2(0.22, 0.0); hi = vec2(0.78, 0.76); dep = 0.45; } else { lo = vec2(0.2, 0.3); hi = vec2(0.8, 0.74); } }
+    if (gr > 0.5) { if (bh3 < 0.48) { shop = true; lo = vec2(0.04, 0.05); hi = vec2(0.96, 0.72); dep = 0.4; } else if (cid < 0.2) { door = true; lo = vec2(0.22, 0.0); hi = vec2(0.78, 0.76); dep = 0.45; } else { lo = vec2(0.2, 0.3); hi = vec2(0.8, 0.74); } }
     else if (ph < 1.5 && ph > 0.5) { lo = vec2(0.10, 0.03); hi = vec2(0.90, 0.76); dep = 0.2; }
     else if (cid < 0.16) { lo = vec2(0.36, 0.48); hi = vec2(0.64, 0.74); }
     else { lo = vec2(0.17, 0.30); hi = vec2(0.83, 0.76); }
-  } else if (style < 2.5) { lo = vec2(0.018, gr > 0.5 ? 0.02 : 0.20); hi = vec2(0.982, 0.985); dep = 0.06; curtainwall = true; frameW = 0.02; if (gr > 0.5) shop = true; }
-  else if (style < 3.5) { lo = vec2(0.33, 0.14); hi = vec2(0.67, 0.80); dep = 0.42; }
-  else { if (gr > 0.5) { if (cid < 0.35) { door = true; lo = vec2(0.1, 0.0); hi = vec2(0.9, 0.82); dep = 0.15; } } else if (mod(cell.y, 2.0) > 0.5) { lo = vec2(0.06, 0.52); hi = vec2(0.94, 0.80); dep = 0.1; } }
+  } else if (style < 2.5) {
+    curtainwall = true; dep = 0.08;
+    if (gr > 0.5) { shop = true; lo = vec2(0.04, 0.02); hi = vec2(0.96, 0.92); frameW = 0.04; }
+    else if (mechFloor) { lo = vec2(0.08, 0.16); hi = vec2(0.92, 0.84); frameW = 0.03; }
+    else if (cwVariant < 0.5) { lo = vec2(0.02, 0.26); hi = vec2(0.98, 0.90); frameW = 0.03; } // yatay spandrel bantlı
+    else if (cwVariant < 1.5) { lo = vec2(0.13, 0.08); hi = vec2(0.87, 0.94); frameW = 0.035; } // dikey kolonlu kule
+    else { lo = vec2(0.05, 0.16); hi = vec2(0.95, 0.94); frameW = 0.03; } // tam kafes bronz/füme
+  } else if (style < 3.5) { lo = vec2(0.33, 0.14); hi = vec2(0.67, 0.80); dep = 0.42; }
+  else if (style < 4.5) { if (gr > 0.5) { if (cid < 0.35) { door = true; lo = vec2(0.1, 0.0); hi = vec2(0.9, 0.82); dep = 0.15; } } else if (mod(cell.y, 2.0) > 0.5) { lo = vec2(0.06, 0.52); hi = vec2(0.94, 0.80); dep = 0.1; } }
+  else if (style < 5.5) {
+    // cumbalı ahşap ev: dar, yüksek geleneksel pencereler
+    if (gr > 0.5) { if (cid < 0.28) { door = true; lo = vec2(0.28, 0.0); hi = vec2(0.72, 0.78); dep = 0.26; } else if (bh3 < 0.30) { shop = true; lo = vec2(0.08, 0.08); hi = vec2(0.92, 0.72); dep = 0.28; } else { lo = vec2(0.28, 0.28); hi = vec2(0.72, 0.76); dep = 0.22; } }
+    else { lo = vec2(0.24, 0.14); hi = vec2(0.76, 0.84); dep = 0.14; frameW = 0.045; }
+  } else if (style < 6.5) {
+    // 70'ler betonarme: geniş yatay şerit pencereler + balkon kapısı
+    float ph = mod(cell.x + floor(seed * 4.0), 4.0);
+    if (gr > 0.5) { if (bh3 < 0.52) { shop = true; lo = vec2(0.04, 0.05); hi = vec2(0.96, 0.72); dep = 0.38; } else if (cid < 0.22) { door = true; lo = vec2(0.24, 0.0); hi = vec2(0.76, 0.76); dep = 0.38; } else { lo = vec2(0.12, 0.34); hi = vec2(0.88, 0.76); } }
+    else if (ph < 1.5 && ph > 0.5) { lo = vec2(0.08, 0.04); hi = vec2(0.92, 0.78); dep = 0.22; }
+    else { lo = vec2(0.06, 0.32); hi = vec2(0.94, 0.76); dep = 0.18; frameW = 0.04; }
+  } else if (style < 7.5) {
+    // modern rezidans: büyük Fransız camlar
+    if (gr > 0.5) { if (bh3 < 0.60) { shop = true; lo = vec2(0.04, 0.04); hi = vec2(0.96, 0.82); dep = 0.35; } else { door = true; lo = vec2(0.20, 0.0); hi = vec2(0.80, 0.84); dep = 0.35; } }
+    else { lo = vec2(0.12, 0.10); hi = vec2(0.88, 0.82); dep = 0.15; frameW = 0.035; }
+  } else {
+    // gecekondu / müstakil: daha küçük, düzensiz pencereler
+    if (gr > 0.5 && cid < 0.26) { door = true; lo = vec2(0.30, 0.0); hi = vec2(0.70, 0.74); dep = 0.20; }
+    else if (cid > 0.18) { float sx = (cid - 0.5) * 0.10; lo = vec2(0.26 + sx, 0.32); hi = vec2(0.74 + sx, 0.72); dep = 0.15; }
+  }
 
   vec2 cm = vec2(bw, fh);
   vec2 pm = fr * cm;                                   // bölme içinde metre
-  float inW = hi.x > lo.x ? box2(fr, lo, hi, fw) : 0.0;
-  if (style > 2.5 && style < 3.5 && inW > 0.0) { vec2 ac = vec2(0.5, 0.80 - 0.17 * bw / fh); float r = (hi.x - lo.x) * 0.5; vec2 q = (fr - ac) * cm; if (fr.y > ac.y) inW *= 1.0 - smoothstep(r * bw - fw.x * bw, r * bw + fw.x * bw, length(q)); }
+  float hasOpen = hi.x > lo.x ? 1.0 : 0.0;
+  float openFrac = hasOpen * clamp((hi.x - lo.x) * (hi.y - lo.y), 0.0, 1.0);
+  float inW = hasOpen > 0.5 ? mix(openFrac, box2(fr, lo, hi, fw), cellAA) : 0.0;
+  if (style > 2.5 && style < 3.5 && inW > 0.0 && cellAA > 0.05) { vec2 ac = vec2(0.5, 0.80 - 0.17 * bw / fh); float r = (hi.x - lo.x) * 0.5; vec2 q = (fr - ac) * cm; if (fr.y > ac.y) inW *= mix(1.0, 1.0 - smoothstep(r * bw - fw.x * bw, r * bw + fw.x * bw, length(q)), cellAA); }
   vec3 outC = wallC;
   // pervaz / denizlik
-  if (hi.x > lo.x && !curtainwall && style < 3.5 && !shop) {
-    vec2 m = vec2(0.10) / cm; float trim = box2(fr, lo - m, hi + m, fw) * (1.0 - inW);
+  if (hi.x > lo.x && !curtainwall && style < 3.5 && !shop && cellAA > 0.05) {
+    vec2 m = vec2(0.10) / cm; float trim = box2(fr, lo - m, hi + m, fw) * (1.0 - inW) * cellAA;
     vec3 tc = style < 0.5 ? mix(wallC * 1.22, vec3(0.62, 0.59, 0.53), 0.5) : mix(wallC, vec3(0.66, 0.65, 0.62), 0.45);
     outC = mix(outC, tc * (0.85 + 0.2 * fine), trim * (style < 0.5 ? 0.9 : 0.35));
-    float sill = box2(fr, vec2(lo.x - 0.16 / bw, lo.y - 0.13 / fh), vec2(hi.x + 0.16 / bw, lo.y), fw) * (1.0 - step(0.5, door ? 1.0 : 0.0)); outC = mix(outC, vec3(0.58, 0.56, 0.52) * (0.8 + 0.3 * fine), sill * 0.85);
-    float shd = box2(fr, vec2(lo.x - 0.05, lo.y - 0.34 / fh), vec2(hi.x + 0.05, lo.y - 0.13 / fh), fw * 3.0); outC *= 1.0 - 0.28 * shd;
+    float sill = box2(fr, vec2(lo.x - 0.16 / bw, lo.y - 0.13 / fh), vec2(hi.x + 0.16 / bw, lo.y), fw) * (1.0 - step(0.5, door ? 1.0 : 0.0)) * cellAA; outC = mix(outC, vec3(0.58, 0.56, 0.52) * (0.8 + 0.3 * fine), sill * 0.85);
+    float shd = box2(fr, vec2(lo.x - 0.05, lo.y - 0.34 / fh), vec2(hi.x + 0.05, lo.y - 0.13 / fh), fw * 3.0) * cellAA; outC *= 1.0 - 0.28 * shd;
   }
-  // dükkân tabelası
-  if (shop && !curtainwall) {
-    float band = box2(fr, vec2(0.02, 0.73), vec2(0.98, 0.93), fw); vec2 sid = vec2(floor(cell.x * 0.5 + seed * 7.0), seed * 44.0); float sh = gh(sid);
-    vec3 sc = mix(hue(gh(sid + 2.0)) * 0.55 + 0.03, vec3(0.06), step(0.6, sh)); sc = mix(sc, vec3(0.75, 0.73, 0.68), step(0.86, sh));
+  // ahşap ev pencere sövesi (style 5)
+  if (hi.x > lo.x && style > 4.5 && style < 5.5 && !shop && !door && cellAA > 0.05) {
+    vec2 m = vec2(0.08) / cm; float trim = box2(fr, lo - m, hi + m, fw) * (1.0 - inW) * cellAA;
+    vec3 tc = mix(vec3(0.85, 0.82, 0.74), vec3(0.28, 0.18, 0.11), step(0.5, bh2));
+    outC = mix(outC, tc, trim * 0.85);
+  }
+  // dükkân tabelası (daha gerçekçi İstanbul esnaf renkleri + anti-aliased harfler)
+  if (shop && !curtainwall && cellAA > 0.05) {
+    float band = box2(fr, vec2(0.02, 0.73), vec2(0.98, 0.93), fw) * cellAA;
+    vec2 sid = vec2(floor(cell.x * 0.5 + seed * 7.0), seed * 44.0); float sh = gh(sid);
+    vec3 sc = sh < 0.20 ? vec3(0.07, 0.08, 0.10) : sh < 0.38 ? vec3(0.42, 0.09, 0.08) : sh < 0.54 ? vec3(0.09, 0.17, 0.30) : sh < 0.68 ? vec3(0.09, 0.24, 0.16) : sh < 0.82 ? vec3(0.76, 0.73, 0.66) : vec3(0.58, 0.38, 0.10);
     vec2 tq = vec2(fract(vFuv.x * 0.5) * 2.0 * bw, (fr.y - 0.73) / 0.20); float lx = tq.x * 4.2; float gl = gh(vec2(floor(lx), sid.x * 3.0)); vec2 lf = vec2(fract(lx), tq.y);
+    float textAA = (1.0 - smoothstep(0.18, 0.55, fwidth(lx))) * (1.0 - lod);
     float ink = step(0.22, lf.x) * step(lf.x, 0.78) * step(0.28, lf.y) * step(lf.y, 0.72) * step(0.7, lx) * step(lx, 3.0 + 5.0 * sh) * (1.0 - step(0.42, lf.x) * step(lf.x, 0.6) * step(0.4 + 0.2 * gl, lf.y) * step(lf.y, 0.6 + 0.12 * gl)) * step(0.12, gl);
-    vec3 ic = sh > 0.86 ? hue(gh(sid + 5.0)) * 0.6 : vec3(0.9, 0.87, 0.8);
-    vec3 sgn2 = mix(sc, ic, ink * (1.0 - lod)); outC = mix(outC, sgn2, band);
-    float on = step(0.25, gh(sid + 9.0)) * uNight; fEmis += band * mix(sc * 0.35, ic * 2.6, ink * (1.0 - lod)) * on;
-    float aw = box2(fr, vec2(0.02, 0.665), vec2(0.98, 0.74), fw) * step(0.55, gh(sid + 11.0)); vec3 ac2 = mix(hue(gh(sid + 4.0)) * 0.45 + 0.05, vec3(0.8, 0.77, 0.7), step(0.5, fract(vFuv.x * 5.0))); outC = mix(outC, ac2, aw);
+    vec3 ic = sh >= 0.68 && sh < 0.82 ? vec3(0.15, 0.13, 0.12) : vec3(0.92, 0.89, 0.82);
+    vec3 sgn2 = mix(sc, ic, ink * textAA); outC = mix(outC, sgn2, band);
+    float on = step(0.28, gh(sid + 9.0)) * uNight; fEmis += band * mix(sc * 0.32, ic * 2.2, ink * textAA) * on;
+    float aw = box2(fr, vec2(0.02, 0.665), vec2(0.98, 0.74), fw) * step(0.58, gh(sid + 11.0)) * cellAA;
+    float awStrip = stripAA(vFuv.x, 5.0, 0.5, 0.5);
+    vec3 ac2 = mix(sc * 1.15, vec3(0.84, 0.81, 0.75), awStrip); outC = mix(outC, ac2, aw);
   }
   diffuseColor.rgb = outC;
 
@@ -330,28 +467,53 @@ const FACADE_MAIN = /* glsl */ `
   if (inW > 0.001) {
     vec2 off = Vt.xy / Vt.z * dep;                       // düzlemin dep kadar içine ışın
     vec2 ip = pm - off; vec2 a = lo * cm, b = hi * cm;
-    float pk = 1.0 - smoothstep(70.0, 140.0, cd);
+    float pk = (1.0 - smoothstep(65.0, 130.0, cd)) * cellAA;
     vec2 ipu = mix(pm, ip, pk);
     vec3 col; float gl = 0.0; vec3 em = vec3(0.0); float ro = 0.8;
-    bool side = any(lessThan(ipu, a)) || any(greaterThan(ipu, b));
-    if (side) { float dd = 0.0; if (ipu.x < a.x) dd = (a.x - ipu.x); if (ipu.x > b.x) dd = ipu.x - b.x; if (ipu.y < a.y) dd = a.y - ipu.y; if (ipu.y > b.y) dd = ipu.y - b.y;
-      float s = ipu.y > b.y ? 0.34 : ipu.y < a.y ? 0.95 : 0.58; col = mix(wallC, vec3(0.5), 0.15) * s; fRough = 0.85; }
-    else {
-      vec2 q = (ipu - a) / (b - a); vec2 sz = b - a; vec2 fq = fw * cm / sz;
-      float mull = 0.0; float nV = curtainwall ? 2.0 : shop ? max(1.0, floor(bw / 1.5)) : door ? 2.0 : sz.x > 1.5 ? 3.0 : 2.0;
+    bool side = cellAA > 0.2 && (any(lessThan(ipu, a)) || any(greaterThan(ipu, b)));
+    if (side) {
+      float s = ipu.y > b.y ? 0.34 : ipu.y < a.y ? 0.95 : 0.58; col = mix(wallC, vec3(0.5), 0.15) * s; fRough = 0.85;
+    } else {
+      vec2 q = clamp((ipu - a) / max(b - a, vec2(0.05)), vec2(0.0), vec2(1.0)); vec2 sz = max(b - a, vec2(0.1)); vec2 fq = fw * cm / sz;
+      float mull = 0.0; float nV = curtainwall ? (cwVariant < 0.5 ? 2.0 : 3.0) : shop ? max(1.0, floor(bw / 1.5)) : door ? 2.0 : (style > 5.5 && style < 6.5) ? 3.0 : sz.x > 1.5 ? 3.0 : 2.0;
       float ex = frameW / sz.x, ey = frameW / sz.y;
       mull = 1.0 - box2(q, vec2(ex, ey), vec2(1.0 - ex, 1.0 - ey), fq);
-      float vx = abs(fract(q.x * nV + 0.5) - 0.5) / nV; mull = max(mull, (1.0 - smoothstep(ex * 0.45, ex * 0.45 + fq.x * 1.5, vx)) * step(1.5, nV));
-      if (style < 0.5 && !shop && !door) mull = max(mull, 1.0 - smoothstep(0.018, 0.018 + fq.y * 1.5, abs(q.y - 0.68)));
-      if (curtainwall) mull = max(mull, 0.0);
-      vec3 fc = style < 0.5 ? (bh2 < 0.6 ? vec3(0.62, 0.59, 0.53) : vec3(0.20, 0.13, 0.08)) : curtainwall ? vec3(0.09, 0.10, 0.11) : bh2 < 0.7 ? vec3(0.70, 0.70, 0.68) : vec3(0.12, 0.10, 0.09);
+      float vx = abs(fract(q.x * nV + 0.5) - 0.5) / nV;
+      float mullV = (1.0 - smoothstep(ex * 0.45, ex * 0.45 + fq.x * 1.5, vx)) * step(1.5, nV);
+      mull = max(mull, mullV * detAA);
+      if ((style < 0.5 || (style > 4.5 && style < 5.5)) && !shop && !door) mull = max(mull, (1.0 - smoothstep(0.018, 0.018 + fq.y * 1.5, abs(q.y - 0.65))) * detAA);
+      // uzaklaştıkça ince doğrama/cam karışımını ortalama orana erit (karıncalanma yok)
+      float avgMull = clamp(2.0 * (ex + ey) + ex * max(0.0, nV - 1.0) * 0.5, 0.08, 0.35);
+      mull = mix(avgMull, mull, cellAA);
+      vec3 fc = (style < 0.5 || (style > 4.5 && style < 5.5)) ? (bh2 < 0.55 ? vec3(0.68, 0.64, 0.56) : vec3(0.22, 0.14, 0.08))
+        : curtainwall ? (cwVariant > 1.5 ? vec3(0.24, 0.19, 0.14) : cwVariant > 0.5 ? vec3(0.62, 0.64, 0.66) : vec3(0.11, 0.13, 0.15))
+        : (style > 6.5 && style < 7.5) ? vec3(0.10, 0.11, 0.13)
+        : (style > 5.5 && style < 6.5) ? (bh2 < 0.5 ? vec3(0.26, 0.18, 0.12) : vec3(0.55, 0.55, 0.53))
+        : bh2 < 0.65 ? vec3(0.72, 0.72, 0.70) : vec3(0.14, 0.12, 0.10);
       if (shop) fc = vec3(0.10, 0.095, 0.09);
-      if (door && style < 3.5) { float panel = box2(fract(q * vec2(2.0, 3.0)), vec2(0.12), vec2(0.88), fq * 3.0); vec3 dc = style < 0.5 ? mix(vec3(0.16, 0.09, 0.05), vec3(0.07, 0.13, 0.10), step(0.6, bh)) : vec3(0.10, 0.11, 0.12); col = dc * (0.75 + 0.3 * panel); ro = 0.45; float glz = style > 0.5 ? box2(fract(q * vec2(2.0, 1.0)), vec2(0.14, 0.15), vec2(0.86, 0.9), fq) : 0.0; gl = glz; }
-      else if (door) { col = mix(vec3(0.24, 0.27, 0.30), vec3(0.30, 0.20, 0.15), step(0.6, bh)) * (0.75 + 0.25 * step(0.25, fract(q.y * 12.0))); ro = 0.5; }
-      else { col = fc * (0.8 + 0.2 * fine); gl = 1.0 - mull; }
-      // kapalı panjur
-      float shut = (!shop && !door && !curtainwall && style < 1.5) ? step(gh(vec2(cell.x * 3.0 + 7.0, cell.y * 5.0 + seed * 80.0)), style < 0.5 ? 0.10 : 0.16) : 0.0;
-      if (shut > 0.5) { float part = style < 0.5 ? 1.0 : 0.35 + 0.65 * gh(cell + seed); if (q.y > 1.0 - part) { float sl = fract(q.y * 26.0); col = (style < 0.5 ? mix(vec3(0.16, 0.24, 0.18), vec3(0.28, 0.17, 0.10), step(0.5, bh)) : vec3(0.60, 0.58, 0.54)) * (0.65 + 0.35 * sl); gl = 0.0; ro = 0.7; } }
+      if (mechFloor) {
+        // gökdelen mekanik / havalandırma katı
+        float louv = stripAA(q.y, 14.0, 0.35, 0.55);
+        col = mix(fc * 0.7, fc * 1.15, louv); ro = 0.65; gl = 0.0;
+      } else if (door && (style < 3.5 || style > 4.5)) {
+        float panel = box2(fract(q * vec2(2.0, 3.0)), vec2(0.12), vec2(0.88), fq * 3.0);
+        vec3 dc = (style < 0.5 || (style > 4.5 && style < 5.5)) ? mix(vec3(0.18, 0.10, 0.05), vec3(0.07, 0.14, 0.10), step(0.6, bh)) : vec3(0.10, 0.11, 0.12);
+        col = dc * (0.75 + 0.3 * mix(0.6, panel, detAA)); ro = 0.45;
+        float glz = style > 0.5 && !(style > 4.5 && style < 5.5) ? box2(fract(q * vec2(2.0, 1.0)), vec2(0.14, 0.15), vec2(0.86, 0.9), fq) * cellAA : 0.0; gl = glz;
+      } else if (door) {
+        col = mix(vec3(0.24, 0.27, 0.30), vec3(0.30, 0.20, 0.15), step(0.6, bh)) * (0.75 + 0.25 * stripAA(q.y, 12.0, 0.25, 0.75)); ro = 0.5;
+      } else { col = fc * (0.8 + 0.2 * fine); gl = 1.0 - mull; }
+      // kapalı panjur / ahşap kepenk — anti-aliased
+      float shutProb = style < 0.5 ? 0.12 : (style > 4.5 && style < 5.5) ? 0.24 : style < 1.5 ? 0.14 : (style > 5.5 && style < 6.5) ? 0.18 : 0.0;
+      float shut = (!shop && !door && !curtainwall && shutProb > 0.0) ? step(gh(vec2(cell.x * 3.0 + 7.0, cell.y * 5.0 + seed * 80.0)), shutProb) : 0.0;
+      if (shut > 0.5 && cellAA > 0.1) {
+        float part = (style < 0.5 || (style > 4.5 && style < 5.5)) ? 1.0 : 0.35 + 0.65 * gh(cell + seed);
+        if (q.y > 1.0 - part) {
+          float sl = stripAA(q.y, 20.0, 0.35, 0.5);
+          vec3 shCol = (style < 0.5 || (style > 4.5 && style < 5.5)) ? mix(vec3(0.16, 0.26, 0.19), vec3(0.30, 0.17, 0.09), step(0.5, bh)) : vec3(0.60, 0.58, 0.54);
+          col = mix(col, shCol * (0.72 + 0.28 * sl), cellAA); gl *= (1.0 - cellAA); ro = mix(ro, 0.72, cellAA);
+        }
+      }
       if (gl > 0.0) {
         vec2 rid = vec2(cell.x + seed * 113.0, cell.y * 7.0 + seed * 41.0);
         float rk = shop ? 1.0 : 0.0; if (curtainwall && !shop) rk = 2.0;
@@ -362,32 +524,50 @@ const FACADE_MAIN = /* glsl */ `
         float lit = step(gh(rid + 0.37), shop ? 0.82 : curtainwall ? 0.42 : 0.40);
         float lamp; vec3 rc = vec3(0.30, 0.27, 0.23);
         vec3 dirIn = vec3(-Vt.xy, -Vt.z);
-        if (lod < 0.99) rc = mix(room(rp, dirIn, rsz, shop ? 6.0 : curtainwall ? 7.0 : 3.6 + 1.6 * gh(rid + 2.0), floor(rid), rk > 0.5 ? (rk > 1.5 ? 0.4 : 1.0) : 0.0, lit, lamp), rc, lod);
+        if (lod < 0.99 && cellAA > 0.1) rc = mix(room(rp, dirIn, rsz, shop ? 6.0 : curtainwall ? 7.0 : 3.6 + 1.6 * gh(rid + 2.0), floor(rid), rk > 0.5 ? (rk > 1.5 ? 0.4 : 1.0) : 0.0, lit, detAA, lamp), rc, max(lod, 1.0 - cellAA));
         else lamp = 0.0;
-        // perde / stor
-        float cu = (shop || door) ? 0.0 : gh(rid + 5.5); float ct = 0.0; vec3 cc = mix(vec3(0.66, 0.62, 0.54), hue(gh(rid + 6.1)) * 0.3 + 0.35, 0.35);
-        if (cu > 0.28 && !curtainwall) { float op = 0.16 + 0.34 * gh(rid + 7.3); float fold = 0.82 + 0.18 * sin(q.x * 70.0); ct = step(q.x, op) + step(1.0 - op, q.x); if (cu > 0.80) { ct = 1.0; cc *= 0.95; } ct *= 0.92; cc *= fold; } else if (curtainwall && cu > 0.55) { ct = step(1.0 - 0.7 * gh(rid + 3.9), q.y) * 0.8; cc = vec3(0.55) * (0.8 + 0.2 * step(0.3, fract(q.y * 30.0))); }
+        // perde / stor — yüksek frekans fwidth ile yumuşatılmış
+        float cu = (shop || door) ? 0.0 : gh(rid + 5.5); float ct = 0.0; vec3 cc = mix(vec3(0.66, 0.62, 0.54), hue(gh(rid + 6.1)) * 0.25 + 0.38, 0.32);
+        if (cu > 0.28 && !curtainwall) {
+          float op = 0.16 + 0.34 * gh(rid + 7.3);
+          float fold = 0.88 + 0.12 * sin(q.x * 48.0) * detAA;
+          ct = (1.0 - smoothstep(op - fq.x, op + fq.x, q.x)) + smoothstep(1.0 - op - fq.x, 1.0 - op + fq.x, q.x);
+          if (cu > 0.80) { ct = 1.0; cc *= 0.95; }
+          ct = min(ct, 1.0) * 0.90 * cellAA; cc *= fold;
+        } else if (curtainwall && cu > 0.55) {
+          ct = smoothstep(1.0 - 0.7 * gh(rid + 3.9) - fq.y, 1.0 - 0.7 * gh(rid + 3.9) + fq.y, q.y) * 0.75 * cellAA;
+          cc = vec3(0.55) * (0.85 + 0.15 * stripAA(q.y, 24.0, 0.3, 0.5));
+        }
         vec3 lampC = mix(vec3(1.0, 0.62, 0.30), vec3(1.0, 0.84, 0.62), gh(rid + 9.1)); if (shop || curtainwall) lampC = mix(vec3(1.0, 0.86, 0.68), vec3(0.86, 0.94, 1.0), gh(rid + 1.1));
         float I = lit * uNight * (shop ? 0.5 : curtainwall ? 0.3 : 0.34) * (0.55 + 0.9 * gh(rid + 12.0));
         vec3 day = uSunC * 0.010 + vec3(0.02, 0.024, 0.03) * length(uSunC) * 0.12;
         vec3 inside = rc * (day * (shop ? 1.6 : 1.0) + lampC * I * 1.25) + lampC * lamp * I * 5.0;
         vec3 curt = cc * (day * 2.4 + lampC * I * 0.75);
         inside = mix(inside, curt, ct);
-        // cam: yansıma ana gölgelendiriciden (pürüz düşük), içerisi yayınım olarak
-        vec3 gcol = curtainwall ? mix(vec3(0.012, 0.018, 0.022), vec3(0.02, 0.03, 0.03), bh) : vec3(0.014, 0.016, 0.018);
+        // cam: gökdelen alt tipine göre lacivert/gümüş/bronz/yeşilimsi cam tonları
+        vec3 cwGlass = cwVariant < 0.5 ? mix(vec3(0.16, 0.24, 0.32), vec3(0.14, 0.26, 0.26), bh2)
+          : cwVariant < 1.5 ? mix(vec3(0.24, 0.28, 0.32), vec3(0.18, 0.22, 0.28), bh2)
+          : mix(vec3(0.24, 0.19, 0.15), vec3(0.17, 0.18, 0.20), bh2);
+        vec3 gcol = curtainwall ? cwGlass * (0.82 + 0.28 * bh3) : vec3(0.016, 0.020, 0.024);
         float fres = 0.04 + 0.96 * pow(1.0 - Vt.z, 5.0);
-        col = mix(col, gcol, gl); em = inside * (1.0 - fres) * (curtainwall ? 0.62 : 0.85) * gl; ro = mix(ro, curtainwall ? 0.04 : 0.07, gl);
-        fMetal = mix(fMetal, curtainwall ? 0.55 : 0.0, gl); if (curtainwall) col = mix(col, vec3(0.30, 0.36, 0.40) * (0.75 + 0.35 * bh2), gl);
-        // cam dalgası
-        fNrm = mix(fNrm, vec3((gn(vFuv * vec2(2.3, 1.7) + seed * 9.0) - 0.5) * 0.06, (gn(vFuv * vec2(1.9, 2.9)) - 0.5) * 0.06, 1.0), gl);
+        col = mix(col, gcol, gl);
+        em = inside * (1.0 - fres) * (curtainwall ? 0.58 : 0.85) * gl;
+        // Specular anti-aliasing: uzaktaki camların pürüzünü artır ki parıltı karıncalanması olmasın
+        float glassRo = mix(curtainwall ? 0.08 : 0.10, 0.42, smoothstep(0.06, 0.38, maxFw));
+        ro = mix(ro, glassRo, gl);
+        fMetal = mix(fMetal, curtainwall ? mix(0.45, 0.22, smoothstep(0.08, 0.42, maxFw)) : 0.0, gl);
+        // cam dalgası sadece yakında
+        fNrm = mix(fNrm, vec3((gn(vFuv * vec2(2.3, 1.7) + seed * 9.0) - 0.5) * 0.05 * detAA, (gn(vFuv * vec2(1.9, 2.9)) - 0.5) * 0.05 * detAA, 1.0), gl);
       }
       fRough = mix(fRough, ro, inW);
       // girintinin iç gölgesi
-      float sh = smoothstep(0.0, 0.16, q.y) * (1.0 - 0.45 * smoothstep(0.82, 1.0, q.y)); col *= mix(0.7, 1.0, sh);
+      float sh = smoothstep(0.0, 0.16, q.y) * (1.0 - 0.45 * smoothstep(0.82, 1.0, q.y)); col *= mix(1.0, mix(0.72, 1.0, sh), cellAA);
     }
     diffuseColor.rgb = mix(diffuseColor.rgb, col, inW);
     fEmis = mix(fEmis, em, inW);
   }
+  // Genel specular anti-aliasing + uzakta normal sönümleme
+  fRough = max(fRough, smoothstep(0.10, 0.48, maxFw) * 0.55);
 `;
 
 export function facadeMaterial() {

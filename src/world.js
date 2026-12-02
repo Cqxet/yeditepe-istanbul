@@ -21,16 +21,29 @@ const sRand = (a, b) => {
 };
 const C = (h) => new THREE.Color(h);
 
-// ---------- Palet ----------
+// ---------- Palet (0..8 mimari stiller) ----------
 const WALLS = [
+  // 0: Tarihi kâgir / Beyoğlu apartmanı
   [0xefe3cd, 0xe2cca9, 0xe8d0be, 0xd9d4ca, 0xf3efe6, 0xd69f7c, 0xd4be97, 0xc9b7a4, 0xeddba8, 0xdfb9ae, 0xc7d2c4, 0xb9c6cf].map(C),
+  // 1: Klasik 80–90'lar apartman
   [0xf2eee6, 0xe9e2d4, 0xe3d7c2, 0xdcd9d3, 0xf0e2c8, 0xd9c3a5, 0xe6d0c2, 0xcfd6d8, 0xe9d9b0, 0xd7b9a0].map(C),
-  [0xdbe4ea, 0xc4d2dc, 0xb7c3cc, 0xd6dadd].map(C),
+  // 2: Gökdelen / cam plaza (spandrel / kolon çerçeve tonu)
+  [0xcfd9e0, 0x9aa6b0, 0xb8b2a8, 0x6f7a84, 0xd8dce0].map(C),
+  // 3: Tarihi taş yapı / han / kilise
   [0xe5d2b4, 0xdcc7a3, 0xe9dfc9, 0xd2c0a1, 0xe2cfae].map(C),
+  // 4: Sanayi / depo / AVM
   [0xd2d4d4, 0xc3c7c8, 0xd9d3c5, 0xb7bfc4, 0xcfc6b4].map(C),
+  // 5: Cumbalı ahşap Osmanlı / İstanbul evi
+  [0xb85842, 0xd7a855, 0x6f8fa8, 0x8ea386, 0x7b563c, 0xe7dcc6, 0xc97b68, 0x9e6b43, 0xd4be8b, 0x5c7285].map(C),
+  // 6: 70'ler betonarme / mozaik apartman
+  [0xd8d1c2, 0xc9c2b2, 0xd7c19e, 0xc5aa8f, 0xc8cdc0, 0xbab4a8, 0xd4c8b4, 0xbfb6a4].map(C),
+  // 7: Yeni nesil rezidans / mantolama
+  [0xf4f3ef, 0xe6e4de, 0xdcd8cf, 0xc8ccd0, 0xede6da, 0xd4cec4].map(C),
+  // 8: Gecekondu / müstakil küçük ev
+  [0xd5cfc2, 0xc8d2cf, 0xe1d7b8, 0xc9a896, 0xbcb7ad, 0xd8c3b8, 0xe6e2d8].map(C),
 ];
-const TILES_RED = [0xb9583a, 0xa54d34, 0xc4694a, 0x96483a, 0xc7744c].map(C);
-const FLAT_ROOF = [0x9b9893, 0x85827d, 0xaaa59d, 0x7a7774, 0xa8745f].map(C);
+const TILES_RED = [0xb9583a, 0xa54d34, 0xc4694a, 0x96483a, 0xc7744c, 0x8f4c3c, 0xb56644].map(C);
+const FLAT_ROOF = [0x9b9893, 0x85827d, 0xaaa59d, 0x7a7774, 0xa8745f, 0x666a70, 0x8e8980].map(C);
 const CLASS_COL = [0x9f9a8e, 0x718c52, 0x50703c, 0x647d50, 0xbdb5a6, 0xd6c8a2, 0x5c8f50, 0x8a8c5c, 0x6a6a58].map(C);
 const cUrb2 = C(0x8f8c80);
 const cRock = C(0x9a917f);
@@ -649,11 +662,28 @@ export function createWorld(scene, textures, waterMat, treeKit) {
       ar = Math.abs(ar) / 2;
       const y = b.y / 10, h = b.h / 10, top = y + h;
       const r = sRand(p[0], p[1]), r2 = sRand(p[1], p[0] + 3.3), r3 = sRand(mx, mz);
-      const st = b.s;
-      const pal = WALLS[st];
+      // Karo stilini (0..4) yükseklik, taban alanı ve konuma göre 9 İstanbul mimari stiline (0..8) dağıt
+      let st = b.s;
+      if (st === 0) {
+        if (h <= 14.5 && ar < 280 && r3 < 0.36) st = 5; // cumbalı ahşap ev
+        else if (h > 10 && r3 > 0.86) st = 3; // tarihi taş yapı / han
+      } else if (st === 1) {
+        if (h <= 8.5 && ar < 175 && r3 < 0.42) st = 8; // gecekondu / müstakil
+        else if (h >= 15 && r3 > 0.72) st = 7; // yeni nesil rezidans / mantolama
+        else if (h >= 9 && h <= 24 && r3 >= 0.30 && r3 <= 0.62) st = 6; // 70'ler betonarme / mozaik
+      } else if (st === 2) {
+        if (h < 28 && r3 < 0.58) st = 7; // alçak ticari/konut → iki tonlu modern rezidans
+      }
+      const pal = WALLS[st] || WALLS[1];
       const wallC = pal[Math.floor(r * pal.length)].clone().multiplyScalar(0.9 + 0.16 * r2);
-      const gh = h > 4.6 ? 3.5 : h;
-      const floors = h > 4.6 ? Math.max(1, Math.round((h - gh) / 3.1)) : 0;
+      const gh = h > 4.6 ? (st === 5 || st === 8 ? 3.2 : 3.5) : h;
+      const floorH = st === 5 ? 2.95 : st === 2 ? 3.35 : st === 7 ? 3.2 : 3.1;
+      const floors = h > 4.6 ? Math.max(1, Math.round((h - gh) / floorH)) : 0;
+      // Stile ve binaya göre değişen kolon genişliği: yan yana binalar aynı ritimde görünmesin
+      const colW = (st === 0 || st === 5) ? (2.6 + r2 * 0.65)
+        : (st === 2 || st === 7) ? (3.2 + r2 * 1.15)
+        : (st === 3 || st === 4) ? (3.3 + r2 * 1.1)
+        : (2.9 + r2 * 0.95);
       const colOff = Math.floor(r2 * 8);
       const seed = (Math.floor(r * 251) + 0.5) / 256;
       const balcK = Math.floor(seed * 4);
@@ -672,10 +702,10 @@ export function createWorld(scene, textures, waterMat, treeKit) {
           const ax = ring[a * 2], az = ring[a * 2 + 1], bx = ring[e * 2], bz = ring[e * 2 + 1];
           const len = Math.hypot(bx - ax, bz - az);
           if (len < 0.15) continue;
-          const cols = Math.round(len / 3.3);
+          const cols = Math.round(len / colW);
           let u0, u1;
           if (cols < 1) { u0 = colOff; u1 = colOff + 0.012; } else { u0 = colOff + i * 3; u1 = u0 + cols; }
-          wb.fv = [seed, st, cols < 1 ? 3.3 : len / cols, floors + 1];
+          wb.fv = [seed, st, cols < 1 ? colW : len / cols, floors + 1];
           // geçit açıklıkları: [başlangıç, bitiş, üst kot]
           let gaps = null;
           if (pass) for (const { s: g } of pass) {
@@ -702,8 +732,8 @@ export function createWorld(scene, textures, waterMat, treeKit) {
           w(y - 5, y, -1.6, -0.0005);
           w(y, y + gh, 0.0005, 0.9995);
           if (floors) w(y + gh, top, 1.0005, 1 + floors - 0.0005);
-          // balkonlar: gölgelendiricideki "mod(kolon+tohum,4)==1" ile aynı kolonlar
-          if (outward && st === 1 && floors >= 2 && cols >= 2 && len > 6.4 && d.balc.length < 2600) {
+          // balkonlar: gölgelendiricideki "mod(kolon+tohum,4)==1" ile aynı kolonlar (klasik ve 70'ler apartman)
+          if (outward && (st === 1 || st === 6) && floors >= 2 && cols >= 2 && len > 6.4 && d.balc.length < 2600) {
             for (let c = 0; c < cols; c++) {
               if ((u0 + c + balcK) % 4 !== 1) continue;
               const t = (c + 0.5) / cols, dx = (bx - ax) / len, dz = (bz - az) / len;
@@ -722,9 +752,10 @@ export function createWorld(scene, textures, waterMat, treeKit) {
         wallRing(q, false);
         holes.push(q);
       }
-      // ---- çatı ----
-      const pitched = h < 30 && st !== 2 && !holes.length && ((st === 0 && r3 < 0.8) || (st === 1 && r3 < 0.45) || (st === 3 && r3 < 0.6) || (st === 4 && r3 < 0.2));
-      const roofC = TILES_RED[Math.floor(r * TILES_RED.length)].clone().multiplyScalar(0.9 + 0.2 * r3);
+      // ---- çatı (stile ve yüksekliğe göre kiremit / düz / teras oranı) ----
+      const pitchProb = st === 5 ? 0.92 : st === 0 ? 0.78 : st === 3 ? 0.62 : st === 8 ? 0.58 : st === 1 ? (h < 16 ? 0.55 : 0.35) : st === 6 ? 0.30 : st === 7 ? 0.15 : st === 4 ? 0.18 : 0;
+      const pitched = h < 30 && st !== 2 && !holes.length && r3 < pitchProb;
+      const roofC = TILES_RED[Math.floor(r * TILES_RED.length)].clone().multiplyScalar(0.88 + 0.22 * r3);
       if (!(pitched && hipRoof(tileR, p, n, ar, top, roofC))) {
         const contour = [];
         for (let i = 0; i < n; i++) contour.push(new THREE.Vector2(p[i * 2], p[i * 2 + 1]));
