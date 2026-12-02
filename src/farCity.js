@@ -52,11 +52,17 @@ export function createFarCity(scene, range, base) {
         else {
           vec2 g = vec2((vWP.x + vWP.z) / 3.4, vWP.y / 3.1);
           vec2 c = floor(g), f = fract(g);
-          float fade = 1.0 - smoothstep(900.0, 2600.0, length(vWP.xz - cameraPosition.xz));
-          float w = step(0.22, f.x) * step(f.x, 0.72) * step(0.25, f.y) * step(f.y, 0.78);
+          vec2 gfw = fwidth(g);
+          float gaa = 1.0 - smoothstep(0.18, 0.55, max(gfw.x, gfw.y));
+          float distFade = 1.0 - smoothstep(900.0, 2600.0, length(vWP.xz - cameraPosition.xz));
+          float fade = distFade * gaa;
+          vec2 e = clamp(gfw * 0.75, vec2(0.02), vec2(0.25));
+          float wx = smoothstep(0.22 - e.x, 0.22 + e.x, f.x) * (1.0 - smoothstep(0.72 - e.x, 0.72 + e.x, f.x));
+          float wy = smoothstep(0.25 - e.y, 0.25 + e.y, f.y) * (1.0 - smoothstep(0.78 - e.y, 0.78 + e.y, f.y));
+          float w = wx * wy;
           diffuseColor.rgb *= 1.0 - 0.42 * w * fade - 0.14 * (1.0 - fade);
           float rnd = h21(c + vSeed * 91.0);
-          winLit = step(0.66, rnd) * mix(0.28, w, fade);
+          winLit = step(0.66, rnd) * mix(0.28, w, distFade);
         }`)
       .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\ntotalEmissiveRadiance += vec3(1.0, 0.70, 0.38) * winLit * uNight * 0.55;');
   };

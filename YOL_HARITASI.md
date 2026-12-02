@@ -23,19 +23,19 @@ Bu liste adım adım işlenir. Her madde bitince işaretlenir.
 
 Buradaki sorunlar genişleyince milyonlarca binada tekrarlanacak, o yüzden önce bunlar.
 
-### 0.1 Pencere ve cephe karıncalanması ✅ (yapıldı, commit edilmedi)
+### 0.1 Pencere ve cephe karıncalanması ✅ (yapıldı, `main`'e birleştirildi)
 - [x] Neden: bina tohum değeri (`vF`) enterpolasyonla geliyordu, hash fonksiyonu küçük hataları büyütüp piksel piksel farklı stil seçtiriyordu.
 - [x] Düzeltme: `src/gfx/materials.js` içinde `vF` → `flat varying` (2 satır).
 - [x] Kadıköy'de önce/sonra doğrulandı, konsol temiz.
-- [ ] Kullanıcı onayıyla commit (dal: `fix/pencere-karincalanma`).
+- [x] Kullanıcı onayıyla commit (dal: `fix/pencere-karincalanma`).
 
-### 0.2 Aynı hatanın başka yerlerde olup olmadığını kontrol et ✅ (yapıldı, commit edilmedi)
+### 0.2 Aynı hatanın başka yerlerde olup olmadığını kontrol et ✅ (yapıldı, `main`'e birleştirildi)
 - [x] `src/farCity.js`: `vSeed` aynı hatayı taşıyordu. Yalnızca gece ışıklı pencereleri etkiliyordu (uzak silüette tuz-biber gibi tek piksel ışıklar). `flat` yapıldı.
 - [x] Tüm `varying`'ler tarandı. Başka etkilenen yok: `vPave`, `vA`, `vGW` yumuşak geçiş için, hash'e girmiyor.
 - [x] Gece, 140 m yükseklikten Kadıköy'den doğuya bakarak önce/sonra karşılaştırıldı. Konsol temiz.
 - Aynı dalda (`fix/pencere-karincalanma`), çünkü aynı hata ailesi.
 
-### 0.3 Görsel test noktaları ve karşılaştırma aracı ✅ (yapıldı, commit edilmedi)
+### 0.3 Görsel test noktaları ve karşılaştırma aracı ✅ (yapıldı, `main`'e birleştirildi)
 - [x] 8 nokta: Sultanahmet, Galata Köprüsü, Kadıköy sokak, Kadıköy gece silüeti, 15 Temmuz, Levent, Bağcılar, Beykoz (Adalar yerine gece silüeti alındı, 0.2'yi test ediyor).
 - [x] `src/dev/shots.js` (yalnızca `npm run dev`), `vite.config.js` (kareleri diske yazan, yalnızca dev sunucusunda çalışan eklenti), `scripts/compare-shots.mjs`, `main.js` DEV bloğuna `boot`, `freezeTime`, `renderNow`, `freezePerf`. `.shots/` git dışı.
 - [x] Oyun koduna tek etki: `main.js` animasyon döngüsünde `frozenElapsed` (normalde `null`, davranış değişmez). Yayın derlemesinde araçtan iz olmadığı doğrulandı.
@@ -43,7 +43,7 @@ Buradaki sorunlar genişleyince milyonlarca binada tekrarlanacak, o yüzden önc
 - Kareler çekilirken fark edilenler (0.7 için): Sultanahmet meydanı sıradan apartmanlarla dolu; Levent gökdelen camları düz desen.
 - Dal: `fix/pencere-karincalanma` üzerinde. Commit'te ayrı commit olarak (`test: görsel test kareleri aracı`) ayrılabilir.
 
-### 0.4 Hızlı seyahat dar sokağa bırakmasın ✅ (yapıldı, commit edilmedi)
+### 0.4 Hızlı seyahat dar sokağa bırakmasın ✅ (yapıldı, `main`'e birleştirildi)
 - [x] Neden: en yakın yol seçiliyordu (servis aralıkları dahil). Ayrıca OSM'de "cadde/sokak" olup 2,8–3,8 m girilmiş yollar vardı (Kapalıçarşı, Galata, Karaköy, Maltepe).
 - [x] Düzeltme: `world.js` → `findSpawnRoad`: puan = uzaklık + ceza. Cezalar: servis yolu +150, <4 m +200, <5,5 m +80, iki yanı bina +60, iki yönde de 40 m'den kısa +100. Otoyol cezasız (15 Temmuz noktası köprünün kendisi).
 - [x] `main.js` → `resolveFastTravel`: önü 30 m'de bitiyorsa (4 m'den dar devamlar sayılmaz) araç yolun açık tarafına döner. Bulunamazsa eski davranış.
@@ -51,7 +51,7 @@ Buradaki sorunlar genişleyince milyonlarca binada tekrarlanacak, o yüzden önc
 - [x] Sonuç: sorunlu nokta 14/38 → 0/38. Ortalama uzaklık 35 m → 59 m (en fazla 235 m, Haydarpaşa). Karşılaştırma: `.shots/hizli-seyahat-ONCE.png` / `SONRA.png`.
 - Kalan küçükler: Süleymaniye'de araç T kavşağında binaya bakıyor (dönülebilir). Haydarpaşa istasyonun arka yolunda. Gerekirse nokta koordinatları (`landmarks.js` → `FAST_TRAVEL_SPOTS`) elle düzeltilebilir.
 
-### 0.5 Performans ölçümü ✅ (yapıldı, commit edilmedi)
+### 0.5 Performans ölçümü ✅ (yapıldı, `main`'e birleştirildi)
 - [x] Yöntem: FPS sayacı yerine her karenin GPU süresi (WebGL zamanlayıcı sorgusu) ve CPU süresi. Tarayıcının kare sınırından (panel, vsync, arka plan) bağımsız. "En fazla FPS" = 1000 / max(GPU, CPU). 1920×1080 gerçek piksel, RTX 3050 Laptop.
 - [x] Araç: `await __yt.profile('etiket')` → `.shots/perf/<etiket>.json` (≈72 sn). `main.js` döngüsü adlandırılmış `frame` fonksiyonu oldu (davranış aynı).
 - [x] Ölçüm gürültüsü: aynı noktada iki ölçüm arası ±1 ms. 1 ms altı farklar anlamsız.
@@ -106,7 +106,7 @@ Bulgular:
     - `orta06-high` vs `orta06-med`: %1,1–6,4 fark (`.shots/fark-orta06-high-orta06-med/`), uzak silüet ve yakın çevre bütünlüğü korunuyor.
 - [x] Kullanıcı onayıyla commit ve `main`'e birleştirme (dal: `perf/orta-kalite-60fps`).
 
-### 0.6b Araç içi (birinci şahıs) kamera ✅ (kullanıcı isteği, yapıldı, commit edilmedi)
+### 0.6b Araç içi (birinci şahıs) kamera ✅ (kullanıcı isteği, yapıldı, `main`'e birleştirildi)
 - [x] Eski hâli: V ile "Sürücü / Birinci Şahıs" vardı ama kamera dış modelin kabuğunun içine giriyordu (kaput yok, ızgaranın arkası, havada direkler).
 - [x] `src/cockpit.js`: birinci şahısta dış model gizlenir, aracın ölçülerinden (L/W/H) kokpit üretilir. İçinde: aracın renginde kaput, gösterge paneli, hız ve devir göstergeleri (tuvale çizilir, gece aydınlatmalı), direksiyonla dönen direksiyon simidi, ön ve orta direkler, tavan, güneşlikler, ayna.
 - [x] Kokpit gövdeye bağlı: viraj ve frende yalpalama hissedilir. Fare ile etrafa bakılır, C ile arkaya.
@@ -115,16 +115,28 @@ Bulgular:
 - [x] Test: taksi, otobüs, Transit, spor araba, gece. Takip kamerasına dönüşte dış model geri geliyor. `.shots/kokpit-araclar.png`.
 - [ ] Bilinen eksikler: arkaya bakınca (C) arka koltuk/cam yok; ayna gerçek yansıma göstermiyor (pahalı); birinci şahısta aracın kendi gölgesi düşmüyor. Elle sürüşte hissi senin denemen lazım.
 
-### 0.7 Binaların tekdüzeliği
-- [ ] Mevcut stil sayısını çıkar (`world.js` ≈ satır 625–645: `seed`, `st`, kolon genişliği, kat sayısı) ve gölgelendiricideki stil dallarını (`style < 0.5 … > 3.5`) listele.
-- [ ] Sultanahmet, Kadıköy ve Bağcılar'dan gerçek fotoğraflara göre eksik cephe tiplerini belirle. Örnekler: cumbalı ahşap ev, 70'ler betonarme apartman, yeni rezidans, gecekondu.
-- [ ] Yeni stillerin her birini ayrı bir alt adım olarak ekle. Her biri için OSM etiketinden (`building:levels`, `building`, yapım yılı varsa) seçim kuralı yaz.
-- [ ] Çatı çeşitliliği: kiremit / düz / teras oranlarını semte göre ayarla.
-- Bitti sayılır: Aynı sokaktaki bitişik binalar birbirinin kopyası gibi görünmüyor. 0.3 karelerinde fark açıkça görülüyor.
+### 0.7 Binaların tekdüzeliği + cephe karıncalanma (moiré) temizliği ✅ (yapıldı, `main`'e birleştirildi)
+- [x] Mevcut 5 stil (`0` tarihi kâgir, `1` apartman, `2` cam giydirme, `3` taş anıt, `4` sanayi) ve gölgelendirici dalları incelendi; sabit 3,3 m kolon genişliği, tekdüze gökdelenler ve `fw` sınırının `0.2`'ye kırpılması yüzünden gökdelenlerde/uzak cephelerde oluşan çapraz moiré tespit edildi.
+- [x] **Cephe & uzak şehir anti-aliasing (`src/gfx/materials.js`, `src/farCity.js`):**
+  - `rawFw = fwidth(vFuv)` tabanlı `cellAA` / `detAA` ve `stripAA()` eklendi: piksel başına birden fazla hücre/şerit düştüğünde (gökdelen cam kayıtları, panjur `26×`, perde `sin`, oluklu sac, tabela harfleri, oda içi raflar) desen analitik ortalamasına yumuşakça eriyor.
+  - Specular anti-aliasing: uzak/eğik cam yüzeylerde `roughness` yükseltilip metaliklik yumuşatıldı → Levent gökdelenlerindeki çapraz moiré tamamen temizlendi.
+  - `farCity.js`: gündüz uzak bina pencerelerine `fwidth(g)` yumuşatması eklendi, gece silüeti (`kadikoy-gece`) korundu.
+- [x] **9 İstanbul mimari stili (`src/world.js` + `src/gfx/materials.js`, dal: `feat/cephe-cesitlilik-ve-aa`):**
+  - `5` **Cumbalı ahşap Osmanlı/İstanbul evi:** tarihi bölgelerdeki alçak/küçük yapılara (`h ≤ 14,5 m`, `ar < 280 m²`), yatay yalı baskısı, taş zemin kaide, cumba altı gölge, ahşap söve/kepenk ve aşı/hardal/çivit/fıstık paleti.
+  - `6` **70'ler betonarme / mozaik apartman:** orta boy apartmanlara (`h 9–24 m`), yatay parapet/döşeme bantları, geniş şerit pencereler, mozaik/beton doku.
+  - `7` **Yeni nesil rezidans / mantolama:** yüksek apartmanlara ve alçak ticari binalara (`h < 28 m`), iki tonlu antrasit/ahşap vurgu panelleri, geniş Fransız pencereler, koyu zemin kaide.
+  - `8` **Gecekondu / müstakil küçük ev:** alçak yapılara (`h ≤ 8,5 m`, `ar < 175 m²`), kaba sıva / yarı tuğla üst kat ve asimetrik küçük pencereler.
+  - `2` **Gökdelenler (3 alt-tip):** yatay spandrel bantlı mavi/yeşilimsi, dikey kolonlu gümüş, bronz/füme kafesli + 10 katta bir mekanik/havalandırma kat bandı.
+  - Stile ve binaya göre değişen kolon genişliği (`2,6–4,4 m`), kat yüksekliği (`2,95–3,35 m`) ve daha gerçekçi İstanbul esnaf tabela paleti.
+- [x] **Çatı çeşitliliği (`src/world.js`):** stile ve yüksekliğe göre kiremit / düz teras oranları ayrıştırıldı (ahşap ev %92, tarihi kâgir %78, gecekondu %58, klasik apartman %35–55, 70'ler betonarme %30, modern rezidans %15, gökdelen %0 kiremit).
+- [x] **Doğrulama:**
+  - Görsel karşılaştırma: `.shots/fark-orta06-high-cephe07b/` (8 nokta, %1,7–19,5 belirgin mimari çeşitlilik; Levent moiré temiz, Kadıköy gece silüeti temiz, konsol/shader hatası yok).
+  - Performans (1920×1080, 2 tur `profile`, `.shots/perf/cephe07-1.json` & `cephe07-2.json`): Orta ayarda tüm 8 nokta **9,1–13,7 ms (73–110 FPS)**, Düşük ayarda **112–164 FPS**, Yüksek ayarda **58–90 FPS**. `npm run build` temiz.
+- [x] Kullanıcı onayıyla commit ve `main`'e birleştirme (dal: `feat/cephe-cesitlilik-ve-aa`).
 
-### 0.8 Faz 0 kapanışı
-- [ ] Tüm Faz 0 dallarını kullanıcı onayıyla birleştir.
-- [ ] Kullanıcı onayıyla Vercel'e gönder.
+### 0.8 Faz 0 kapanışı ✅
+- [x] Tüm Faz 0 dallarını kullanıcı onayıyla birleştir.
+- [x] Kullanıcı onayıyla GitHub `main`'e (Vercel otomatik deploy) gönder.
 
 ---
 
