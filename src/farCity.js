@@ -64,6 +64,16 @@ export function createFarCity(scene, range, base) {
   const secKeys = new Set();
   const sectors = new Map(); // key -> mesh | null (yükleniyor)
   let terr = null;
+  let farR = FAR_R;
+  let density = 1;
+  let lastCx = 0, lastCz = 0;
+
+  function applySectorQuality(key, m) {
+    if (!m) return;
+    const [sx, sz] = key.split('_').map(Number);
+    m.visible = Math.abs(sx - lastCx) <= farR && Math.abs(sz - lastCz) <= farR;
+    m.count = Math.max(1, Math.round(m.userData.fullCount * density));
+  }
 
   async function loadTerrain() {
     const buf = await (await fetch(`${base}far.bin`)).arrayBuffer();
@@ -102,12 +112,22 @@ export function createFarCity(scene, range, base) {
       const buf = await (await fetch(`${base}farb/${key}.bin`)).arrayBuffer();
       const dv = new DataView(buf), n = buf.byteLength / 16;
       const [sx, sz] = key.split('_').map(Number);
+      // Büyük/yüksek binalar önce gelsin: orta/düşük ayarda count azaltılınca silüet korunur
+      const order = new Uint32Array(n);
+      const score = new Float32Array(n);
+      for (let i = 0; i < n; i++) {
+        order[i] = i;
+        const o = i * 16;
+        score[i] = dv.getUint16(o + 6, true) * Math.sqrt(dv.getUint16(o + 8, true) * dv.getUint16(o + 10, true));
+      }
+      order.sort((a, b) => score[b] - score[a]);
       const g = boxGeo.clone();
       const roof = new Float32Array(n * 3);
       const m = new THREE.InstancedMesh(g, blockMat, n);
+      m.userData.fullCount = n;
       const M = new THREE.Matrix4(), q = new THREE.Quaternion(), p = new THREE.Vector3(), s = new THREE.Vector3(), up = new THREE.Vector3(0, 1, 0), c = new THREE.Color();
       for (let i = 0; i < n; i++) {
-        const o = i * 16;
+        const o = order[i] * 16;
         p.set(sx * SECTOR + dv.getInt16(o, true) / 10, dv.getInt16(o + 4, true) / 10 - 2, sz * SECTOR + dv.getInt16(o + 2, true) / 10);
         s.set(dv.getUint16(o + 8, true) / 10, dv.getUint16(o + 6, true) / 10 + 2, dv.getUint16(o + 10, true) / 10);
         q.setFromAxisAngle(up, -dv.getInt16(o + 12, true) / 1000);
@@ -122,6 +142,7 @@ export function createFarCity(scene, range, base) {
       m.computeBoundingSphere();
       m.matrixAutoUpdate = false;
       if (!sectors.has(key)) { g.dispose(); m.dispose(); return; }
+      applySectorQuality(key, m);
       sectors.set(key, m);
       scene.add(m);
     } catch (e) {
@@ -139,10 +160,12 @@ export function createFarCity(scene, range, base) {
     },
     update(x, z) {
       const cx = Math.floor(x / SECTOR), cz = Math.floor(z / SECTOR);
+      const moved = cx !== lastCx || cz !== lastCz;
+      lastCx = cx; lastCz = cz;
       const inflight = [...sectors.values()].filter((v) => !v).length;
       if (inflight < 2) {
         let best = null, bd = 1e9;
-        for (let a = -FAR_R; a <= FAR_R; a++) for (let b = -FAR_R; b <= FAR_R; b++) {
+        for (let a = -farR; a <= farR; a++) for (let b = -farR; b <= farR; b++) {
           const k = `${cx + a}_${cz + b}`;
           if (!secKeys.has(k) || sectors.has(k)) continue;
           const d = a * a + b * b;
@@ -157,8 +180,15 @@ export function createFarCity(scene, range, base) {
           m.geometry.dispose();
           m.dispose();
           sectors.delete(k);
+        } else if (m && moved) {
+          applySectorQuality(k, m);
         }
       }
+    },
+    setQuality(q) {
+      farR = q === 'high' ? FAR_R : 2;
+      density = q === 'high' ? 1 : q === 'medium' ? 0.45 : 0.25;
+      for (const [k, m] of sectors) applySectorQuality(k, m);
     },
     setTileLoaded(tx, tz, on) {
       const i = (tz - TZ0) * W + (tx - TX0);

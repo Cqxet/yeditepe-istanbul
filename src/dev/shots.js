@@ -105,11 +105,16 @@ export function installShots(yt) {
     return meta;
   }
 
-  async function shotAll(tag = 'son', names = SHOTS.map((s) => s.name)) {
+  async function shotAll(tag = 'son', names = SHOTS.map((s) => s.name), quality = null) {
     const t0 = performance.now(), out = [];
+    const prevQ = yt.settings.quality;
+    if (quality && quality !== prevQ) { yt.settings.quality = quality; yt.applyGraphicsSettings(); }
     const restore = fixSize();
-    try { for (const n of names) out.push(await shotAt(n, tag)); } finally { restore(); }
-    return { tag, seconds: Math.round((performance.now() - t0) / 1000), shots: out.map((m) => `${m.name}${m.loaded ? '' : ' (yükleme zaman aşımı)'}`) };
+    try { for (const n of names) out.push(await shotAt(n, tag)); } finally {
+      restore();
+      if (quality && quality !== prevQ) { yt.settings.quality = prevQ; yt.applyGraphicsSettings(); }
+    }
+    return { tag, quality: quality || prevQ, seconds: Math.round((performance.now() - t0) / 1000), shots: out.map((m) => `${m.name}${m.loaded ? '' : ' (yükleme zaman aşımı)'}`) };
   }
 
   // ---- Hızlı seyahat denetimi: haritadaki her noktaya git, aracın nereye konduğunu ölç ----
@@ -336,4 +341,43 @@ export function installShots(yt) {
   }
 
   Object.assign(yt, { SHOTS, shot, shotAll, checkTravel, profile, measure, breakdown });
+
+  // Geliştirme otomasyonu: ?autorun=suite:<etiket> veya ?autorun=profile:<etiket>
+  const auto = new URLSearchParams(location.search).get('autorun');
+  if (auto) {
+    (async () => {
+      const box = document.createElement('pre');
+      box.id = 'yt-autorun';
+      box.style.cssText = 'position:fixed;top:8px;left:8px;z-index:99999;background:rgba(0,0,0,.85);color:#0f0;padding:8px 12px;font:12px/1.4 monospace;max-width:90vw;max-height:80vh;overflow:auto;pointer-events:none';
+      box.textContent = `AUTORUN_STARTING: ${auto}`;
+      document.body.appendChild(box);
+      try {
+        await yt.boot();
+        const [cmd, tag = 'auto'] = auto.split(':');
+        const res = {};
+        if (cmd === 'profile') {
+          box.textContent = `RUNNING profile(${tag})...`;
+          res.profile = await profile(tag, { ablatePoints: [] });
+        } else if (cmd === 'shots') {
+          box.textContent = `RUNNING shotAll(${tag})...`;
+          res.shots = await shotAll(tag);
+        } else if (cmd === 'suite') {
+          box.textContent = `RUNNING profile(${tag}-1)...`;
+          const p1 = await profile(`${tag}-1`, { ablatePoints: [] });
+          box.textContent = `RUNNING profile(${tag}-2)...`;
+          const p2 = await profile(`${tag}-2`, { ablatePoints: [] });
+          box.textContent = `RUNNING shotAll(${tag}-high, high)...`;
+          const sH = await shotAll(`${tag}-high`, undefined, 'high');
+          box.textContent = `RUNNING shotAll(${tag}-med, medium)...`;
+          const sM = await shotAll(`${tag}-med`, undefined, 'medium');
+          res.p1 = p1.kalite; res.p2 = p2.kalite; res.sH = sH; res.sM = sM;
+        }
+        document.title = 'YT_AUTORUN_DONE';
+        box.textContent = `AUTORUN_DONE: ${auto}`;
+      } catch (e) {
+        document.title = 'YT_AUTORUN_ERROR';
+        box.textContent = `AUTORUN_ERROR: ${e?.stack || e}`;
+      }
+    })();
+  }
 }

@@ -199,16 +199,36 @@ export function createWorld(scene, textures, waterMat, treeKit) {
     return mergeGeometries(parts, false);
   })();
   const balcMat = std({ roughness: 0.55, metalness: 0.15 });
-  // balkon parça boyu ve gölge düşürme mesafesi (m). Parça küçüldükçe gölge azalır ama çizim çağrısı artar:
-  // 125 m'de 3×3 karoda 188 çağrı oldu (bölmesiz 9), 250 m dengeli (en fazla 36)
-  const BALC_CELL = 250, BALC_SHADOW_R = 200;
-  // her karede: yalnızca kameraya yakın balkon parçaları gölge düşürür
-  function updateBalconyShadows(x, z) {
+  // balkon parça boyu ve kaliteye göre dinamik görünürlük / gölge mesafesi (m)
+  // Parça küçüldükçe gölge azalır ama çizim çağrısı artar: 250 m dengeli (en fazla 36)
+  const BALC_CELL = 250;
+  const Q_WORLD = {
+    high: { balcR: Infinity, balcShadowR: 200, parkR: Infinity, lampDd: 2, sqDd: 1 },
+    medium: { balcR: 280, balcShadowR: 0, parkR: 480, lampDd: 1, sqDd: 1 },
+    low: { balcR: 160, balcShadowR: 0, parkR: 300, lampDd: 1, sqDd: 0 },
+  };
+  let quality = 'high';
+  let lastPos = [0, 0];
+  // her karede: kaliteye göre yakın balkon parçaları görünür/gölge düşürür, park araçları mesafeye göre gizlenir
+  function updateDynamicLOD(x, z) {
+    lastPos = [x, z];
+    const cfg = Q_WORLD[quality];
     for (const t of loaded.values()) {
-      if (!t.balcMeshes) continue;
-      for (const m of t.balcMeshes) {
-        const c = m.boundingSphere.center;
-        m.castShadow = m.visible && Math.hypot(c.x - x, c.z - z) - m.boundingSphere.radius < BALC_SHADOW_R;
+      if (!t.done) continue;
+      const dd = Math.max(Math.abs(t.tx - lodC[0]), Math.abs(t.tz - lodC[1]));
+      if (t.balcMeshes) {
+        const inRing = dd <= 1;
+        for (const m of t.balcMeshes) {
+          if (!inRing) { m.visible = false; m.castShadow = false; continue; }
+          const c = m.boundingSphere.center;
+          const dist = Math.hypot(c.x - x, c.z - z) - m.boundingSphere.radius;
+          m.visible = dist < cfg.balcR;
+          m.castShadow = m.visible && dist < cfg.balcShadowR;
+        }
+      }
+      if (t.parkMesh) {
+        const pVis = cfg.parkR === Infinity || Math.hypot(t.ox + TILE / 2 - x, t.oz + TILE / 2 - z) < cfg.parkR;
+        for (const pair of Object.values(t.parkMesh)) { pair[0].visible = pVis; pair[1].visible = pVis; }
       }
     }
   }
@@ -978,8 +998,11 @@ export function createWorld(scene, textures, waterMat, treeKit) {
     const add = (m) => m && g.add(m);
     const green = (h0, l0) => (c, e) => c.setHSL(h0 + (sRand(e[0], e[2]) - 0.5) * 0.05, 0.38, l0 + sRand(e[2], e[0]) * 0.1, THREE.SRGBColorSpace);
     if (lamps.length) {
-      add(instanced(propGeos.pole, poleMat, lamps, null, false));
-      add(instanced(propGeos.lampHead, lampBulbMat, lamps, null, false));
+      const poleM = instanced(propGeos.pole, poleMat, lamps, null, false);
+      const headM = instanced(propGeos.lampHead, lampBulbMat, lamps, null, false);
+      d.lampMeshes = [poleM, headM];
+      add(poleM);
+      add(headM);
       const pg = new THREE.BufferGeometry();
       pg.setAttribute('position', new THREE.Float32BufferAttribute(lamps.flatMap((l) => [l[0], l[1] + 6.3, l[2]]), 3));
       const pts = new THREE.Points(pg, haloMat);
@@ -1133,11 +1156,13 @@ export function createWorld(scene, textures, waterMat, treeKit) {
 
   let lodC = [0, 0];
   function applyLOD(d) {
+    const cfg = Q_WORLD[quality];
     const dd = Math.max(Math.abs(d.tx - lodC[0]), Math.abs(d.tz - lodC[1]));
     if (d.props) d.props.visible = dd <= 2;
+    if (d.lampMeshes) for (const m of d.lampMeshes) m.visible = dd <= cfg.lampDd;
     if (d.lineMesh) d.lineMesh.visible = dd <= 1;
     if (d.treeHi) { d.treeHi.visible = dd <= 0; d.treeLo.visible = dd > 0; }
-    if (d.sqProps) d.sqProps.visible = dd <= 1;
+    if (d.sqProps) d.sqProps.visible = dd <= cfg.sqDd;
     if (d.balcMeshes) for (const m of d.balcMeshes) m.visible = dd <= 1;
     const sh = dd <= 1;
     d.group.traverse((o) => { if (o.userData.cast) o.castShadow = sh; });
@@ -1212,7 +1237,7 @@ export function createWorld(scene, textures, waterMat, treeKit) {
       }
       if (building.next().done) building = null;
     }
-    updateBalconyShadows(x, z);
+    updateDynamicLOD(x, z);
     if (far) far.update(x, z);
   }
 
@@ -1451,6 +1476,7 @@ export function createWorld(scene, textures, waterMat, treeKit) {
     lines = await (await fetch(`${base}lines.json`)).json();
     for (const w of lines.water) { const m = waterPoly(w.r, Math.max(0.08, w.y / 10)); if (m) scene.add(m); }
     far = createFarCity(scene, range, base);
+    far.setQuality(quality);
     await far.init();
     buildTunnelPortals();
     const ctx = Math.floor(x / TILE), ctz = Math.floor(z / TILE);
@@ -1484,6 +1510,12 @@ export function createWorld(scene, textures, waterMat, treeKit) {
     getOverviewImage: () => overviewImg,
     getLoadedTiles: () => loaded,
     isPending: () => Boolean(building || queue.length || loading.size),
+    setQuality(q) {
+      quality = Q_WORLD[q] ? q : 'high';
+      for (const t of loaded.values()) if (t.done) applyLOD(t);
+      updateDynamicLOD(lastPos[0], lastPos[1]);
+      if (far) far.setQuality(quality);
+    },
     setLightingState(win, lamp, halos) {
       lightState = { win, lamp, halos };
       G.uNight.value = win;
