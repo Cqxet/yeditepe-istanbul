@@ -1,0 +1,1342 @@
+import * as THREE from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { LANDMARKS, inClear, footPolys, makeLandmark } from './landmarks.js';
+import { buildMosques } from './mosques.js';
+import { CATALOG, pickType, boatModels } from './vehicleModels.js';
+import { vehicleGeometries } from './vehicles.js';
+import { createFarCity } from './farCity.js';
+import { createSquareKit, fillOpenAreas, themeAt } from './squares.js';
+import { G, facadeMaterial, roadMaterial, paverMaterial, terrainMaterial, roofMaterial, masonryMaterial } from './gfx/materials.js';
+
+const TILE = 500;
+const SEG_CELL = 16;
+const POLY_CELL = 24;
+const SIDEWALK_W = 1.8;
+const SIDEWALK_H = 0.14;
+const hkey = (cx, cz) => (cx + 100000) * 200003 + (cz + 100000);
+const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
+const sRand = (a, b) => {
+  const s = Math.sin(a * 127.1 + b * 311.7) * 43758.5453;
+  return s - Math.floor(s);
+};
+const C = (h) => new THREE.Color(h);
+
+// ---------- Palet ----------
+const WALLS = [
+  [0xefe3cd, 0xe2cca9, 0xe8d0be, 0xd9d4ca, 0xf3efe6, 0xd69f7c, 0xd4be97, 0xc9b7a4, 0xeddba8, 0xdfb9ae, 0xc7d2c4, 0xb9c6cf].map(C),
+  [0xf2eee6, 0xe9e2d4, 0xe3d7c2, 0xdcd9d3, 0xf0e2c8, 0xd9c3a5, 0xe6d0c2, 0xcfd6d8, 0xe9d9b0, 0xd7b9a0].map(C),
+  [0xdbe4ea, 0xc4d2dc, 0xb7c3cc, 0xd6dadd].map(C),
+  [0xe5d2b4, 0xdcc7a3, 0xe9dfc9, 0xd2c0a1, 0xe2cfae].map(C),
+  [0xd2d4d4, 0xc3c7c8, 0xd9d3c5, 0xb7bfc4, 0xcfc6b4].map(C),
+];
+const TILES_RED = [0xb9583a, 0xa54d34, 0xc4694a, 0x96483a, 0xc7744c].map(C);
+const FLAT_ROOF = [0x9b9893, 0x85827d, 0xaaa59d, 0x7a7774, 0xa8745f].map(C);
+const CLASS_COL = [0x9f9a8e, 0x718c52, 0x50703c, 0x647d50, 0xbdb5a6, 0xd6c8a2, 0x5c8f50, 0x8a8c5c, 0x6a6a58].map(C);
+const cUrb2 = C(0x8f8c80);
+const cRock = C(0x9a917f);
+const cPave = C(0xa39c90), cYard = C(0x77787a);
+const cSea = C(0x24475e);
+const cConc = C(0xa7a49d);
+const cConcD = C(0x8c8983);
+const cStone = C(0xb8ab95);
+const cCurb = C(0xd0ccc3);
+const ROAD_TINT = [0xb8bac0, 0xc2c4c9, 0xcdced1, 0xd6cfc3, 0xe4dccd, 0xdcd3c2].map(C);
+
+function inPoly(x, z, p) {
+  let c = false;
+  for (let i = 0, n = p.length / 2, j = n - 1; i < n; j = i++) {
+    const zi = p[i * 2 + 1], zj = p[j * 2 + 1];
+    if (zi > z !== zj > z && x < ((p[j * 2] - p[i * 2]) * (z - zi)) / (zj - zi) + p[i * 2]) c = !c;
+  }
+  return c;
+}
+
+// ---------- Geometri biriktirici ----------
+class Buf {
+  constructor(uv = true) { this.p = []; this.n = []; this.u = uv ? [] : null; this.c = []; this.i = []; this.f = null; this.fv = null; }
+  v(x, y, z, nx, ny, nz, u, w, c) {
+    this.p.push(x, y, z);
+    this.n.push(nx, ny, nz);
+    if (this.u) this.u.push(u, w);
+    this.c.push(c.r, c.g, c.b);
+    if (this.f) this.f.push(this.fv[0], this.fv[1], this.fv[2], this.fv[3]);
+    return this.p.length / 3 - 1;
+  }
+  // a,b,c,d saat yönünün tersine (dışarıdan bakınca) dörtgen; düz normal
+  quad(a, b, c, d, col, uv) {
+    const e1x = b[0] - a[0], e1y = b[1] - a[1], e1z = b[2] - a[2], e2x = d[0] - a[0], e2y = d[1] - a[1], e2z = d[2] - a[2];
+    let nx = e1y * e2z - e1z * e2y, ny = e1z * e2x - e1x * e2z, nz = e1x * e2y - e1y * e2x;
+    const l = Math.hypot(nx, ny, nz) || 1;
+    nx /= l; ny /= l; nz /= l;
+    const i = this.p.length / 3;
+    const U = uv || [a[0] / 4, a[2] / 4, b[0] / 4, b[2] / 4, c[0] / 4, c[2] / 4, d[0] / 4, d[2] / 4];
+    this.v(a[0], a[1], a[2], nx, ny, nz, U[0], U[1], col);
+    this.v(b[0], b[1], b[2], nx, ny, nz, U[2], U[3], col);
+    this.v(c[0], c[1], c[2], nx, ny, nz, U[4], U[5], col);
+    this.v(d[0], d[1], d[2], nx, ny, nz, U[6], U[7], col);
+    this.i.push(i, i + 1, i + 2, i, i + 2, i + 3);
+  }
+  tri(a, b, c, col, uv) {
+    const e1x = b[0] - a[0], e1y = b[1] - a[1], e1z = b[2] - a[2], e2x = c[0] - a[0], e2y = c[1] - a[1], e2z = c[2] - a[2];
+    let nx = e1y * e2z - e1z * e2y, ny = e1z * e2x - e1x * e2z, nz = e1x * e2y - e1y * e2x;
+    const l = Math.hypot(nx, ny, nz) || 1;
+    nx /= l; ny /= l; nz /= l;
+    const i = this.p.length / 3;
+    const U = uv || [a[0] / 4, a[2] / 4, b[0] / 4, b[2] / 4, c[0] / 4, c[2] / 4];
+    this.v(a[0], a[1], a[2], nx, ny, nz, U[0], U[1], col);
+    this.v(b[0], b[1], b[2], nx, ny, nz, U[2], U[3], col);
+    this.v(c[0], c[1], c[2], nx, ny, nz, U[4], U[5], col);
+    this.i.push(i, i + 1, i + 2);
+  }
+  // eksen hizalı olmayan kutu: merkez (x,z), yarı boy hu/hv, yön (ux,uz)
+  box(x, z, ux, uz, hu, hv, y0, y1, col, top = col) {
+    const P = (a, b, y) => [x + ux * hu * a - uz * hv * b, y, z + uz * hu * a + ux * hv * b];
+    const k = [[-1, -1], [1, -1], [1, 1], [-1, 1]];
+    for (let i = 0; i < 4; i++) {
+      const [a, b] = k[i], [c, d] = k[(i + 1) % 4];
+      this.quad(P(a, b, y0), P(a, b, y1), P(c, d, y1), P(c, d, y0), col, [0, 0, 0, 1, 1, 1, 1, 0]);
+    }
+    this.quad(P(-1, -1, y1), P(-1, 1, y1), P(1, 1, y1), P(1, -1, y1), top);
+  }
+  mesh(mat, cast = false, receive = true) {
+    if (!this.i.length) return null;
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(this.p, 3));
+    g.setAttribute('normal', new THREE.Float32BufferAttribute(this.n, 3));
+    if (this.u) g.setAttribute(this.f ? 'fuv' : 'uv', new THREE.Float32BufferAttribute(this.u, 2));
+    if (this.f) g.setAttribute('aF', new THREE.Float32BufferAttribute(this.f, 4));
+    g.setAttribute('color', new THREE.Float32BufferAttribute(this.c, 3));
+    g.setIndex(this.p.length / 3 > 65535 ? new THREE.Uint32BufferAttribute(this.i, 1) : new THREE.Uint16BufferAttribute(this.i, 1));
+    const m = new THREE.Mesh(g, mat);
+    m.castShadow = cast;
+    m.userData.cast = cast;
+    m.receiveShadow = receive;
+    return m;
+  }
+}
+
+// Paylaşılan instanced prop geometrileri
+function buildPropGeometries() {
+  const pole = new THREE.CylinderGeometry(0.06, 0.11, 6.2, 6); pole.translate(0, 3.1, 0);
+  const lampHead = new THREE.SphereGeometry(0.24, 8, 6); lampHead.scale(1, 0.75, 1); lampHead.translate(0, 6.3, 0);
+  const trunk = new THREE.CylinderGeometry(0.14, 0.26, 3.6, 5); trunk.translate(0, 1.8, 0);
+  // çınar: birkaç blobdan oluşan taç
+  const blob = (r, x, y, z, sy) => { const g = new THREE.IcosahedronGeometry(r, 1); g.scale(1, sy, 1); g.translate(x, y, z); return g; };
+  const merge = (arr) => {
+    const pos = [], nor = [];
+    for (const g of arr) {
+      const p = g.attributes.position, n = g.attributes.normal;
+      for (let i = 0; i < p.count; i++) { pos.push(p.getX(i), p.getY(i), p.getZ(i)); nor.push(n.getX(i), n.getY(i), n.getZ(i)); }
+    }
+    const o = new THREE.BufferGeometry();
+    o.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    o.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
+    return o;
+  };
+  const crown = merge([blob(1.9, 0, 5.2, 0, 0.85), blob(1.35, 1.25, 4.5, 0.4, 0.8), blob(1.3, -1.0, 4.6, 0.8, 0.8), blob(1.2, 0.1, 4.4, -1.3, 0.8)]);
+  const crownFar = blob(2.5, 0, 4.9, 0, 0.8);
+  const cypress = new THREE.ConeGeometry(0.95, 8.4, 7); cypress.translate(0, 4.8, 0);
+  const pine = merge([blob(2.1, 0, 6.6, 0, 0.42), blob(1.5, 0.8, 6.1, 0.6, 0.4)]);
+  return { pole, lampHead, trunk, crown, crownFar, cypress, pine };
+}
+
+export function createWorld(scene, textures, waterMat, treeKit) {
+  const LOAD_R = 2; // 5×5 detaylı karo; ötesi farCity
+  const N = 49, CELLS = 48, CELL = TILE / CELLS;
+
+  const available = new Set();
+  const loaded = new Map();
+  const loading = new Set();
+  const failed = new Map();
+  const queue = [];
+  let building = null; // { it, d }
+  const segHash = new Map();
+  const polyHash = new Map();
+  const navNodes = new Map();
+  const takenParked = new Set();
+  let overviewData = null;
+  let overviewImg = null;
+  let lines = { lines: [], ferries: [], water: [] };
+  let range = [-53, 48, -58, 22];
+  let far = null;
+  let lightState = { win: 0.6, lamp: 0.7, halos: true };
+
+  // ---------- Materyaller ----------
+  const std = (o) => new THREE.MeshStandardMaterial({ roughness: 0.88, metalness: 0.03, vertexColors: true, ...o });
+  const facadeMat = facadeMaterial();
+  const roofTileMat = roofMaterial(std({ map: textures.roofTileTex, side: THREE.DoubleSide }), 'tile');
+  const roofFlatMat = roofMaterial(std({ map: textures.roofFlatTex }), 'flat');
+  const terrainMat = terrainMaterial(std({ map: textures.groundTex, roughness: 0.96, metalness: 0 }));
+  const po = (f) => ({ polygonOffset: true, polygonOffsetFactor: f, polygonOffsetUnits: f });
+  const asphaltMat = roadMaterial(std({ map: textures.roadAsphalt, roughness: 0.9, ...po(-2) }));
+  const cobbleMat = paverMaterial(std({ map: textures.roadCobble, roughness: 0.9, ...po(-1) }), 'cob');
+  const sidewalkMat = paverMaterial(std({ map: textures.sidewalkTex, roughness: 0.92, ...po(-3) }), 'side');
+  const lineMat = std({ roughness: 0.7, ...po(-6) });
+  const structMat = masonryMaterial(std({ roughness: 0.85, side: THREE.DoubleSide }), 0, 0, 0.75);
+  const cityWallMat = masonryMaterial(std({ roughness: 0.92 }), 0.8, 0.36, 1, 1);
+  const tramTrackMat = new THREE.MeshStandardMaterial({ map: textures.tramTrackTex, vertexColors: true, transparent: true, roughness: 0.5, metalness: 0.35, depthWrite: false, ...po(-8) });
+  const railTrackMat = std({ map: textures.railTrackTex, ...po(-4) });
+  const poleMat = new THREE.MeshStandardMaterial({ color: 0x2b3038, roughness: 0.55, metalness: 0.5 });
+  const lampBulbMat = new THREE.MeshStandardMaterial({ color: 0xfff0cf, emissive: C(0xffc062), emissiveIntensity: 0.8, roughness: 0.3 });
+  const trunkMat = new THREE.MeshStandardMaterial({ color: 0x6a5442, roughness: 0.95 });
+  const crownMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.9, flatShading: true });
+  const haloMat = new THREE.PointsMaterial({ map: textures.haloTex, color: 0xffc970, size: 7, sizeAttenuation: true, transparent: true, opacity: 0.5, blending: THREE.AdditiveBlending, depthWrite: false });
+  const carPaintMat = new THREE.MeshStandardMaterial({ roughness: 0.35, metalness: 0.3 });
+  const carDetailMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.4, metalness: 0.25 });
+  const sqKit = createSquareKit();
+  const propGeos = buildPropGeometries();
+  const sharedGeos = new Set([...Object.values(propGeos), ...Object.values(sqKit.geo)]);
+  let lampVersion = 0;
+  const balcGeo = (() => {
+    const parts = [];
+    const bx = (w, h, dp, x, y, z, col) => { const g = new THREE.BoxGeometry(w, h, dp).toNonIndexed(); g.translate(x, y, z); g.deleteAttribute('uv'); const c = C(col), n = g.attributes.position.count, a = new Float32Array(n * 3); for (let i = 0; i < n; i++) a.set([c.r, c.g, c.b], i * 3); g.setAttribute('color', new THREE.BufferAttribute(a, 3)); parts.push(g); };
+    bx(1, 0.16, 1.15, 0, -0.06, 0.575, 0xb9b3a8);
+    bx(1, 0.05, 0.05, 0, 1.02, 1.12, 0x3a3d40);
+    for (const x of [-0.485, 0.485]) bx(0.02, 0.05, 1.1, x, 1.02, 0.57, 0x3a3d40);
+    bx(0.98, 0.72, 0.03, 0, 0.5, 1.12, 0x8f9aa0);
+    for (const x of [-0.485, 0.485]) bx(0.015, 0.72, 1.06, x, 0.5, 0.57, 0x8f9aa0);
+    for (const x of [-0.49, -0.16, 0.16, 0.49]) bx(0.02, 1.0, 0.05, x, 0.5, 1.12, 0x3a3d40);
+    return mergeGeometries(parts, false);
+  })();
+  const balcMat = std({ roughness: 0.55, metalness: 0.15 });
+  sharedGeos.add(balcGeo);
+  const veh = vehicleGeometries(); // uzak park araçları için düşük poligon
+  for (const t of Object.values(veh)) for (const k of ['paint', 'detail', 'head', 'tail']) sharedGeos.add(t[k]);
+
+  for (const lm of LANDMARKS) if (lm.alwaysMount) scene.add(makeLandmark(lm, lm.baseY || 0));
+
+  // ---------- Arazi ----------
+  const triH = (h, u, v) => {
+    const i = u >= CELLS ? CELLS - 1 : u | 0, j = v >= CELLS ? CELLS - 1 : v | 0;
+    const fu = u - i, fv = v - j, k = j * N + i;
+    if (fu + fv <= 1) return h[k] * (1 - fu - fv) + h[k + 1] * fu + h[k + N] * fv;
+    return h[k + N + 1] * (fu + fv - 1) + h[k + 1] * (1 - fv) + h[k + N] * (1 - fu);
+  };
+  function terrainHeightAt(x, z) {
+    const tx = Math.floor(x / TILE), tz = Math.floor(z / TILE);
+    const t = loaded.get(`${tx}_${tz}`);
+    if (!t) return null;
+    return triH(t.h, (x - tx * TILE) / CELL, (z - tz * TILE) / CELL);
+  }
+  // Karo inşası sırasında: komşu yüklü değilse kendi kenarına sıkıştır
+  function localH(d, x, z) {
+    const t = terrainHeightAt(x, z);
+    if (t !== null) return t;
+    return triH(d.h, clamp((x - d.ox) / CELL, 0, CELLS - 0.001), clamp((z - d.oz) / CELL, 0, CELLS - 0.001));
+  }
+  function classAt(x, z) {
+    const tx = Math.floor(x / TILE), tz = Math.floor(z / TILE);
+    const t = loaded.get(`${tx}_${tz}`);
+    if (!t) return 0;
+    return t.g.charCodeAt(Math.round((z - tz * TILE) / CELL) * N + Math.round((x - tx * TILE) / CELL)) - 48;
+  }
+
+  function buildTerrain(d) {
+    const pos = new Float32Array(N * N * 3), nor = new Float32Array(N * N * 3), col = new Float32Array(N * N * 3), uv = new Float32Array(N * N * 2), pave = new Float32Array(N * N);
+    const c = new THREE.Color();
+    for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) {
+      const k = j * N + i, h = d.h[k], x = d.ox + i * CELL, z = d.oz + j * CELL;
+      pos[k * 3] = x; pos[k * 3 + 1] = h; pos[k * 3 + 2] = z;
+      uv[k * 2] = x / 9; uv[k * 2 + 1] = z / 9;
+      const hl = localH(d, x - CELL, z), hr = localH(d, x + CELL, z), hu = localH(d, x, z - CELL), hd = localH(d, x, z + CELL);
+      let nx = hl - hr, ny = 2 * CELL, nz = hu - hd;
+      if (i === 0 && !loaded.has(`${d.tx - 1}_${d.tz}`)) nx *= 2;
+      if (i === N - 1 && !loaded.has(`${d.tx + 1}_${d.tz}`)) nx *= 2;
+      if (j === 0 && !loaded.has(`${d.tx}_${d.tz - 1}`)) nz *= 2;
+      if (j === N - 1 && !loaded.has(`${d.tx}_${d.tz + 1}`)) nz *= 2;
+      const l = Math.hypot(nx, ny, nz);
+      nor[k * 3] = nx / l; nor[k * 3 + 1] = ny / l; nor[k * 3 + 2] = nz / l;
+      const cls = d.g.charCodeAt(k) - 48;
+      const r = sRand(x * 0.13, z * 0.17);
+      if (h < -0.05) c.copy(cSea);
+      else {
+        c.copy(CLASS_COL[cls] || CLASS_COL[0]);
+        if (cls === 0) {
+          const th = themeAt(x, z);
+          if (th === 1) c.lerp(CLASS_COL[1], 0.9);
+          else if (th === 2) { c.copy(cYard); pave[k] = 0.5; } else if (th === 3) { c.copy(cPave); pave[k] = 1; } else { c.lerp(cUrb2, r); if (r > 0.6) c.lerp(CLASS_COL[1], 0.5); }
+        } else if (cls === 4) { c.copy(cPave); pave[k] = 1; }
+        const steep = 1 - ny / l;
+        if (steep > 0.09 && cls !== 4) { pave[k] = 0; c.lerp(cls === 0 ? CLASS_COL[1] : cRock, Math.min(0.6, (steep - 0.09) * 4)); }
+        c.multiplyScalar(0.9 + 0.2 * r);
+      }
+      col[k * 3] = c.r; col[k * 3 + 1] = c.g; col[k * 3 + 2] = c.b;
+    }
+    const idx = [];
+    for (let j = 0; j < CELLS; j++) for (let i = 0; i < CELLS; i++) {
+      const a = j * N + i, b = a + 1, e = a + N, f = e + 1;
+      if (d.h[a] < -1.4 && d.h[b] < -1.4 && d.h[e] < -1.4 && d.h[f] < -1.4) continue;
+      idx.push(a, e, b, b, e, f);
+    }
+    if (!idx.length) return null;
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    g.setAttribute('normal', new THREE.BufferAttribute(nor, 3));
+    g.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+    g.setAttribute('color', new THREE.BufferAttribute(col, 3));
+    g.setAttribute('aPave', new THREE.BufferAttribute(pave, 1));
+    g.setIndex(idx);
+    const m = new THREE.Mesh(g, terrainMat);
+    m.receiveShadow = true;
+    return m;
+  }
+
+  // ---------- Yollar ----------
+  function addSegHash(seg) {
+    const pad = seg.hw + SIDEWALK_W + 0.4;
+    const x0 = Math.floor((Math.min(seg.ax, seg.bx) - pad) / SEG_CELL), x1 = Math.floor((Math.max(seg.ax, seg.bx) + pad) / SEG_CELL);
+    const z0 = Math.floor((Math.min(seg.az, seg.bz) - pad) / SEG_CELL), z1 = Math.floor((Math.max(seg.az, seg.bz) + pad) / SEG_CELL);
+    for (let i = x0; i <= x1; i++) for (let j = z0; j <= z1; j++) {
+      const k = hkey(i, j);
+      let a = segHash.get(k);
+      if (!a) segHash.set(k, (a = []));
+      a.push(seg);
+      seg.tile.cells.push(k);
+    }
+  }
+  const navKey = (x, z, y) => `${Math.round(x * 10)}_${Math.round(z * 10)}_${Math.round(y / 2)}`;
+  function navNode(x, y, z) {
+    // y yuvarlama sınırına takılmasın diye komşu kovaya da bak
+    for (const dy of [0, 1.2, -1.2]) { const n = navNodes.get(navKey(x, z, y + dy)); if (n && Math.abs(n.y - y) < 1) return n; }
+    const n = { x, y, z, nb: [], ref: 0, key: navKey(x, z, y) };
+    navNodes.set(n.key, n);
+    return n;
+  }
+
+  function prepareRoads(d) {
+    d.roads = [];
+    for (const r of d.r || []) {
+      const n = r.p.length / 3;
+      if (n < 2) continue;
+      const P = new Float32Array(n * 3);
+      for (let i = 0; i < n; i++) { P[i * 3] = d.ox + r.p[i * 3] / 10; P[i * 3 + 1] = r.p[i * 3 + 1] / 10; P[i * 3 + 2] = d.oz + r.p[i * 3 + 2] / 10; }
+      const f = new Uint8Array(n - 1);
+      for (let i = 0; i < n - 1; i++) f[i] = parseInt(r.f[i], 16) || 0;
+      // sol-normal + gönye
+      const L = new Float32Array(n * 2);
+      for (let i = 0; i < n; i++) {
+        let px = 0, pz = 0, qx = 0, qz = 0;
+        if (i > 0) { px = P[i * 3] - P[i * 3 - 3]; pz = P[i * 3 + 2] - P[i * 3 - 1]; } else if (r.a) { px = P[0] - (d.ox + r.a[0] / 10); pz = P[2] - (d.oz + r.a[1] / 10); }
+        if (i < n - 1) { qx = P[i * 3 + 3] - P[i * 3]; qz = P[i * 3 + 5] - P[i * 3 + 2]; } else if (r.z) { qx = d.ox + r.z[0] / 10 - P[i * 3]; qz = d.oz + r.z[1] / 10 - P[i * 3 + 2]; }
+        const pl = Math.hypot(px, pz), ql = Math.hypot(qx, qz);
+        if (pl > 0.01) { px /= pl; pz /= pl; } else { px = qx / (ql || 1); pz = qz / (ql || 1); }
+        if (ql > 0.01) { qx /= ql; qz /= ql; } else { qx = px; qz = pz; }
+        let tx = px + qx, tz = pz + qz;
+        const tl = Math.hypot(tx, tz);
+        if (tl < 0.2) { tx = qx; tz = qz; } else { tx /= tl; tz /= tl; }
+        const m = 1 / Math.max(0.62, tx * qx + tz * qz);
+        L[i * 2] = tz * m; L[i * 2 + 1] = -tx * m;
+      }
+      // kavşak eğimi (yanal)
+      const gr = new Float32Array(n * 2);
+      if (r.g) for (let q = 0; q < r.g.length; q += 3) { gr[r.g[q] * 2] = r.g[q + 1] / 1000; gr[r.g[q] * 2 + 1] = r.g[q + 2] / 1000; }
+      const road = { w: r.w, k: r.k, br: r.br || 0, ow: r.ow || 0, n: r.n || '', P, f, L, gr };
+      d.roads.push(road);
+      for (let i = 0; i < n - 1; i++) {
+        const ax = P[i * 3], ay = P[i * 3 + 1], az = P[i * 3 + 2], bx = P[i * 3 + 3], by = P[i * 3 + 4], bz = P[i * 3 + 5];
+        const len = Math.hypot(bx - ax, bz - az);
+        if (len < 0.05) continue;
+        const seg = { ax, ay, az, bx, by, bz, len, dx: (bx - ax) / len, dz: (bz - az) / len, hw: r.w / 2, w: r.w, k: r.k, f: f[i], br: road.br, ow: road.ow, name: road.n, tile: d, a: null, b: null };
+        d.segs.push(seg);
+        addSegHash(seg);
+        const na = navNode(ax, ay, az), nb = navNode(bx, by, bz);
+        seg.a = na; seg.b = nb;
+        na.nb.push(seg); nb.nb.push(seg);
+      }
+    }
+  }
+
+  function buildRoads(d) {
+    const asp = new Buf(), cob = new Buf(), side = d.sideB, line = new Buf(false), str = d.strB;
+    const white = C(0xe9e6dc), yellow = C(0xd8b24a);
+    const sk = (x, z) => localH(d, x, z);
+
+    for (const r of d.roads) {
+      const { P, L, f, gr } = r, n = P.length / 3, hw = r.w / 2;
+      const cobble = r.k >= 3;
+      const buf = cobble ? cob : asp, S = cobble ? 5 : 7;
+      const col = ROAD_TINT[r.k].clone();
+      const baseCol = ROAD_TINT[r.k];
+      const lift = cobble ? 0.0 : 0.02;
+      const at = (i, o, dy = 0) => {
+        const lx = L[i * 2] * o, lz = L[i * 2 + 1] * o;
+        return [P[i * 3] + lx, P[i * 3 + 1] + gr[i * 2] * lx + gr[i * 2 + 1] * lz + dy, P[i * 3 + 2] + lz];
+      };
+      const mix = (a, b, t) => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
+      const strip = (b, i, t0, t1, o0, o1, dy, c) => {
+        // o0 > o1 : soldan sağa
+        const l0 = at(i, o0, dy), r0 = at(i, o1, dy), l1 = at(i + 1, o0, dy), r1 = at(i + 1, o1, dy);
+        b.quad(mix(l0, l1, t0), mix(r0, r1, t0), mix(r0, r1, t1), mix(l0, l1, t1), c);
+      };
+
+      // yüzey
+      const base = buf.p.length / 3;
+      for (let i = 0; i < n; i++) {
+        const l = at(i, hw, lift), q = at(i, -hw, lift);
+        col.copy(baseCol).multiplyScalar(0.9 + 0.16 * sRand(Math.round(P[i * 3] / 9), Math.round(P[i * 3 + 2] / 9)));
+        buf.v(l[0], l[1], l[2], 0, 1, 0, l[0] / S, l[2] / S, col);
+        buf.v(q[0], q[1], q[2], 0, 1, 0, q[0] / S, q[2] / S, col);
+        if (i) { const a = base + (i - 1) * 2; buf.i.push(a, a + 1, a + 3, a, a + 3, a + 2); }
+      }
+
+      const lanesTot = Math.max(1, Math.round((r.w - 0.8) / 3.3));
+      let run = 0;
+      for (let i = 0; i < n - 1; i++) {
+        const fl = f[i];
+        const segL = Math.hypot(P[i * 3 + 3] - P[i * 3], P[i * 3 + 5] - P[i * 3 + 2]);
+        run += segL;
+        // ---- kaldırım / etek / korkuluk ----
+        for (const [bit, sg] of [[1, 1], [2, -1]]) {
+          const on = fl & bit;
+          const walk = on && r.k >= 1 && r.k <= 2;
+          let edge = hw;
+          let h0 = 0, h1 = 0;
+          if (walk) {
+            // uçlarda yola doğru alçalan rampa (basamak/çıkıntı kalmasın)
+            h0 = i > 0 && f[i - 1] & bit ? SIDEWALK_H : 0.025;
+            h1 = i < n - 2 && f[i + 1] & bit ? SIDEWALK_H : 0.025;
+            if (h0 < 0.1 && h1 < 0.1) { if (segL < 5) h0 = h1 = 0.03; else h0 = h1 = 0.06; }
+            const a0 = at(i, sg * hw, lift - 0.02), a1 = at(i + 1, sg * hw, lift - 0.02);
+            const b0 = at(i, sg * hw, h0), b1 = at(i + 1, sg * hw, h1);
+            const c0 = at(i, sg * (hw + SIDEWALK_W), h0), c1 = at(i + 1, sg * (hw + SIDEWALK_W), h1);
+            const uv = (p, q, r2, t) => [p[0] / 3, p[2] / 3, q[0] / 3, q[2] / 3, r2[0] / 3, r2[2] / 3, t[0] / 3, t[2] / 3];
+            if (sg > 0) { side.quad(a0, a1, b1, b0, cCurb, [0, 0, 1, 0, 1, 0.1, 0, 0.1]); side.quad(c0, b0, b1, c1, cCurb, uv(c0, b0, b1, c1)); } else { side.quad(a1, a0, b0, b1, cCurb, [0, 0, 1, 0, 1, 0.1, 0, 0.1]); side.quad(b0, c0, c1, b1, cCurb, uv(b0, c0, c1, b1)); }
+            edge = hw + SIDEWALK_W;
+          }
+          const e0 = at(i, sg * edge, walk ? h0 : 0), e1 = at(i + 1, sg * edge, walk ? h1 : 0);
+          if (r.br) {
+            // tabliye yanağı + korkuluk
+            const d0 = [e0[0], e0[1] - 1.15, e0[2]], d1 = [e1[0], e1[1] - 1.15, e1[2]];
+            if (on || r.k >= 3) {
+              str.quad(d0, d1, e1, e0, cConc);
+              const ry = r.k <= 1 ? 0.95 : 1.05;
+              if (r.k === 0) str.quad(e0, e1, [e1[0], e1[1] + ry, e1[2]], [e0[0], e0[1] + ry, e0[2]], cConcD);
+              else {
+                for (const [y0, y1] of [[ry - 0.1, ry], [ry * 0.5 - 0.04, ry * 0.5 + 0.04]]) str.quad([e0[0], e0[1] + y0, e0[2]], [e1[0], e1[1] + y0, e1[2]], [e1[0], e1[1] + y1, e1[2]], [e0[0], e0[1] + y1, e0[2]], cConcD);
+                const steps = Math.max(1, Math.round(segL / 2));
+                for (let q = 0; q < steps; q++) { const m = mix(e0, e1, q / steps); str.box(m[0], m[2], 1, 0, 0.05, 0.05, m[1], m[1] + ry, cConcD); }
+              }
+            }
+          } else {
+            const t0 = sk(e0[0], e0[2]), t1 = sk(e1[0], e1[2]);
+            if (r.k >= 4 && e0[1] - t0 < 0.5 && e1[1] - t1 < 0.5) continue;
+            const y0 = Math.min(e0[1] - 0.35, t0 - 0.3), y1 = Math.min(e1[1] - 0.35, t1 - 0.3);
+            const c = e0[1] - t0 > 0.9 || e1[1] - t1 > 0.9 ? cStone : cConcD;
+            str.quad([e0[0], y0, e0[2]], [e1[0], y1, e1[2]], e1, e0, c);
+            // istinat/yüksek dolgu kenarına korkuluk, otoyola bariyer
+            if (on && (r.k === 0 || (e0[1] - t0 > 1.6 && e1[1] - t1 > 1.6 && r.k <= 2))) str.quad(e0, e1, [e1[0], e1[1] + 0.8, e1[2]], [e0[0], e0[1] + 0.8, e0[2]], cConc);
+          }
+        }
+        if (r.br) {
+          // alt yüz
+          const l0 = at(i, hw, -1.15), q0 = at(i, -hw, -1.15), l1 = at(i + 1, hw, -1.15), q1 = at(i + 1, -hw, -1.15);
+          str.quad(l1, q1, q0, l0, cConcD);
+        }
+        // ---- çizgiler ----
+        if (r.k <= 2 && r.w >= 5.6 && fl & 4) {
+          if (r.ow) {
+            for (let q = 1; q < lanesTot; q++) { const o = -hw + (r.w * q) / lanesTot; strip(line, i, 0.2, 0.2 + Math.min(0.55, 4 / segL), o + 0.07, o - 0.07, 0.035, white); }
+          } else if (r.w >= 12) {
+            for (const o of [0.14, -0.14]) strip(line, i, 0, 1, o + 0.06, o - 0.06, 0.035, yellow);
+            const per = Math.max(1, Math.floor(lanesTot / 2));
+            for (let q = 1; q < per; q++) for (const s2 of [1, -1]) { const o = (s2 * hw * q) / per; strip(line, i, 0.2, 0.2 + Math.min(0.55, 4 / segL), o + 0.07, o - 0.07, 0.035, white); }
+          } else strip(line, i, 0.15, 0.15 + Math.min(0.6, 4.5 / segL), 0.07, -0.07, 0.035, white);
+          if (r.k <= 1) for (const s2 of [1, -1]) { const o = s2 * (hw - 0.35); strip(line, i, 0, 1, o + 0.07, o - 0.07, 0.035, white); }
+        }
+        // ---- yaya geçidi ----
+        if (r.k >= 1 && r.k <= 2 && r.w >= 6 && !r.br && fl & 4 && !(fl & 8) && segL > 5) {
+          const before = i > 0 && f[i - 1] & 8, after = i < n - 2 && f[i + 1] & 8;
+          if ((before || after) && sRand(P[i * 3], P[i * 3 + 2]) > (r.k === 1 ? 0.25 : 0.7)) {
+            const t0 = before ? 0.4 / segL : 1 - 3.4 / segL, t1 = before ? 3.4 / segL : 1 - 0.4 / segL;
+            for (let o = -hw + 0.5; o < hw - 0.6; o += 1.05) strip(line, i, t0, t1, o + 0.55, o, 0.04, white);
+          }
+        }
+        // ---- köprü ayağı ----
+        if (r.br && run > 26) {
+          run = 0;
+          const x = P[i * 3], y = P[i * 3 + 1], z = P[i * 3 + 2];
+          const g = sk(x, z);
+          if (y - Math.max(g, 0) > 3.4 && !(y > 45 && g < 0) && !roadBelow(x, z, y)) {
+            const tl = Math.hypot(L[i * 2], L[i * 2 + 1]) || 1, ux = L[i * 2] / tl, uz = L[i * 2 + 1] / tl;
+            const yt = y - 1.1;
+            str.box(x, z, ux, uz, hw * 0.92, 0.75, yt - 1.2, yt, cConc);
+            if (r.w > 9) for (const o of [-hw * 0.55, hw * 0.55]) str.box(x + ux * o, z + uz * o, ux, uz, 0.8, 0.8, Math.min(g, -2) - 1, yt - 1.2, cConc);
+            else str.box(x, z, ux, uz, 0.9, 0.8, Math.min(g, -2) - 1, yt - 1.2, cConc);
+          }
+        }
+      }
+    }
+    // kavşak dolguları
+    const j = d.j || [];
+    for (let q = 0; q < j.length; q += 7) {
+      const x = d.ox + j[q] / 10, y = j[q + 1] / 10, z = d.oz + j[q + 2] / 10, rad = j[q + 3] / 10, k = j[q + 4], gx = j[q + 5] / 1000, gz = j[q + 6] / 1000;
+      const cobble = k >= 3, buf = cobble ? cob : asp, S = cobble ? 5 : 7, col = ROAD_TINT[Math.min(5, k)], dy = cobble ? -0.004 : 0.016;
+      const c0 = buf.v(x, y + dy, z, 0, 1, 0, x / S, z / S, col);
+      for (let a = 0; a <= 10; a++) {
+        const t = (a / 10) * Math.PI * 2, ex = Math.cos(t) * rad, ez = Math.sin(t) * rad;
+        buf.v(x + ex, y + dy + gx * ex + gz * ez, z + ez, 0, 1, 0, (x + ex) / S, (z + ez) / S, col);
+        if (a) buf.i.push(c0, c0 + a + 1, c0 + a);
+      }
+    }
+    const lm = line.mesh(lineMat);
+    d.lineMesh = lm;
+    return [asp.mesh(asphaltMat), cob.mesh(cobbleMat), lm];
+  }
+  function roadBelow(x, z, y) {
+    const arr = segHash.get(hkey(Math.floor(x / SEG_CELL), Math.floor(z / SEG_CELL)));
+    if (!arr) return false;
+    for (const s of arr) {
+      const t = clamp((x - s.ax) * s.dx + (z - s.az) * s.dz, 0, s.len);
+      const ex = x - s.ax - s.dx * t, ez = z - s.az - s.dz * t;
+      if (ex * ex + ez * ez < (s.hw + 1.2) ** 2 && s.ay + ((s.by - s.ay) * t) / s.len < y - 2.5) return true;
+    }
+    return false;
+  }
+
+  // ---------- Raylar ----------
+  function buildRails(d) {
+    const tr = new Buf(), rl = new Buf(), str = d.strB;
+    d.trams = [];
+    for (const r of d.rl || []) {
+      const n = r.p.length / 3;
+      if (n < 2) continue;
+      const tram = r.k === 7, b = tram ? tr : rl, hw = tram ? 1.25 : 2.0, dy = tram ? 0.05 : 0.22;
+      const P = [];
+      for (let i = 0; i < n; i++) P.push([d.ox + r.p[i * 3] / 10, r.p[i * 3 + 1] / 10 + dy, d.oz + r.p[i * 3 + 2] / 10]);
+      if (tram) d.trams.push(P);
+      const base = b.p.length / 3;
+      let dist = 0, run = 0;
+      const E = [];
+      for (let i = 0; i < n; i++) {
+        const a = P[Math.max(0, i - 1)], c = P[Math.min(n - 1, i + 1)];
+        let dx = c[0] - a[0], dz = c[2] - a[2];
+        const l = Math.hypot(dx, dz) || 1;
+        dx /= l; dz /= l;
+        if (i) dist += Math.hypot(P[i][0] - P[i - 1][0], P[i][2] - P[i - 1][2]);
+        const lx = P[i][0] + dz * hw, lz = P[i][2] - dx * hw, qx = P[i][0] - dz * hw, qz = P[i][2] + dx * hw;
+        const v = dist / (tram ? 2 : 4);
+        b.v(lx, P[i][1], lz, 0, 1, 0, 0, v, cCurb);
+        b.v(qx, P[i][1], qz, 0, 1, 0, 1, v, cCurb);
+        E.push([lx, lz, qx, qz, dx, dz]);
+        if (i) {
+          const k = base + (i - 1) * 2;
+          b.i.push(k, k + 1, k + 3, k, k + 3, k + 2);
+          if (!tram) {
+            const p = E[i - 1], q = E[i], y0 = P[i - 1][1], y1 = P[i][1];
+            for (const [u, w] of [[0, 1], [2, 3]]) {
+              const b0 = r.br ? y0 - 1.4 : Math.min(y0 - 0.6, localH(d, p[u], p[w]) - 0.3), b1 = r.br ? y1 - 1.4 : Math.min(y1 - 0.6, localH(d, q[u], q[w]) - 0.3);
+              str.quad([p[u], b0, p[w]], [q[u], b1, q[w]], [q[u], y1, q[w]], [p[u], y0, p[w]], cConcD);
+            }
+            if (r.br) {
+              str.quad([q[0], y1 - 1.4, q[1]], [q[2], y1 - 1.4, q[3]], [p[2], y0 - 1.4, p[3]], [p[0], y0 - 1.4, p[1]], cConcD);
+              run += Math.hypot(P[i][0] - P[i - 1][0], P[i][2] - P[i - 1][2]);
+              const g = localH(d, P[i][0], P[i][2]);
+              if (run > 28 && y1 - Math.max(0, g) > 3.2 && !roadBelow(P[i][0], P[i][2], y1)) { run = 0; str.box(P[i][0], P[i][2], q[4], q[5], 0.8, 1.2, Math.min(g, -2) - 1, y1 - 1.3, cConc); }
+            }
+          }
+        }
+      }
+    }
+    return [tr.mesh(tramTrackMat), rl.mesh(railTrackMat)];
+  }
+
+  // ---------- Binalar ----------
+  function addPoly(d, p, top) {
+    let x0 = 1e9, x1 = -1e9, z0 = 1e9, z1 = -1e9;
+    for (let i = 0; i < p.length; i += 2) { x0 = Math.min(x0, p[i]); x1 = Math.max(x1, p[i]); z0 = Math.min(z0, p[i + 1]); z1 = Math.max(z1, p[i + 1]); }
+    const poly = { p, x0, x1, z0, z1, top, tile: d };
+    for (let i = Math.floor(x0 / POLY_CELL); i <= Math.floor(x1 / POLY_CELL); i++) for (let j = Math.floor(z0 / POLY_CELL); j <= Math.floor(z1 / POLY_CELL); j++) {
+      const k = hkey(i, j);
+      let a = polyHash.get(k);
+      if (!a) polyHash.set(k, (a = []));
+      a.push(poly);
+      d.pcells.push(k);
+    }
+    return poly;
+  }
+
+  // Karoya bağlı olmayan (bırakılmış araç vb.) çarpışma kutusu
+  function addLoosePoly(p, top) {
+    const holder = { pcells: [] };
+    const poly = addPoly(holder, p, top);
+    poly.prop = true;
+    poly.holder = holder;
+    return poly;
+  }
+  function removePoly(poly) {
+    poly.dead = true;
+    const cells = poly.holder ? poly.holder.pcells : poly.tile.pcells;
+    for (const k of new Set(cells)) { const a = polyHash.get(k); if (!a) continue; const i = a.indexOf(poly); if (i >= 0) a.splice(i, 1); }
+  }
+
+  function* buildBuildings(d, out) {
+    const wb = new Buf();
+    wb.f = [];
+    d.balc = [];
+    const tileR = new Buf(), flatR = new Buf();
+    d.bl = [];
+    let cnt = 0;
+    for (const b of d.b || []) {
+      if (++cnt % 60 === 0) yield;
+      let p = new Float32Array(b.p.length);
+      for (let i = 0; i < p.length; i += 2) { p[i] = d.ox + b.p[i] / 10; p[i + 1] = d.oz + b.p[i + 1] / 10; }
+      const n = p.length / 2;
+      if (n < 3) continue;
+      let mx = 0, mz = 0, ar = 0;
+      for (let i = 0, j = n - 1; i < n; j = i++) { mx += p[i * 2]; mz += p[i * 2 + 1]; ar += p[j * 2] * p[i * 2 + 1] - p[i * 2] * p[j * 2 + 1]; }
+      mx /= n; mz /= n;
+      if (inClear(mx, mz)) continue;
+      if (ar < 0) { // dış yüz sola baksın
+        const q = new Float32Array(p.length);
+        for (let i = 0; i < n; i++) { q[i * 2] = p[(n - 1 - i) * 2]; q[i * 2 + 1] = p[(n - 1 - i) * 2 + 1]; }
+        p = q;
+      }
+      ar = Math.abs(ar) / 2;
+      const y = b.y / 10, h = b.h / 10, top = y + h;
+      const r = sRand(p[0], p[1]), r2 = sRand(p[1], p[0] + 3.3), r3 = sRand(mx, mz);
+      const st = b.s;
+      const pal = WALLS[st];
+      const wallC = pal[Math.floor(r * pal.length)].clone().multiplyScalar(0.9 + 0.16 * r2);
+      const gh = h > 4.6 ? 3.5 : h;
+      const floors = h > 4.6 ? Math.max(1, Math.round((h - gh) / 3.1)) : 0;
+      const colOff = Math.floor(r2 * 8);
+      const seed = (Math.floor(r * 251) + 0.5) / 256;
+      const balcK = Math.floor(seed * 4);
+      const wallRing = (ring, outward) => {
+        const m = ring.length / 2;
+        for (let i = 0; i < m; i++) {
+          const j = (i + 1) % m;
+          const a = outward ? i : j, e = outward ? j : i;
+          const ax = ring[a * 2], az = ring[a * 2 + 1], bx = ring[e * 2], bz = ring[e * 2 + 1];
+          const len = Math.hypot(bx - ax, bz - az);
+          if (len < 0.15) continue;
+          const cols = Math.round(len / 3.3);
+          let u0, u1;
+          if (cols < 1) { u0 = colOff; u1 = colOff + 0.012; } else { u0 = colOff + i * 3; u1 = u0 + cols; }
+          wb.fv = [seed, st, cols < 1 ? 3.3 : len / cols, floors + 1];
+          const w = (y0, y1, v0, v1) => wb.quad([ax, y0, az], [ax, y1, az], [bx, y1, bz], [bx, y0, bz], wallC, [u0, v0, u0, v1, u1, v1, u1, v0]);
+          const fh = floors ? (h - gh) / floors : 0;
+          w(y - 5, y, -1.6, -0.0005);
+          w(y, y + gh, 0.0005, 0.9995);
+          if (floors) w(y + gh, top, 1.0005, 1 + floors - 0.0005);
+          // balkonlar: gölgelendiricideki "mod(kolon+tohum,4)==1" ile aynı kolonlar
+          if (outward && st === 1 && floors >= 2 && cols >= 2 && len > 6.4 && d.balc.length < 2600) {
+            for (let c = 0; c < cols; c++) {
+              if ((u0 + c + balcK) % 4 !== 1) continue;
+              const t = (c + 0.5) / cols, dx = (bx - ax) / len, dz = (bz - az) / len;
+              d.balc.push([ax + (bx - ax) * t, az + (bz - az) * t, dz, -dx, len / cols, y + gh, fh, floors]);
+            }
+          }
+        }
+      };
+      wallRing(p, true);
+      const holes = [];
+      for (const hr of b.i || []) {
+        let q = new Float32Array(hr.length), a2 = 0;
+        for (let i = 0; i < q.length; i += 2) { q[i] = d.ox + hr[i] / 10; q[i + 1] = d.oz + hr[i + 1] / 10; }
+        for (let i = 0, m = q.length / 2, j = m - 1; i < m; j = i++) a2 += q[j * 2] * q[i * 2 + 1] - q[i * 2] * q[j * 2 + 1];
+        if (a2 < 0) { const t = new Float32Array(q.length), m = q.length / 2; for (let i = 0; i < m; i++) { t[i * 2] = q[(m - 1 - i) * 2]; t[i * 2 + 1] = q[(m - 1 - i) * 2 + 1]; } q = t; }
+        wallRing(q, false);
+        holes.push(q);
+      }
+      // ---- çatı ----
+      const pitched = h < 30 && st !== 2 && !holes.length && ((st === 0 && r3 < 0.8) || (st === 1 && r3 < 0.45) || (st === 3 && r3 < 0.6) || (st === 4 && r3 < 0.2));
+      const roofC = TILES_RED[Math.floor(r * TILES_RED.length)].clone().multiplyScalar(0.9 + 0.2 * r3);
+      if (!(pitched && hipRoof(tileR, p, n, ar, top, roofC))) {
+        const contour = [];
+        for (let i = 0; i < n; i++) contour.push(new THREE.Vector2(p[i * 2], p[i * 2 + 1]));
+        const hv = holes.map((q) => { const o = []; for (let i = 0; i < q.length; i += 2) o.push(new THREE.Vector2(q[i], q[i + 1])); return o.reverse(); });
+        const flatC = FLAT_ROOF[Math.floor(r2 * FLAT_ROOF.length)];
+        let faces = [];
+        try { faces = THREE.ShapeUtils.triangulateShape(contour, hv); } catch { /* bozuk poligon */ }
+        const all = contour.concat(...hv);
+        const i0 = flatR.p.length / 3;
+        for (const q of all) flatR.v(q.x, top, q.y, 0, 1, 0, q.x / 6, q.y / 6, flatC);
+        for (const [a, e, c] of faces) flatR.i.push(i0 + a, i0 + c, i0 + e);
+        // çatı katı / su deposu
+        if (ar > 90 && h > 8 && r3 > 0.35 && inPoly(mx, mz, p)) {
+          const L0 = Math.hypot(p[2] - p[0], p[3] - p[1]) || 1, ux = (p[2] - p[0]) / L0, uz = (p[3] - p[1]) / L0;
+          flatR.box(mx, mz, ux, uz, 1.5, 1.2, top, top + 2.1, wallC, flatC);
+          if (r2 > 0.5) flatR.box(mx + ux * 3 * (r - 0.5), mz + uz * 3 * (r - 0.5) + 1.8, ux, uz, 0.5, 0.5, top, top + 1.1, cCurb);
+        }
+      }
+      addPoly(d, p, top);
+      d.bl.push(p);
+    }
+    out.push(wb.mesh(facadeMat, true));
+    out.push(tileR.mesh(roofTileMat, true), flatR.mesh(roofFlatMat, true));
+  }
+  function hipRoof(buf, p, n, ar, top, col) {
+    if (n > 12 || ar > 900 || ar < 20) return false;
+    let best = null;
+    for (let i = 0; i < n; i++) {
+      const j = (i + 1) % n;
+      const dx = p[j * 2] - p[i * 2], dz = p[j * 2 + 1] - p[i * 2 + 1], L = Math.hypot(dx, dz);
+      if (L < 2) continue;
+      const ux = dx / L, uz = dz / L;
+      let u0 = 1e9, u1 = -1e9, v0 = 1e9, v1 = -1e9;
+      for (let k = 0; k < n; k++) { const u = p[k * 2] * ux + p[k * 2 + 1] * uz, v = -p[k * 2] * uz + p[k * 2 + 1] * ux; u0 = Math.min(u0, u); u1 = Math.max(u1, u); v0 = Math.min(v0, v); v1 = Math.max(v1, v); }
+      const A = (u1 - u0) * (v1 - v0);
+      if (!best || A < best.A) best = { A, ux, uz, u0, u1, v0, v1 };
+    }
+    if (!best || ar / best.A < 0.8) return false;
+    let { ux, uz, u0, u1, v0, v1 } = best;
+    if (v1 - v0 > u1 - u0) { [ux, uz] = [-uz, ux]; [u0, u1, v0, v1] = [v0, v1, -u1, -u0]; }
+    const o = 0.4; u0 -= o; u1 += o; v0 -= o; v1 += o;
+    const vm = (v0 + v1) / 2, hv = (v1 - v0) / 2, rh = clamp(hv * 0.5, 1.1, 3.4), inset = Math.min(hv * 0.95, (u1 - u0) / 2 - 0.05);
+    const P = (u, v, y) => [u * ux - v * uz, y, u * uz + v * ux];
+    const y0 = top - 0.05;
+    const A = P(u0, v0, y0), B = P(u1, v0, y0), Cc = P(u1, v1, y0), D = P(u0, v1, y0), R1 = P(u0 + inset, vm, top + rh), R2 = P(u1 - inset, vm, top + rh);
+    const sl = Math.hypot(hv, rh) / 2.4, W = (u1 - u0) / 2.4, I = inset / 2.4, V = (v1 - v0) / 2.4;
+    buf.quad(A, R1, R2, B, col, [0, 0, I, sl, W - I, sl, W, 0]);
+    buf.quad(Cc, R2, R1, D, col, [0, 0, I, sl, W - I, sl, W, 0]);
+    buf.tri(D, R1, A, col, [0, 0, V / 2, sl, V, 0]);
+    buf.tri(B, R2, Cc, col, [0, 0, V / 2, sl, V, 0]);
+    return true;
+  }
+
+  // ---------- Kıyı, iskele, sur, göl ----------
+  function buildShore(d) {
+    const str = d.strB, pav = d.sideB;
+    for (const q of d.cl || []) {
+      const n = q.length / 2;
+      const P = [];
+      for (let i = 0; i < n; i++) P.push([d.ox + q[i * 2] / 10, d.oz + q[i * 2 + 1] / 10]);
+      const inn = [], wid = [], nat = [];
+      for (let i = 0; i < n; i++) {
+        const a = P[Math.max(0, i - 1)], b = P[Math.min(n - 1, i + 1)];
+        let dx = b[0] - a[0], dz = b[1] - a[1];
+        const l = Math.hypot(dx, dz) || 1;
+        dx /= l; dz /= l;
+        // kara solda: (dz, -dx)
+        let w = 0;
+        for (const t of [13, 9, 5, 2.5]) {
+          const hx = P[i][0] + dz * t, hz = P[i][1] - dx * t, h = localH(d, hx, hz);
+          if (h > 0.3 && h < 4.5) { w = t; break; }
+        }
+        wid.push(w);
+        inn.push([P[i][0] + dz * w, P[i][1] - dx * w]);
+        const c = classAt(P[i][0] + dz * 16, P[i][1] - dx * 16);
+        nat.push(c === 5 || c === 2 || c === 7);
+      }
+      for (let i = 1; i < n; i++) {
+        if (nat[i] || nat[i - 1]) continue;
+        const a = P[i - 1], b = P[i];
+        str.quad([a[0], -2.5, a[1]], [b[0], -2.5, b[1]], [b[0], 1.32, b[1]], [a[0], 1.32, a[1]], cStone);
+        if (wid[i] && wid[i - 1]) {
+          const c = inn[i], e = inn[i - 1];
+          pav.quad([a[0], 1.32, a[1]], [b[0], 1.32, b[1]], [c[0], 1.34, c[1]], [e[0], 1.34, e[1]], cCurb);
+        }
+      }
+    }
+    for (const pr of d.pi || []) {
+      const p = [];
+      for (let i = 0; i < pr.p.length; i += 2) p.push([d.ox + pr.p[i] / 10, d.oz + pr.p[i + 1] / 10]);
+      if (pr.c) {
+        const ct = p.slice(0, -1).map((q) => new THREE.Vector2(q[0], q[1]));
+        let faces = [];
+        try { faces = THREE.ShapeUtils.triangulateShape(ct, []); } catch { /* yok say */ }
+        for (const f of faces) { const [a, b, c] = f.map((k) => [ct[k].x, 1.36, ct[k].y]); pav.tri(a, c, b, cCurb); pav.tri(a, b, c, cCurb); }
+        for (let i = 1; i < p.length; i++) str.quad([p[i - 1][0], -2.5, p[i - 1][1]], [p[i][0], -2.5, p[i][1]], [p[i][0], 1.36, p[i][1]], [p[i - 1][0], 1.36, p[i - 1][1]], cConc);
+        d.decks.push(new Float32Array(p.flat()));
+      } else {
+        for (let i = 1; i < p.length; i++) {
+          const L = Math.hypot(p[i][0] - p[i - 1][0], p[i][1] - p[i - 1][1]);
+          if (L < 0.5) continue;
+          const ux = (p[i][0] - p[i - 1][0]) / L, uz = (p[i][1] - p[i - 1][1]) / L;
+          str.box((p[i][0] + p[i - 1][0]) / 2, (p[i][1] + p[i - 1][1]) / 2, ux, uz, L / 2, pr.w / 2, -2, 1.36, cConc, cCurb);
+          const hw = pr.w / 2;
+          d.decks.push(new Float32Array([p[i - 1][0] - uz * hw, p[i - 1][1] + ux * hw, p[i][0] - uz * hw, p[i][1] + ux * hw, p[i][0] + uz * hw, p[i][1] - ux * hw, p[i - 1][0] + uz * hw, p[i - 1][1] - ux * hw]));
+        }
+      }
+    }
+    // surlar
+    const wal = new Buf(false);
+    for (const w of d.wl || []) {
+      const ax = d.ox + w[0] / 10, az = d.oz + w[1] / 10, bx = d.ox + w[2] / 10, bz = d.oz + w[3] / 10;
+      const L = Math.hypot(bx - ax, bz - az);
+      if (L < 1) continue;
+      const ux = (bx - ax) / L, uz = (bz - az) / L;
+      const st = Math.max(1, Math.ceil(L / 14));
+      for (let q = 0; q < st; q++) {
+        const f = (q + 0.5) / st, x = ax + (bx - ax) * f, z = az + (bz - az) * f, hl = L / st / 2;
+        // yolun geçtiği yerde sur açıklığı
+        if (nearestRoadDist(x, z, 14) < hl + 1) continue;
+        const g = Math.min(localH(d, x - ux * hl, z - uz * hl), localH(d, x + ux * hl, z + uz * hl), localH(d, x, z));
+        const hh = 7.5 + sRand(x, z) * 1.6;
+        const c = cStone.clone().multiplyScalar(0.8 + sRand(z, x) * 0.25);
+        wal.box(x, z, ux, uz, hl + 0.2, 1.3, g - 2, g + hh, c);
+        for (let m = -hl + 0.8; m < hl; m += 2.2) wal.box(x + ux * m, z + uz * m, ux, uz, 0.65, 1.3, g + hh, g + hh + 1.1, c);
+        if (sRand(x * 0.3, z * 0.7) > 0.72) { wal.box(x, z, ux, uz, 4, 4, g - 2, g + hh + 4.5, c); for (let a = -3.3; a <= 3.4; a += 2.2) for (const b of [-3.55, 3.55]) { wal.box(x + ux * a - uz * b, z + uz * a + ux * b, ux, uz, 0.6, 0.45, g + hh + 4.5, g + hh + 5.6, c); wal.box(x + ux * b - uz * a, z + uz * b + ux * a, ux, uz, 0.45, 0.6, g + hh + 4.5, g + hh + 5.6, c); } }
+        addPoly(d, new Float32Array([x - ux * hl - uz * 1.3, z - uz * hl + ux * 1.3, x + ux * hl - uz * 1.3, z + uz * hl + ux * 1.3, x + ux * hl + uz * 1.3, z + uz * hl - ux * 1.3, x - ux * hl + uz * 1.3, z - uz * hl - ux * 1.3]), g + hh);
+      }
+    }
+    const out = [str.mesh(structMat, true), wal.mesh(cityWallMat, true), pav.mesh(sidewalkMat)];
+    d.strB = d.sideB = null;
+    for (const w of d.wa || []) out.push(waterPoly(w.r.map((r) => r.map((v, i) => (i % 2 ? d.oz : d.ox) + v / 10)), Math.max(0.08, w.y / 10)));
+    return out;
+  }
+  function waterPoly(rings, y) {
+    const toV = (r) => { const o = []; for (let i = 0; i + 1 < r.length; i += 2) o.push(new THREE.Vector2(r[i], r[i + 1])); if (o.length > 1 && o[0].distanceTo(o[o.length - 1]) < 0.3) o.pop(); return o; };
+    const c = toV(rings[0]), h = rings.slice(1).map(toV).filter((q) => q.length > 2);
+    if (c.length < 3) return null;
+    let faces = [];
+    try { faces = THREE.ShapeUtils.triangulateShape(c, h); } catch { return null; }
+    const all = c.concat(...h), pos = new Float32Array(all.length * 3), idx = [];
+    all.forEach((v, i) => { pos[i * 3] = v.x; pos[i * 3 + 1] = y; pos[i * 3 + 2] = v.y; });
+    for (const [a, b, e] of faces) {
+      const A = all[a], B = all[b], E = all[e];
+      const up = (B.y - A.y) * (E.x - A.x) - (B.x - A.x) * (E.y - A.y) > 0;
+      idx.push(a, up ? b : e, up ? e : b);
+    }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    g.setIndex(idx);
+    return new THREE.Mesh(g, waterMat);
+  }
+
+  // ---------- Sokak eşyaları ----------
+  function nearestRoadDist(x, z, max = 20) {
+    let best = max;
+    const R = Math.ceil(max / SEG_CELL), cx = Math.floor(x / SEG_CELL), cz = Math.floor(z / SEG_CELL);
+    for (let a = -R; a <= R; a++) for (let b = -R; b <= R; b++) {
+      const arr = segHash.get(hkey(cx + a, cz + b));
+      if (!arr) continue;
+      for (const s of arr) {
+        const t = clamp((x - s.ax) * s.dx + (z - s.az) * s.dz, 0, s.len);
+        const dd = Math.hypot(x - s.ax - s.dx * t, z - s.az - s.dz * t) - s.hw;
+        if (dd < best) best = dd;
+      }
+    }
+    return best;
+  }
+  function instanced(geo, mat, list, colorFn, cast = true) {
+    const m = new THREE.InstancedMesh(geo, mat, list.length);
+    const M = new THREE.Matrix4(), q = new THREE.Quaternion(), p = new THREE.Vector3(), s = new THREE.Vector3(), up = new THREE.Vector3(0, 1, 0), c = new THREE.Color();
+    list.forEach((e, i) => {
+      p.set(e[0], e[1], e[2]);
+      q.setFromAxisAngle(up, e[3] || 0);
+      const k = e[4] || 1;
+      s.set(k, k * (e[5] || 1), k);
+      m.setMatrixAt(i, M.compose(p, q, s));
+      if (colorFn) { colorFn(c, e); m.setColorAt(i, c); }
+    });
+    m.castShadow = cast;
+    m.userData.cast = cast;
+    m.receiveShadow = true;
+    m.computeBoundingSphere();
+    return m;
+  }
+
+  function* buildProps(d) {
+    const lamps = [], trees = [], cyp = [], pines = [], simits = [], parked = { sedan: [], hatch: [], suv: [] };
+    d.parked = [];
+    const grid = new Set();
+    const place = (x, z, cell) => { const k = `${cell}:${Math.floor(x / cell)}_${Math.floor(z / cell)}`; if (grid.has(k)) return false; grid.add(k); return true; };
+    const free = (x, z, r = 0.6) => !hitsBuilding(x, z, -99) && !hitsBuilding(x + r, z, -99) && !hitsBuilding(x - r, z, -99) && !hitsBuilding(x, z + r, -99) && !hitsBuilding(x, z - r, -99);
+
+    const park = (cx, cy, cz, h, t) => {
+      const type = pickType(t);
+      const kind = /duster|togg|doblo|ranger|transit|qashqai|captur|tucson|range|vito|siyahtaksi|polissuv|ambulans/.test(type) ? 'suv' : /leon|clio|octavia|golf|focus|i20/.test(type) ? 'hatch' : 'sedan';
+      const key = `${cx.toFixed(0)}_${cz.toFixed(0)}`;
+      if (takenParked.has(key)) return;
+      const cols = CATALOG[type].colors, color = cols[Math.floor(sRand(cz, cx) * cols.length) % cols.length];
+      const rec = { x: cx, y: cy, z: cz, h, type, color, kind, key, idx: parked[kind].length, tile: d, near: false, gone: false };
+      parked[kind].push([cx, cy, cz, h, 1, 1, color]);
+      d.parked.push(rec);
+      const ux = Math.sin(h) * 2.2, uz = Math.cos(h) * 2.2, vx = Math.cos(h) * 0.95, vz = -Math.sin(h) * 0.95;
+      const poly = addPoly(d, new Float32Array([cx - ux - vx, cz - uz - vz, cx + ux - vx, cz + uz - vz, cx + ux + vx, cz + uz + vz, cx - ux + vx, cz - uz + vz]), cy + 1.4);
+      poly.prop = true;
+      rec.poly = poly;
+    };
+    let cnt = 0;
+    for (const s of d.segs) {
+      if (++cnt % 250 === 0) yield;
+      if (s.k > 4 || s.len < 3) continue;
+      const mx = (s.ax + s.bx) / 2, mz = (s.az + s.bz) / 2, my = (s.ay + s.by) / 2;
+      const rr = sRand(mx, mz);
+      const prefer = rr > 0.5 ? 1 : -1;
+      for (const sg of [prefer, -prefer]) {
+        const bit = sg > 0 ? 1 : 2;
+        if (!(s.f & bit)) continue;
+        const walk = s.k >= 1 && s.k <= 2;
+        const y = walk ? my + SIDEWALK_H : my;
+        const lx = s.dz * sg, lz = -s.dx * sg;
+        const px = mx + lx * (s.hw + (walk ? 0.42 : 0.55)), pz = mz + lz * (s.hw + (walk ? 0.42 : 0.55));
+        if (sg === prefer && place(px, pz, s.k <= 1 ? 30 : 26) && free(px, pz, 0.3)) lamps.push([px, y, pz, Math.atan2(-lx, -lz)]);
+        else if (walk && !s.br && s.k >= 1 && s.w >= 8 && place(px, pz, 15) && sRand(mz, mx) > 0.45 && free(px + lx * 0.8, pz + lz * 0.8, 1.6)) trees.push([px + lx * 0.5, y - 0.1, pz + lz * 0.5, rr * 6.28, 0.62 + sRand(px, pz) * 0.35]);
+        // park etmiş araçlar
+        if (s.k === 2 && !s.br && s.len > 6.5 && s.f & 4 && !(s.f & 8) && s.w >= (s.ow ? 5.6 : 8) && sg === prefer && sRand(mx * 1.3, mz * 0.7) > 0.5) {
+          const o = s.hw - 0.8; // kaldırıma yaslı; şerit payı entities.js laneOffset ile aynı (1.7 m)
+          park(mx + lx * o, my + 0.02, mz + lz * o, Math.atan2(s.dx, s.dz) + (s.ow ? 0 : sg > 0 ? Math.PI : 0), sRand(mz * 3.1, mx));
+        }
+      }
+      if (s.k === 4 && rr > 0.86 && place(mx, mz, 60)) {
+        const sg = rr > 0.93 ? 1 : -1;
+        const px = mx + s.dz * sg * (s.hw - 0.8), pz = mz - s.dx * sg * (s.hw - 0.8);
+        simits.push([px, my, pz, Math.atan2(s.dx, s.dz) + Math.PI / 2]);
+      }
+    }
+    // yeşil alan ağaçları
+    for (let j = 0; j < CELLS; j += 2) {
+      if (j % 6 === 4) yield;
+      for (let i = 0; i < CELLS; i += 2) {
+        const cls = d.g.charCodeAt(j * N + i) - 48;
+        const cnt2 = cls === 2 ? 1.15 : cls === 3 ? 0.9 : cls === 1 ? 0.42 : cls === 7 ? 0.1 : cls === 0 ? 0.13 : 0;
+        if (!cnt2) continue;
+        for (let q = 0; q < 2; q++) {
+          const a = sRand(i * 1.85 + d.tx * 11 + q * 5, j * 0.95 + d.tz * 7), b = sRand(j * 1.15 + d.tz * 3 + q, i * 2.05 + d.tx * 13);
+          if (sRand(a * 91, b * 57 + q) > cnt2 / (1 + q * 0.6)) continue;
+          if (q === 1 && cnt2 < 1) continue;
+          const x = d.ox + (i + a * 2) * CELL, z = d.oz + (j + b * 2) * CELL;
+          const y = localH(d, x, z);
+          if (y < 1.2 || inClear(x, z)) continue;
+          if (nearestRoadDist(x, z, 4) < 2.4 || !free(x, z, 2)) continue;
+          const e = [x, y - 0.15, z, a * 6.28, (cls === 2 ? 1.05 : 0.8) + b * 0.6];
+          if (cls === 3 && a < 0.75) { e[4] = 0.8 + b * 0.5; cyp.push(e); } else if (cls === 2 && b < 0.35) pines.push(e); else if (cls === 1 && b < 0.14) pines.push(e); else trees.push(e);
+        }
+      }
+    }
+    const sq = yield* fillOpenAreas(d, TILE, { classAt, localH, free, nearestRoadDist, inClear, place, sRand, addPoly, trees, lamps, park });
+    const g = new THREE.Group();
+    const add = (m) => m && g.add(m);
+    const green = (h0, l0) => (c, e) => c.setHSL(h0 + (sRand(e[0], e[2]) - 0.5) * 0.05, 0.38, l0 + sRand(e[2], e[0]) * 0.1, THREE.SRGBColorSpace);
+    if (lamps.length) {
+      add(instanced(propGeos.pole, poleMat, lamps, null, false));
+      add(instanced(propGeos.lampHead, lampBulbMat, lamps, null, false));
+      const pg = new THREE.BufferGeometry();
+      pg.setAttribute('position', new THREE.Float32BufferAttribute(lamps.flatMap((l) => [l[0], l[1] + 6.3, l[2]]), 3));
+      const pts = new THREE.Points(pg, haloMat);
+      pts.userData.halo = true;
+      pts.visible = lightState.halos && lightState.lamp > 0.08;
+      add(pts);
+    }
+    d.lampPos = lamps;
+    lampVersion++;
+    const hi = new THREE.Group(), lo = new THREE.Group();
+    const byKind = { plane: [], oak: [], ash: [], pine: pines, cypress: cyp };
+    for (const e of trees) { const q = sRand(e[0] * 0.7, e[2] * 1.3); byKind[q < 0.5 ? 'plane' : q < 0.78 ? 'oak' : 'ash'].push(e); }
+    const leafCol = (c, e) => c.setHSL(0.22 + sRand(e[0], e[2]) * 0.08, 0.12, 0.8 + sRand(e[2], e[0]) * 0.18, THREE.SRGBColorSpace);
+    for (const [k, list] of Object.entries(byKind)) if (list.length) {
+      const K = treeKit.kinds[k];
+      for (const [grp, G2] of [[hi, K.hi], [lo, K.lo]]) {
+        sharedGeos.add(G2.bark); sharedGeos.add(G2.leaf);
+        grp.add(instanced(G2.bark, treeKit.barkMat, list, null, true), instanced(G2.leaf, K.mat, list, leafCol, true));
+      }
+    }
+    for (const q of [hi, lo]) for (const o of q.children) { o.matrixAutoUpdate = false; o.updateMatrix(); }
+    d.treeHi = hi; d.treeLo = lo;
+    g.add(hi, lo);
+    for (const q of simits) { (sq.simit ||= []).push([q[0], q[1], q[2], q[3], 1]); d.seats.push([q[0] - Math.sin(q[3]) * 0.75, q[1], q[2] - Math.cos(q[3]) * 0.75, q[3], 1, 0.02 + sRand(q[0], q[2]) * 0.4]); }
+    const sqg = new THREE.Group();
+    for (const [k, list] of Object.entries(sq)) sqg.add(instanced(sqKit.geo[k], sqKit.mat, list, null, true));
+    for (const o of sqg.children) { o.matrixAutoUpdate = false; o.updateMatrix(); }
+    d.sqProps = sqg;
+    g.add(sqg);
+    // balkonlar
+    if (d.balc && d.balc.length) {
+      const list = [];
+      let bc = 0;
+      for (const [bx, bz, nx, nz, bw, y0, fh, nf] of d.balc) {
+        if (++bc % 120 === 0) yield;
+        if (hitsBuilding(bx + nx * 1.5, bz + nz * 1.5, -99, true) || nearestRoadDist(bx, bz, 18) > 15) continue;
+        for (let f = 0; f < nf && list.length < 2400; f++) list.push([bx, y0 + f * fh, bz, Math.atan2(nx, nz), bw * 0.94]);
+      }
+      if (list.length) {
+        const m = new THREE.InstancedMesh(balcGeo, balcMat, list.length), M = new THREE.Matrix4(), q = new THREE.Quaternion(), p = new THREE.Vector3(), s = new THREE.Vector3(), up = new THREE.Vector3(0, 1, 0);
+        list.forEach((e, i) => m.setMatrixAt(i, M.compose(p.set(e[0], e[1], e[2]), q.setFromAxisAngle(up, e[3]), s.set(e[4], 1, 1))));
+        m.castShadow = true; m.userData.cast = true; m.receiveShadow = true;
+        m.computeBoundingSphere();
+        d.balcMesh = m;
+        add(m);
+      }
+      d.balc = null;
+    }
+    d.parkMesh = {};
+    for (const k of Object.keys(parked)) if (parked[k].length) {
+      const p = instanced(veh[k].paint, carPaintMat, parked[k], (c, e) => c.setHex(e[6]), false), q = instanced(veh[k].detail, carDetailMat, parked[k], null, false);
+      d.parkMesh[k] = [p, q];
+      add(p); add(q);
+    }
+    // iskelelere bağlı tekneler
+    if (boatModels.length && d.pi) {
+      const by = boatModels.map(() => []);
+      for (const pr of d.pi) {
+        const p = pr.p;
+        for (let i = 2; i < p.length; i += 2) {
+          const ax = d.ox + p[i - 2] / 10, az = d.oz + p[i - 1] / 10, bx = d.ox + p[i] / 10, bz = d.oz + p[i + 1] / 10, L = Math.hypot(bx - ax, bz - az);
+          if (L < 14) continue;
+          const ux = (bx - ax) / L, uz = (bz - az) / L;
+          for (let t = 7; t < L - 5; t += 8.5) for (const sg of pr.c ? [1] : [1, -1]) {
+            const r = sRand(ax + t, bz - sg);
+            if (r < 0.35) continue;
+            const m = Math.floor(sRand(bz + t, ax) * boatModels.length) % boatModels.length, B = boatModels[m], o = (pr.c ? 0 : pr.w / 2) + B.L / 2 + 0.8;
+            for (const side2 of pr.c ? [1, -1] : [sg]) {
+              const x = ax + ux * t - uz * o * side2, z = az + uz * t + ux * o * side2;
+              if (localH(d, x, z) > -0.5 || localH(d, x - uz * 5 * side2, z + ux * 5 * side2) > -0.5) continue;
+              if (!place(x, z, 7)) continue;
+              by[m].push([x, 0.05, z, Math.atan2(-uz * side2, ux * side2)]);
+              break;
+            }
+          }
+        }
+      }
+      by.forEach((list, m) => { if (list.length) { sharedGeos.add(boatModels[m].geo); add(instanced(boatModels[m].geo, boatModels[m].mat, list, null, true)); } });
+    }
+    return g;
+  }
+
+  // ---------- Karo yaşam döngüsü ----------
+  function* tileBuilder(d) {
+    d.key = `${d.tx}_${d.tz}`;
+    d.ox = d.tx * TILE; d.oz = d.tz * TILE;
+    {
+      const bin = atob(d.h), u = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i);
+      d.h = Float32Array.from(new Int16Array(u.buffer), (v) => v / 20);
+      let g = '';
+      for (const m of d.g.matchAll(/(\d+)([a-j])/g)) g += String(m[2].charCodeAt(0) - 97).repeat(+m[1]);
+      d.g = g;
+    }
+    d.strB = new Buf(false); d.sideB = new Buf();
+    d.segs = []; d.cells = []; d.pcells = []; d.decks = []; d.trams = []; d.bl = []; d.roads = [];
+    const group = new THREE.Group();
+    group.matrixAutoUpdate = false;
+    d.group = group;
+    loaded.set(d.key, d);
+    const add = (list) => list.forEach((m) => { if (m) { m.matrixAutoUpdate = false; m.updateMatrix(); group.add(m); } });
+    prepareRoads(d);
+    add([buildTerrain(d)]);
+    scene.add(group);
+    yield;
+    add(buildRoads(d));
+    add(buildRails(d));
+    yield;
+    add(buildShore(d));
+    yield;
+    const bm = [];
+    yield* buildBuildings(d, bm);
+    add(bm);
+    yield;
+    if (d.m) {
+      const { mesh, feet } = buildMosques(d.m, d.ox, d.oz, inClear);
+      add([mesh]);
+      for (const f of feet) addPoly(d, new Float32Array(f.p), f.top);
+    }
+    for (const lm of LANDMARKS) {
+      if (lm.alwaysMount || Math.floor(lm.x / TILE) !== d.tx || Math.floor(lm.z / TILE) !== d.tz) continue;
+      let base = 1e9;
+      const bo = lm.baseR || 26;
+      for (const [ox, oz] of [[0, 0], [bo, 0], [-bo, 0], [0, bo], [0, -bo]]) base = Math.min(base, localH(d, lm.x + ox, lm.z + oz));
+      const by = Math.max(0.2, base);
+      const g = makeLandmark(lm, by);
+      group.add(g);
+      for (const f of footPolys(lm, by)) addPoly(d, new Float32Array(f.p), f.top);
+    }
+    yield;
+    d.props = yield* buildProps(d);
+    d.props.matrixAutoUpdate = false;
+    for (const o of d.props.children) { o.matrixAutoUpdate = false; o.updateMatrix(); }
+    group.add(d.props);
+    d.b = d.r = d.j = d.rl = d.cl = d.wl = d.wa = d.pi = null; // ham veriyi bırak
+    if (far) far.setTileLoaded(d.tx, d.tz, true);
+    d.done = true;
+    applyLOD(d);
+  }
+
+  let lodC = [0, 0];
+  function applyLOD(d) {
+    const dd = Math.max(Math.abs(d.tx - lodC[0]), Math.abs(d.tz - lodC[1]));
+    if (d.props) d.props.visible = dd <= 2;
+    if (d.lineMesh) d.lineMesh.visible = dd <= 1;
+    if (d.treeHi) { d.treeHi.visible = dd <= 0; d.treeLo.visible = dd > 0; }
+    if (d.sqProps) d.sqProps.visible = dd <= 1;
+    if (d.balcMesh) d.balcMesh.visible = dd <= 1;
+    const sh = dd <= 1;
+    d.group.traverse((o) => { if (o.userData.cast) o.castShadow = sh; });
+  }
+
+  function dropFrom(hash, keys, tile) {
+    for (const k of new Set(keys)) {
+      const a = hash.get(k);
+      if (!a) continue;
+      const f = a.filter((e) => e.tile !== tile);
+      if (f.length) hash.set(k, f); else hash.delete(k);
+    }
+  }
+  function removeTile(key) {
+    const t = loaded.get(key);
+    if (!t) return;
+    scene.remove(t.group);
+    t.group.traverse((o) => {
+      if (o.isInstancedMesh) o.dispose();
+      if (o.geometry && !sharedGeos.has(o.geometry) && !o.userData.shared) o.geometry.dispose();
+    });
+    dropFrom(segHash, t.cells, t);
+    dropFrom(polyHash, t.pcells, t);
+    for (const s of t.segs) for (const n of [s.a, s.b]) {
+      const i = n.nb.indexOf(s);
+      if (i >= 0) n.nb.splice(i, 1);
+      if (!n.nb.length) navNodes.delete(n.key);
+    }
+    if (far) far.setTileLoaded(t.tx, t.tz, false);
+    loaded.delete(key);
+  }
+
+  async function fetchTile(key) {
+    loading.add(key);
+    try {
+      const res = await fetch(`${import.meta.env.BASE_URL}tiles/${key}.json`);
+      if (!res.ok) throw new Error(res.status);
+      queue.push(await res.json());
+    } catch (e) {
+      console.warn('Karo yüklenemedi:', key, e);
+      loading.delete(key);
+      failed.set(key, performance.now());
+    }
+  }
+
+  function updateTiles(x, z, budgetMs = 5) {
+    const ctx = Math.floor(x / TILE), ctz = Math.floor(z / TILE);
+    if (ctx !== lodC[0] || ctz !== lodC[1]) {
+      lodC = [ctx, ctz];
+      for (const t of loaded.values()) if (t.done) applyLOD(t);
+    }
+    // yakından uzağa iste
+    if (loading.size < 8) {
+      const want = [];
+      for (let dx = -LOAD_R; dx <= LOAD_R; dx++) for (let dz = -LOAD_R; dz <= LOAD_R; dz++) {
+        const k = `${ctx + dx}_${ctz + dz}`;
+        if (available.has(k) && !loaded.has(k) && !loading.has(k) && !(performance.now() - (failed.get(k) ?? -1e9) < 4000)) want.push([dx * dx + dz * dz, k]);
+      }
+      want.sort((a, b) => a[0] - b[0]);
+      for (const [, k] of want) { if (loading.size >= 8) break; fetchTile(k); }
+    }
+    for (const t of [...loaded.values()]) if (t.done && (Math.abs(t.tx - ctx) > LOAD_R + 1 || Math.abs(t.tz - ctz) > LOAD_R + 1)) removeTile(t.key);
+    const t0 = performance.now();
+    while (performance.now() - t0 < budgetMs) {
+      if (!building) {
+        if (!queue.length) break;
+        queue.sort((a, b) => (a.tx - ctx) ** 2 + (a.tz - ctz) ** 2 - (b.tx - ctx) ** 2 - (b.tz - ctz) ** 2);
+        const d = queue.shift();
+        loading.delete(`${d.tx}_${d.tz}`);
+        if (loaded.has(`${d.tx}_${d.tz}`) || Math.abs(d.tx - ctx) > LOAD_R + 1 || Math.abs(d.tz - ctz) > LOAD_R + 1) continue;
+        building = tileBuilder(d);
+      }
+      if (building.next().done) building = null;
+    }
+    if (far) far.update(x, z);
+  }
+
+  // ---------- Çim öbekleri (oyuncu çevresi) ----------
+  let gx = 1e9, gz = 1e9, grassVer = -1;
+  scene.add(treeKit.grass);
+  function updateGrass(x, z, on) {
+    const mesh = treeKit.grass;
+    mesh.visible = on;
+    if (!on || (Math.hypot(x - gx, z - gz) < 3.5 && grassVer === loaded.size)) return;
+    gx = x; gz = z; grassVer = loaded.size;
+    const M = new THREE.Matrix4(), q = new THREE.Quaternion(), p = new THREE.Vector3(), s = new THREE.Vector3(), up = new THREE.Vector3(0, 1, 0), c = new THREE.Color();
+    const ST = 0.85, R = 27, ci = Math.round(x / ST), cj = Math.round(z / ST), n = Math.ceil(R / ST);
+    let k = 0;
+    for (let a = -n; a <= n && k < treeKit.GMAX; a++) for (let b = -n; b <= n && k < treeKit.GMAX; b++) {
+      const i = ci + a, j = cj + b, r1 = sRand(i * 1.37, j * 2.11), r2 = sRand(j * 1.71, i * 0.93);
+      const gxp = (i + r1 - 0.5) * ST, gzp = (j + r2 - 0.5) * ST;
+      const dd = Math.hypot(gxp - x, gzp - z);
+      if (dd > R || r1 * r2 > 1.15 - (dd / R) * 0.7) continue;
+      const cls = classAt(gxp, gzp);
+      if (!(cls === 1 || cls === 2 || cls === 3 || cls === 7 || (cls === 0 && themeAt(gxp, gzp) === 1))) continue;
+      const y = terrainHeightAt(gxp, gzp);
+      if (y === null || y < 1) continue;
+      if (roadProbe(gxp, gzp, y + 1.5, null) !== null || hitsBuilding(gxp, gzp, -99, true)) continue;
+      const sc = (0.42 + r2 * 0.5) * (cls === 1 ? 0.62 : 1) * Math.min(1, (R - dd) / 6);
+      mesh.setMatrixAt(k, M.compose(p.set(gxp, y, gzp), q.setFromAxisAngle(up, r1 * 6.28), s.set(sc, sc * (0.8 + r1 * 0.5), sc)));
+      mesh.setColorAt(k, c.setHSL(0.2 + r2 * 0.07, 0.35, 0.5 + r1 * 0.25, THREE.SRGBColorSpace));
+      k++;
+    }
+    mesh.count = k;
+    mesh.instanceMatrix.needsUpdate = true;
+    if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+  }
+
+  // ---------- Sorgular ----------
+  const probe = { y: 0, road: false, water: false, seg: null, walk: false };
+  function roadProbe(x, z, curY, out) {
+    const arr = segHash.get(hkey(Math.floor(x / SEG_CELL), Math.floor(z / SEG_CELL)));
+    let by = null, bs = null, bw = false;
+    if (arr) for (const s of arr) {
+      const t = (x - s.ax) * s.dx + (z - s.az) * s.dz;
+      const tc = t < 0 ? 0 : t > s.len ? s.len : t;
+      const ex = x - s.ax - s.dx * tc, ez = z - s.az - s.dz * tc;
+      const dd = Math.sqrt(ex * ex + ez * ez);
+      let y = s.ay + ((s.by - s.ay) * tc) / s.len, walk = false;
+      if (dd > s.hw) {
+        if (dd > s.hw + SIDEWALK_W || s.k < 1 || s.k > 2) continue;
+        const left = ex * s.dz - ez * s.dx > 0;
+        if (!(s.f & (left ? 1 : 2))) continue;
+        y += SIDEWALK_H; walk = true;
+      }
+      if (y > curY + 1.7) continue;
+      // önce araç yolu, sonra kaldırım; farklı kotlarda en yükseği
+      if (by === null || y > by + 0.35 || (bw && !walk && y > by - 0.35)) { by = y; bs = s; bw = walk; }
+    }
+    if (out) { out.seg = bs; out.walk = bw; }
+    return by;
+  }
+  const roadAt = (x, z, curY) => roadProbe(x, z, curY, null);
+  function segAt(x, z, curY) { roadProbe(x, z, curY, probe); return probe.seg; }
+
+  function groundAt(x, z, curY) {
+    const r = roadProbe(x, z, curY, probe);
+    const h = terrainHeightAt(x, z);
+    if (r !== null) {
+      // yol araziye gömülüyse yol, köprü altındaysa arazi/yol en yükseği
+      if (h === null || h - r < 1.2) return { y: r, road: true, water: false, walk: probe.walk, br: probe.seg.br };
+      return { y: h, road: false, water: false };
+    }
+    if (h === null) return null;
+    const cls = classAt(x, z);
+    if (cls === 8 && h < 1e3) {
+      const w = h + 1.5;
+      if (w > 0.2 || h < -0.2) return { y: Math.max(0, w), water: true, road: false };
+    }
+    if (h < 0.12) {
+      const t = loaded.get(`${Math.floor(x / TILE)}_${Math.floor(z / TILE)}`);
+      if (t) for (const p of t.decks) if (inPoly(x, z, p)) return { y: 1.36, water: false, road: false };
+      return { y: 0, water: true, road: false };
+    }
+    return { y: Math.max(h, 1.28), water: false, road: false };
+  }
+
+  function streetNameAt(x, z) {
+    const cx = Math.floor(x / SEG_CELL), cz = Math.floor(z / SEG_CELL);
+    let best = '', bd = 30;
+    for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) {
+      const arr = segHash.get(hkey(cx + a, cz + b));
+      if (!arr) continue;
+      for (const s of arr) {
+        if (!s.name) continue;
+        const t = clamp((x - s.ax) * s.dx + (z - s.az) * s.dz, 0, s.len);
+        const dd = Math.hypot(x - s.ax - s.dx * t, z - s.az - s.dz * t);
+        if (dd < bd) { bd = dd; best = s.name; }
+      }
+    }
+    return best;
+  }
+
+  function hitsBuilding(x, z, y, ignoreProps = false) {
+    const arr = polyHash.get(hkey(Math.floor(x / POLY_CELL), Math.floor(z / POLY_CELL)));
+    if (!arr) return false;
+    for (const q of arr) {
+      if (q.dead || x < q.x0 || x > q.x1 || z < q.z0 || z > q.z1 || y > q.top || (ignoreProps && q.prop)) continue;
+      if (inPoly(x, z, q.p)) return true;
+    }
+    return false;
+  }
+
+  // En yakın sürülebilir yol noktası -> [x, y, z, heading, seg]
+  function findNearestRoad(x, z, maxDist = 300, kMax = 3) {
+    let best = null, bd = maxDist;
+    for (const t of loaded.values()) {
+      if (Math.abs(t.ox + TILE / 2 - x) > TILE / 2 + bd || Math.abs(t.oz + TILE / 2 - z) > TILE / 2 + bd) continue;
+      for (const s of t.segs) {
+        if (s.k > kMax) continue;
+        const tt = clamp((x - s.ax) * s.dx + (z - s.az) * s.dz, 0, s.len);
+        const dd = Math.hypot(x - s.ax - s.dx * tt, z - s.az - s.dz * tt);
+        if (dd < bd) { bd = dd; best = [s.ax + s.dx * tt, s.ay + ((s.by - s.ay) * tt) / s.len, s.az + s.dz * tt, Math.atan2(s.dx, s.dz), s]; }
+      }
+    }
+    return best;
+  }
+
+  function collectSegments(x, z, radius, test) {
+    const out = [];
+    for (const t of loaded.values()) {
+      if (Math.abs(t.ox + TILE / 2 - x) > TILE / 2 + radius || Math.abs(t.oz + TILE / 2 - z) > TILE / 2 + radius) continue;
+      for (const s of t.segs) {
+        const dx = (s.ax + s.bx) / 2 - x, dz = (s.az + s.bz) / 2 - z;
+        if (dx * dx + dz * dz < radius * radius && test(s)) out.push(s);
+      }
+    }
+    return out;
+  }
+
+  // Tünel ağızları: beton kemer + karanlık derinlik. Geçiş main.js'te yapılır.
+  const portals = [];
+  function buildTunnelPortals() {
+    const str = new Buf(false), dark = C(0x050506), black = new Buf(false);
+    for (const t of lines.tunnels || []) {
+      for (const [k, o] of [['a', 'b'], ['b', 'a']]) {
+        const e = t[k], f = t[o];
+        const x = e[0] / 10, y = e[1] / 10, z = e[2] / 10, dx = e[3] / 1000, dz = e[4] / 1000; // içeri yön
+        const hw = t.k === 0 ? 7.2 : t.ow ? 5.6 : 6.2, H = 6.2;
+        const P = (u, v, h) => [x + dx * v - dz * u, y + h, z + dz * v + dx * u];
+        // kanatlar + alın
+        for (const s of [-1, 1]) str.box(x + dx * 7 - dz * s * (hw + 0.6), z + dz * 7 + dx * s * (hw + 0.6), dx, dz, 8, 0.6, y - 1, y + H + 1.2, cConc);
+        str.box(x + dx * 7, z + dz * 7, dx, dz, 8, hw + 1.2, y + H, y + H + 1.4, cConcD);
+        str.box(x - dx * 1.2, z - dz * 1.2, dx, dz, 0.5, hw + 2.2, y + H - 0.2, y + H + 2.4, cConc);
+        for (const q of [1, -1]) black.quad(P(-hw * q, 1.1, -0.6), P(hw * q, 1.1, -0.6), P(hw * q, 1.1, H), P(-hw * q, 1.1, H), dark);
+        portals.push({ x, y, z, dx, dz, hw, name: t.n, L: t.L, open: !(t.ow && k === 'b'), exit: { x: f[0] / 10, y: f[1] / 10, z: f[2] / 10, dx: -f[3] / 1000, dz: -f[4] / 1000 } });
+      }
+    }
+    const a = str.mesh(structMat, false), b = black.mesh(structMat, false);
+    for (const m of [a, b]) if (m) { m.frustumCulled = false; scene.add(m); }
+  }
+
+  async function init(x, z, onProgress) {
+    const base = `${import.meta.env.BASE_URL}tiles/`;
+    const idx = await (await fetch(`${base}index.json`)).json();
+    range = idx.range;
+    idx.tiles.forEach((k) => available.add(k));
+    fetch(`${base}map_overview.json`).then((r) => r.json()).then((d) => { overviewData = d; }).catch(() => {});
+    const img = new Image();
+    img.onload = () => { overviewImg = img; };
+    img.src = `${base}overview.png`;
+    lines = await (await fetch(`${base}lines.json`)).json();
+    for (const w of lines.water) { const m = waterPoly(w.r, Math.max(0.08, w.y / 10)); if (m) scene.add(m); }
+    far = createFarCity(scene, range, base);
+    await far.init();
+    buildTunnelPortals();
+    const ctx = Math.floor(x / TILE), ctz = Math.floor(z / TILE);
+    const target = [...available].filter((k) => { const [tx, tz] = k.split('_').map(Number); return Math.abs(tx - ctx) <= 1 && Math.abs(tz - ctz) <= 1; });
+    const t0 = performance.now();
+    while (performance.now() - t0 < 60000) {
+      updateTiles(x, z, 24);
+      const done = target.filter((k) => loaded.get(k)?.done).length;
+      if (onProgress) onProgress(done, target.length, loaded.size);
+      if (done >= target.length) break;
+      await new Promise((r) => setTimeout(r, 4));
+    }
+  }
+
+  function isReadyAt(x, z) {
+    const tx = Math.floor(x / TILE), tz = Math.floor(z / TILE);
+    if (!available.has(`${tx}_${tz}`)) return true;
+    for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) { const k = `${tx + a}_${tz + b}`; if (available.has(k) && !loaded.get(k)?.done) return false; }
+    return true;
+  }
+
+  return {
+    init, updateTiles, terrainHeightAt, roadAt, segAt, groundAt, streetNameAt, hitsBuilding, findNearestRoad, collectSegments, isReadyAt, nearestRoadDist,
+    updateGrass, getLampVersion: () => lampVersion,
+    addLoosePoly, removePoly, portals,
+    takeParked(rec) { rec.gone = true; takenParked.add(rec.key); if (rec.poly) removePoly(rec.poly); },
+    getLines: () => lines,
+    getLoadedCount: () => loaded.size,
+    getTotalCount: () => available.size,
+    getOverview: () => overviewData,
+    getOverviewImage: () => overviewImg,
+    getLoadedTiles: () => loaded,
+    isPending: () => Boolean(building || queue.length || loading.size),
+    setLightingState(win, lamp, halos) {
+      lightState = { win, lamp, halos };
+      G.uNight.value = win;
+      G.uLampI.value = lamp * 8;
+      lampBulbMat.emissiveIntensity = 0.02 + lamp * 9;
+      haloMat.opacity = halos ? Math.min(0.35, lamp * 0.22) : 0;
+      const vis = halos && lamp > 0.08;
+      for (const t of loaded.values()) if (t.props) for (const o of t.props.children) if (o.userData.halo) o.visible = vis;
+      if (far) far.setNight(win);
+    },
+  };
+}

@@ -1,0 +1,7 @@
+asphalt.jpg: Poly Haven 'Asphalt 02', Rob Tuytel, CC0 1.0 (yeniden boyutlandirildi)
+concrete.jpg: Poly Haven 'Brushed Concrete 03', Amal Kumar, CC0 1.0 (yeniden boyutlandirildi)
+wall-albedo.jpg / wall-nr.jpg: Poly Haven cephe dokulari (red_brick, brick_wall_02, painted_brick, grey_plaster_02, painted_plaster_wall, white_stucco, concrete_wall_006, concrete_wall_008), Rob Tuytel / Dimitrios Savva / Amal Kumar / Dario Barresi / Charlotte Baglioni, CC0 1.0 (Earth Online facade-atlas-v2'den yeniden paketlendi)
+asphalt-nra.jpg: Poly Haven Asphalt 02, CC0 1.0
+ez-atlas.png: ez-tree yaprak/cim dokulari, (c) 2024 Daniel Greenheck, MIT (bkz. ez-vegetation-LICENSE.txt); agac kabugu ambientCG Bark001, CC0
+plane-cards.png: Earth Online arbor-cards-v1 (cinar), CC0 1.0
+people/*.glb: Microsoft Rocketbox Avatar Library, (c) 2020 Microsoft, MIT (GLB paketleme: codepawl/rocketbox-avatars-glb, Hugging Face); bkz. people/LICENSE-rocketbox.md

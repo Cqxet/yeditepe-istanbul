@@ -1,0 +1,1155 @@
+import * as THREE from 'three';
+import { createFerryKit, builder, capsule } from './ferries.js';
+import { CATALOG, streetGeo, specOf, loadFull, typeOf } from './vehicleModels.js';
+
+const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
+const angDiff = (a, b) => Math.atan2(Math.sin(a - b), Math.cos(a - b));
+
+// ---------- Plaka & tabela ----------
+function makePlateTex(text) {
+  const c = document.createElement('canvas');
+  c.width = 128; c.height = 32;
+  const g = c.getContext('2d');
+  g.fillStyle = '#f5f5f5'; g.fillRect(0, 0, 128, 32);
+  g.fillStyle = '#0f3d91'; g.fillRect(0, 0, 16, 32);
+  g.fillStyle = '#ffffff'; g.font = 'bold 9px sans-serif'; g.fillText('TR', 2, 24);
+  g.fillStyle = '#111111'; g.font = 'bold 17px monospace'; g.fillText(text, 22, 23);
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+function makeTaxiSignTex() {
+  const c = document.createElement('canvas');
+  c.width = 128; c.height = 48;
+  const g = c.getContext('2d');
+  g.fillStyle = '#ffd54f'; g.fillRect(0, 0, 128, 48);
+  g.strokeStyle = '#111'; g.lineWidth = 4; g.strokeRect(2, 2, 124, 44);
+  g.fillStyle = '#111'; g.font = '900 26px sans-serif'; g.textAlign = 'center'; g.fillText('TAKSİ', 64, 33);
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+
+// ---------- Oyuncu aracı (GLB: açılan kapılar, dönen tekerlekler, iç mekân) ----------
+export function createPlayerCar(scene, style = 'taxi') {
+  const root = new THREE.Group();
+  const chassis = new THREE.Group();
+  root.add(chassis);
+  const paintMat = new THREE.MeshPhysicalMaterial({ color: 0xf2b01e, roughness: 0.38, metalness: 0.25, clearcoat: 0.8, clearcoatRoughness: 0.12 });
+  const detailMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.45, metalness: 0.25 });
+  const glassMat = new THREE.MeshStandardMaterial({ color: 0x0c1116, roughness: 0.06, metalness: 0.5, transparent: true, opacity: 0.62, side: THREE.DoubleSide });
+  const headMat = new THREE.MeshStandardMaterial({ color: 0xfff4d6, emissive: 0xffe4a0, emissiveIntensity: 0.5, roughness: 0.2 });
+  const tailMat = new THREE.MeshStandardMaterial({ color: 0x8c1410, emissive: 0x881008, emissiveIntensity: 0.4, roughness: 0.25 });
+  const signMat = new THREE.MeshStandardMaterial({ map: makeTaxiSignTex(), emissive: 0xffc845, emissiveIntensity: 0.4, roughness: 0.3 });
+  const plateMat = new THREE.MeshBasicMaterial({ map: makePlateTex('34 YDT 07') });
+  const trimMat = new THREE.MeshStandardMaterial({ color: 0x15171a, roughness: 0.6 });
+  const MAT = { paint: paintMat, detail: detailMat, glass: glassMat, head: headMat, tail: tailMat };
+
+  let wheels = [], doors = {}, extras = [], model = null, spec = null, token = 0;
+  const headLight = new THREE.SpotLight(0xfff1cf, 0, 95, 0.54, 0.65, 1.1);
+  headLight.position.set(0, 0.85, 2.2);
+  const headTarget = new THREE.Object3D();
+  headTarget.position.set(0, -0.3, 18);
+  root.add(headLight, headTarget);
+  headLight.target = headTarget;
+  const doorAnim = { FL: 0, FR: 0, target: { FL: 0, FR: 0 } };
+
+  async function setVehicle(type, color) {
+    const t = typeOf(type), my = ++token;
+    spec = specOf(t);
+    const scene2 = await loadFull(t);
+    if (my !== token) return;
+    if (model) chassis.remove(model);
+    for (const w of wheels) root.remove(w.pivot);
+    for (const e of extras) chassis.remove(e);
+    wheels = []; doors = {}; extras = [];
+    model = scene2;
+    const pull = [];
+    model.traverse((o) => {
+      if (o.isMesh) {
+        const cls = o.name.split('_').pop();
+        o.material = MAT[cls] || detailMat;
+        o.castShadow = cls !== 'glass';
+        o.receiveShadow = true;
+      }
+      const w = /^Wheel_(F|R)(L|R)$/.exec(o.name);
+      if (w) pull.push([o, w[1] === 'F']);
+      const d = /^Door_(FL|FR|RL|RR)$/.exec(o.name);
+      if (d) doors[d[1]] = o;
+    });
+    for (const [o, front] of pull) {
+      const pivot = new THREE.Group();
+      pivot.position.copy(o.position);
+      const spin = new THREE.Group();
+      o.removeFromParent();
+      o.position.set(0, 0, 0);
+      spin.add(o);
+      pivot.add(spin);
+      root.add(pivot);
+      wheels.push({ pivot, spin, isFront: front });
+    }
+    chassis.add(model);
+    const add = (geo, mat, x, y, z) => { const m = new THREE.Mesh(geo, mat); m.position.set(x, y, z); m.castShadow = true; chassis.add(m); extras.push(m); return m; };
+    if (spec.sign) {
+      add(new THREE.BoxGeometry(0.66, 0.2, 0.24), signMat, 0, spec.H + 0.09, -0.15);
+      if (t === 'taxi') for (const sx of [-1, 1]) for (let i = 0; i < 10; i++) add(new THREE.BoxGeometry(0.012, 0.07, 0.14), trimMat, sx * (spec.W / 2 + 0.004), 0.6 + (i % 2) * 0.07, -1.1 + i * 0.22);
+    }
+    const pr = add(new THREE.PlaneGeometry(0.5, 0.115), plateMat, 0, t === 'bus' ? 0.62 : 0.56, -spec.L / 2 - 0.02); pr.rotation.y = Math.PI;
+    add(new THREE.PlaneGeometry(0.5, 0.115), plateMat, 0, 0.44, spec.L / 2 + 0.02);
+    headLight.position.z = spec.L / 2;
+    paintMat.color.setHex(color ?? spec.colors[0]);
+    api.type = t; api.color = color ?? spec.colors[0]; api.spec = spec;
+  }
+
+  const api = {
+    root, chassis, headLight, type: typeOf(style), color: null, spec: null,
+    setVehicle,
+    openDoor(side, open) { doorAnim.target[side] = open ? 1 : 0; },
+    updateVisuals(speed, steerAngle, braking, handbrake, headPower, dt, slip = 0) {
+      const R = spec?.R || 0.33;
+      const spinDelta = (speed / R) * dt;
+      for (const w of wheels) {
+        if (!(handbrake && !w.isFront)) w.spin.rotation.x += spinDelta;
+        if (w.isFront) w.pivot.rotation.y = steerAngle * 0.5;
+      }
+      for (const s of ['FL', 'FR']) {
+        doorAnim[s] += (doorAnim.target[s] - doorAnim[s]) * Math.min(1, dt * 7);
+        if (doors[s]) doors[s].rotation.y = (s === 'FL' ? -1.1 : 1.1) * doorAnim[s];
+      }
+      const targetRoll = clamp(steerAngle * Math.min(1, Math.abs(speed) / 14) * 0.045 + slip * 0.02, -0.07, 0.07);
+      const targetPitch = braking ? 0.022 : speed > 1 ? -0.008 : 0;
+      chassis.rotation.z += (targetRoll - chassis.rotation.z) * Math.min(1, dt * 8);
+      chassis.rotation.x += (targetPitch - chassis.rotation.x) * Math.min(1, dt * 7);
+      const brakeOn = braking || handbrake;
+      tailMat.emissive.setHex(brakeOn ? 0xff2210 : 0x900d06);
+      tailMat.emissiveIntensity = brakeOn ? 2.4 : headPower > 0 ? 0.9 : 0.2;
+      headMat.emissiveIntensity = headPower > 0 ? 2.2 : 0.3;
+      signMat.emissiveIntensity = headPower > 0 ? 0.9 : 0.15;
+      headLight.intensity = headPower * 135;
+      headLight.visible = headPower > 0.05;
+    },
+  };
+  scene.add(root);
+  setVehicle(style);
+  return api;
+}
+
+// ---------- Yaya karakteri ----------
+export function createPlayerCharacter(scene) {
+  const root = new THREE.Group();
+  root.visible = false;
+  scene.add(root);
+  let phase = 0, cur = 0, squat = 1, air = 0, t = 0;
+  return {
+    root,
+    updateAnim(speed, crouch, grounded, dt) {
+      t += dt;
+      cur += (speed - cur) * Math.min(1, dt * 10);
+      squat += ((crouch ? 0.74 : 1) - squat) * Math.min(1, dt * 12);
+      air += ((grounded ? 0 : 1) - air) * Math.min(1, dt * 10);
+      phase += (dt * cur) / (cur > 2.6 ? 2.3 : 1.45);
+    },
+    draw(people) {
+      if (!root.visible) return;
+      const p = root.position, run = clamp((cur - 2.2) / 1.2, 0, 1), go = clamp(cur / 0.5, 0, 1);
+      if (air > 0.5) people.put(6, p.x, p.y, p.z, root.rotation.y, 1, 0, 'run', 0.2, 'idle', t * 0.12, 0.35, squat);
+      else if (run > 0) people.put(6, p.x, p.y, p.z, root.rotation.y, 1, 0, 'walk', phase, 'run', phase, run, squat);
+      else people.put(6, p.x, p.y, p.z, root.rotation.y, 1, 0, 'idle', t * 0.12, 'walk', phase, go, squat);
+    },
+  };
+}
+
+// ---------- AI Trafik: gerçek yol ağında (düğüm/segment) şerit takipli sürüş ----------
+export function createTrafficSystem(scene, world) {
+  const MAX = 96;
+  const wsum = Object.values(CATALOG).reduce((n, c) => n + c.w, 0);
+  const TYPES = Object.entries(CATALOG).map(([t, c]) => [t, c.w / wsum]);
+  const paintMat = new THREE.MeshStandardMaterial({ roughness: 0.32, metalness: 0.28 });
+  const detailMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.36, metalness: 0.25 });
+  const headMat = new THREE.MeshStandardMaterial({ color: 0xfff0c4, emissive: 0xffe9b8, emissiveIntensity: 0.3, roughness: 0.3 });
+  const tailMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+  const inst = {};
+  const cars = [];
+  const c = new THREE.Color();
+  // tip dağılımı (deterministik karışım)
+  const counts = {};
+  for (let i = 0; i < MAX; i++) {
+    let r = ((i * 0.618034) % 1), type = 'egea';
+    for (const [t, w] of TYPES) { if (r < w) { type = t; break; } r -= w; }
+    const slot = counts[type] = counts[type] ?? 0; counts[type]++;
+    const g = specOf(type);
+    const pal0 = CATALOG[type].colors;
+    cars.push({ id: i, type, slot, color: pal0[(i * 7) % pal0.length], L: g.L, W: g.W, active: false, x: 0, y: 0, z: 0, heading: 0, pitch: 0, speed: 0, brake: false, lane: 0, path: [], s: 0, stuck: 0, bump: 0, zone: null, odo: 0, sAt: -99 });
+  }
+  // Her tipte: trafik yuvaları + yakındaki park/bırakılmış araçlar için ek yuvalar (POOL)
+  const POOL = 7;
+  for (const [t] of TYPES) {
+    const n = (counts[t] || 0) + POOL, geo = streetGeo(t);
+    const mk = (g, mat, cast) => { const m = new THREE.InstancedMesh(g, mat, n); m.frustumCulled = false; m.castShadow = cast; m.receiveShadow = true; scene.add(m); return m; };
+    inst[t] = { paint: mk(geo.paint, paintMat, true), detail: mk(geo.body, detailMat, false) };
+    if (geo.head) inst[t].head = mk(geo.head, headMat, false);
+    if (geo.tail) inst[t].tail = mk(geo.tail, tailMat, false);
+    for (let i = 0; i < n; i++) inst[t].paint.setColorAt(i, c.setHex(0xffffff));
+    if (inst[t].tail) for (let i = 0; i < n; i++) inst[t].tail.setColorAt(i, c.setHex(0x5c0f0a));
+  }
+  for (const a of cars) inst[a.type].paint.setColorAt(a.slot, c.setHex(a.color));
+
+  // ---- Park etmiş + oyuncunun bıraktığı araçlar ----
+  const loose = [];
+  let nearList = [], nearT = 0;
+  const ZM = new THREE.Matrix4().makeScale(0, 0, 0), RM = new THREE.Matrix4(), RQ = new THREE.Quaternion(), RP = new THREE.Vector3(), RS = new THREE.Vector3(1, 1, 1), RU = new THREE.Vector3(0, 1, 0);
+  function tileInst(rec, show) {
+    const pm = rec.tile && rec.tile.parkMesh && rec.tile.parkMesh[rec.kind];
+    if (!pm) return;
+    if (show) RM.compose(RP.set(rec.x, rec.y, rec.z), RQ.setFromAxisAngle(RU, rec.h), RS); else RM.copy(ZM);
+    for (const m of pm) { m.setMatrixAt(rec.idx, RM); m.instanceMatrix.needsUpdate = true; }
+  }
+  function refreshNear(px, pz) {
+    const cand = [];
+    for (const t of world.getLoadedTiles().values()) {
+      if (!t.done || !t.parked || Math.abs(t.ox + 250 - px) > 340 || Math.abs(t.oz + 250 - pz) > 340) continue;
+      for (const r of t.parked) { if (r.gone) continue; const d = Math.hypot(r.x - px, r.z - pz); if (d < 85) cand.push([d, r]); }
+    }
+    for (const r of loose) { const d = Math.hypot(r.x - px, r.z - pz); if (d < 260) cand.push([d * 0.35, r]); }
+    cand.sort((a, b) => a[0] - b[0]);
+    const used = {}, next = [];
+    for (const [, r] of cand) { const u = used[r.type] || 0; if (u >= POOL) continue; used[r.type] = u + 1; next.push(r); }
+    const set = new Set(next);
+    for (const r of nearList) if (!set.has(r) && r.near) { r.near = false; if (!r.gone && r.tile) tileInst(r, true); }
+    for (const r of next) if (!r.near) { r.near = true; if (r.tile) tileInst(r, false); }
+    nearList = next;
+    const slotOf = {};
+    for (const r of next) { const u = slotOf[r.type] || 0; slotOf[r.type] = u + 1; r.slot = (counts[r.type] || 0) + u; inst[r.type].paint.setColorAt(r.slot, c.setHex(r.color)); }
+    for (const [t] of TYPES) { if (inst[t].paint.instanceColor) inst[t].paint.instanceColor.needsUpdate = true; }
+  }
+  const boxOf = (r) => { const s = specOf(r.type), fx = Math.sin(r.h), fz = Math.cos(r.h), a = s.L / 2, b = s.W / 2; return new Float32Array([r.x + fx * a + fz * b, r.z + fz * a - fx * b, r.x + fx * a - fz * b, r.z + fz * a + fx * b, r.x - fx * a - fz * b, r.z - fz * a + fx * b, r.x - fx * a + fz * b, r.z - fz * a - fx * b]); };
+
+  // bina altından geçen (pasaj) segmentlere AI sürmesin
+  const blocked = (s) => {
+    if (s.blk === undefined) {
+      if (!s.tile.done) return false;
+      s.blk = !s.br && [0.15, 0.5, 0.85].some((t) => world.hitsBuilding(s.ax + (s.bx - s.ax) * t, s.az + (s.bz - s.az) * t, s.ay + 1, true));
+    }
+    return s.blk;
+  };
+  const drivable = (s) => s.k <= 3 && s.w >= 4 && !blocked(s);
+  // iki aracın yan yana sığmadığı çift yönlü sokak: AI için tek yön
+  const oneWay = (s) => s.ow || s.w < 5.4;
+  // kenarında park şeridi olabilen sokak (world.js buildProps ile aynı koşul)
+  const parkLane = (s) => s.k === 2 && !s.br && s.f & 4 && !(s.f & 8) && s.w >= (s.ow ? 5.6 : 8);
+  const big = (t) => t === 'bus' || t === 'truck';
+  const endNode = (e) => (e.dir > 0 ? e.seg.b : e.seg.a);
+  const dirOf = (e) => [e.seg.dx * e.dir, e.seg.dz * e.dir];
+
+  function pickNext(e, type) {
+    const n = endNode(e);
+    const [dx, dz] = dirOf(e);
+    let tot = 0;
+    const opts = [];
+    for (const s of n.nb) {
+      if (s === e.seg || !drivable(s)) continue;
+      const dir = s.a === n ? 1 : -1;
+      if (oneWay(s) && dir < 0) continue;
+      const al = dx * s.dx * dir + dz * s.dz * dir;
+      if (al < -0.65) continue;
+      let w = 0.35 + Math.max(0, al) * 3;
+      if (s.k === 3) w *= type === 'bus' || type === 'truck' ? 0.01 : 0.08;
+      if (s.k < e.seg.k) w *= 1.6;
+      if (s.k > e.seg.k) w *= 0.6;
+      if (big(type) && (s.w < 7 || (parkLane(s) && s.w < 9.6))) w *= 0.001;
+      opts.push([s, dir, w]);
+      tot += w;
+    }
+    if (!opts.length) return null;
+    let r = Math.random() * tot;
+    for (const [s, dir, w] of opts) { r -= w; if (r <= 0) return { seg: s, dir }; }
+    const o = opts[opts.length - 1];
+    return { seg: o[0], dir: o[1] };
+  }
+
+  // karşı yönlü bitişik yolla üst üste binen sol kenar payı (bölünmüş yollar)
+  function leftClip(seg) {
+    if (seg.lc !== undefined) return seg.lc;
+    if (!seg.ow || !seg.tile.done) return 0;
+    const mx = (seg.ax + seg.bx) / 2, mz = (seg.az + seg.bz) / 2, my = (seg.ay + seg.by) / 2;
+    let clip = 0;
+    for (const q of world.collectSegments(mx, mz, 45, (q) => q.ow && q.k <= 3 && q !== seg && q.dx * seg.dx + q.dz * seg.dz < -0.5)) {
+      if (q.a === seg.a || q.a === seg.b || q.b === seg.a || q.b === seg.b) continue;
+      const t = clamp((mx - q.ax) * q.dx + (mz - q.az) * q.dz, 0, q.len), ex = q.ax + q.dx * t - mx, ez = q.az + q.dz * t - mz, d = Math.hypot(ex, ez);
+      if (Math.abs(q.ay - my) > 3 || ez * seg.dx - ex * seg.dz > 0) continue; // yalnız sol taraf
+      clip = Math.max(clip, (seg.hw + q.hw - d) / 2 + 0.25);
+    }
+    return seg.lc = Math.min(clip, seg.w - 3);
+  }
+  function laneCount(seg) {
+    const w = seg.w - (parkLane(seg) ? 3.4 : 0) - leftClip(seg);
+    return oneWay(seg) ? (seg.ow ? Math.max(1, Math.floor((w + 0.2) / 3.4)) : 1) : Math.max(1, Math.floor((w + 0.4) / 6.8));
+  }
+  function laneOffset(seg, lane) {
+    const pk = parkLane(seg) ? 1.7 : 0, hw = seg.hw - pk, w = hw * 2, n = laneCount(seg), l = Math.min(lane, n - 1) + 0.5;
+    if (oneWay(seg)) { const c = leftClip(seg); return seg.ow ? -hw + c + l * ((w - c) / n) : 0; }
+    return l * (hw / n) + (pk ? 0.05 : 0);
+  }
+
+  // Yol üzerinde s konumundaki ham şerit noktası (path[cur] başına göre)
+  const out = [0, 0, 0];
+  const ss = (x, p, q) => { const t = clamp((x - p) / (q - p), 0, 1); return t * t * (3 - 2 * t); };
+  function raw(a, s) {
+    let i = a.cur;
+    const at = a.odo + s - a.s;
+    while (s < 0 && i > 0) { i--; s += a.path[i].seg.len; }
+    while (i < a.path.length - 1 && s > a.path[i].seg.len) { s -= a.path[i].seg.len; i++; }
+    const e = a.path[i], g = e.seg, t = e.dir > 0 ? s : g.len - s;
+    // şerit konumu segmentler arasında yumuşak geçer
+    let off = e.off;
+    const B = Math.min(11, g.len / 2);
+    if (s < B && i > 0) off += (a.path[i - 1].off - off) * 0.5 * (1 - Math.max(0, s) / B);
+    else if (s > g.len - B && i < a.path.length - 1) off += (a.path[i + 1].off - off) * 0.5 * Math.min(1, (s - g.len + B) / B);
+    if (a.dg) off += a.dg.D * (ss(at, a.dg.p, a.dg.q) - ss(at, a.dg.r, a.dg.t)); // duran engelin yanından geçiş
+    const ox = -g.dz * e.dir * off, oz = g.dx * e.dir * off; // sağ
+    out[0] = g.ax + g.dx * t + ox;
+    out[1] = g.ay + ((g.by - g.ay) * clamp(t, 0, g.len)) / g.len;
+    out[2] = g.az + g.dz * t + oz;
+    return out;
+  }
+  const acc = [0, 0, 0];
+  function smooth(a, s, r) {
+    acc[0] = acc[1] = acc[2] = 0;
+    for (const k of [-1, -0.5, 0, 0.5, 1]) { const p = raw(a, s + k * r); acc[0] += p[0]; acc[1] += p[1]; acc[2] += p[2]; }
+    return [acc[0] / 5, acc[1] / 5, acc[2] / 5];
+  }
+  function extend(a, need) {
+    let have = -a.s;
+    for (let i = a.cur; i < a.path.length; i++) have += a.path[i].seg.len;
+    while (have < need) {
+      const nx = pickNext(a.path[a.path.length - 1], a.type);
+      if (!nx) return false;
+      nx.off = laneOffset(nx.seg, a.lane);
+      a.path.push(nx);
+      have += nx.seg.len;
+    }
+    return true;
+  }
+  function trim(a) { while (a.cur > 3) { a.path.shift(); a.cur--; } }
+
+  // ---- Kavşak bölgeleri ve güzergâh taraması ----
+  const STEP = 1.5, SN = 28;
+  function junction(n) {
+    if (n.jn !== n.nb.length) {
+      n.jn = n.nb.length;
+      let c = 0, R = 0;
+      for (const q of n.nb) if (q.k <= 3 && q.w >= 4) { c++; R = Math.max(R, q.hw); }
+      n.jc = c >= 3;
+      if (c === 2) { // saç tokası: iki yön aynı anda dönemez
+        const [p, q] = n.nb.filter((e) => e.k <= 3 && e.w >= 4), dp = p.a === n ? 1 : -1, dq = q.a === n ? 1 : -1;
+        if ((!p.ow || !q.ow) && (p.dx * q.dx + p.dz * q.dz) * dp * dq > -0.4) { n.jc = true; R += 4; }
+      }
+      n.jR = R + 1.2;
+    }
+    return n.jc;
+  }
+  // öndeki güzergâhı dünya noktaları olarak örnekle (birkaç karede bir)
+  function sampleAhead(a) {
+    a.pp ||= new Float32Array(SN * 3);
+    a.sAt = a.odo;
+    const r = Math.min(5, 2 + a.L * 0.4);
+    for (let k = 0; k < SN; k++) { const p = smooth(a, a.s + k * STEP, r); a.pp[k * 3] = p[0]; a.pp[k * 3 + 1] = p[1]; a.pp[k * 3 + 2] = p[2]; }
+  }
+  // gövde (kapsül) a'nın güzergâhına hangi mesafede değiyor? yoksa Infinity
+  function contact(a, bx, by, bz, bh, bL, bW, margin) {
+    const hx = Math.sin(bh), hz = Math.cos(bh), hl = Math.max(0, (bL - bW) / 2), need = (a.W + bW) / 2 + margin, n2 = need * need;
+    const run = a.odo - a.sAt, nose = (a.L - a.W) / 2 + 0.1;
+    for (let k = 0; k < SN; k++) {
+      const d = k * STEP - run;
+      if (d < nose) continue;
+      const x = a.pp[k * 3] - bx, z = a.pp[k * 3 + 2] - bz;
+      let t = x * hx + z * hz;
+      t = t < -hl ? -hl : t > hl ? hl : t;
+      const ex = x - hx * t, ez = z - hz * t;
+      const q = ex * ex + ez * ez;
+      if (q < n2 && Math.abs(a.pp[k * 3 + 1] - by) < 2.6) return d - (need - Math.sqrt(q)); // örnek aralığını düzelt
+    }
+    return Infinity;
+  }
+  // dar açıyla birleşen/ayrılan kol: yolların üst üste bindiği uzunluk
+  function merge(n, seg) {
+    const dir = seg.a === n ? 1 : -1, ux = seg.dx * dir, uz = seg.dz * dir;
+    let ext = 0;
+    for (const q of n.nb) {
+      if (q === seg || q.k > 3 || q.w < 4) continue;
+      const d2 = q.a === n ? 1 : -1, c = ux * q.dx * d2 + uz * q.dz * d2;
+      if (c > 0.35) ext = Math.max(ext, Math.min(38, (seg.hw + q.hw + 0.6) / (2 * Math.tan(Math.acos(Math.min(0.999, c)) / 2))));
+    }
+    return ext;
+  }
+  // güzergâhtaki ilk kavşak (yakın kavşaklar tek bölgeye birleşir)
+  function nextZone(a, look) {
+    let dn = -a.s;
+    for (let i = a.cur; i < a.path.length; i++) {
+      dn += a.path[i].seg.len;
+      if (dn > look) return null;
+      const n = endNode(a.path[i]);
+      if (dn < -1 || !junction(n)) continue;
+      const e = dn - Math.max(n.jR, merge(n, a.path[i].seg));
+      extend(a, dn + n.jR + a.L + 50);
+      const outR = (j, m) => Math.max(m.jR, a.path[j + 1] ? merge(m, a.path[j + 1].seg) : 0);
+      let end = dn + outR(i, n), d2 = dn;
+      for (let j = i + 1; j < a.path.length; j++) {
+        d2 += a.path[j].seg.len;
+        const m = endNode(a.path[j]);
+        if (junction(m) && d2 - Math.max(m.jR, merge(m, a.path[j].seg)) < end + a.L + 2 && d2 - e < 95) end = Math.max(end, d2 + outR(j, m));
+        else if (d2 > end + a.L + 2) break;
+      }
+      const pts = [];
+      for (let d = e; d < end + a.L * 0.5 + 1; d += 1.5) { const p = smooth(a, a.s + d, Math.min(5, 2 + a.L * 0.4)); p.push(a.odo + d); pts.push(p); }
+      return { e: a.odo + e, x: a.odo + end, pts, seg0: a.path[i].seg, dir0: a.path[i].dir, granted: false, t: 0 };
+    }
+    return null;
+  }
+  function zoneClash(a, za, b, zb) {
+    if (za.seg0 === zb.seg0 && za.dir0 === zb.dir0 && a.lane === b.lane) return false; // aynı şeritten art arda
+    const p0 = za.pts[0], q0 = zb.pts[0];
+    if (!p0 || !q0 || Math.abs(p0[0] - q0[0]) > 150 || Math.abs(p0[2] - q0[2]) > 150) return false;
+    const r = (a.W + b.W) / 2 + 0.65, r2 = r * r, rear = b.odo - b.L / 2;
+    for (const q of zb.pts) {
+      if (q[3] < rear - 1) continue;
+      for (const p of za.pts) { const dx = p[0] - q[0], dz = p[2] - q[2]; if (dx * dx + dz * dz < r2 && Math.abs(p[1] - q[1]) < 2.6) return true; }
+    }
+    return false;
+  }
+
+  // Duran araca (oyuncu / bırakılmış) yaklaşırken yanından geçiş planla
+  function tryDodge(a, ob, gap, still) {
+    const e = a.path[a.cur], g = e.seg, fx = Math.sin(a.heading), fz = Math.cos(a.heading);
+    if (gap < 4.5 || tick < a.dgT) return false;
+    a.dgT = tick + 12 + (a.id % 7);
+    const l = (ob.z - a.z) * fx - (ob.x - a.x) * fz, need = (a.W + ob.W) / 2 + 0.55; // l: engelin sağdaki konumu
+    const p = a.odo + 0.5, q = a.odo + Math.max(4.5, gap - 3), r0 = q + a.L + ob.L + 1;
+    // aynı hizadaki ardışık duran araçları tek geçişte aş
+    let far = 0;
+    for (const o of still) { const dx = o.x - ob.x, dz = o.z - ob.z, f2 = dx * fx + dz * fz, m = dz * fx - dx * fz; if (f2 > 0 && f2 < 32 && Math.abs(m) < 2) far = Math.max(far, f2); }
+    const r = r0 + far, t = r + 9;
+    for (const D of [l - need, l + need]) { // önce soldan
+      const off = e.off + D, lim = g.hw - a.W / 2 - 0.15;
+      if (off > lim || off < -lim || Math.abs(D) > 4.2) continue;
+      if (cars.some((b) => { if (b === a || !b.active || Math.abs(b.y - a.y) > 3) return false; const dx = b.x - a.x, dz = b.z - a.z, f = dx * fx + dz * fz, m = dz * fx - dx * fz, opp = Math.cos(b.heading - a.heading) < 0; return f > (opp ? -4 : -7 - Math.max(0, b.speed - a.speed) * 1.6) && f < (opp ? t - a.odo + 22 + b.speed * 3 : b.speed < 1 ? t - a.odo : (a.L + b.L) / 2 + 3 + Math.max(0, a.speed - b.speed) * 2) && Math.abs(m - D) < (a.W + b.W) / 2 + 0.5; })) continue;
+      a.dg = { D, p, q, r, t };
+      sampleAhead(a);
+      if (!still.some((o) => contact(a, o.x, o.y, o.z, o.h, o.L, o.W, 0.12) < t - a.odo)) return true;
+      a.dg = null;
+      sampleAhead(a);
+    }
+    return false;
+  }
+
+  let pool = [], poolT = 0;
+  function trySpawn(a, px, pz, cam, first, player) {
+    if (!pool.length) return false;
+    for (let t = 0; t < 10; t++) {
+      const s = pool[Math.floor(Math.random() * pool.length)];
+      const mx = (s.ax + s.bx) / 2, mz = (s.az + s.bz) / 2, d = Math.hypot(mx - px, mz - pz);
+      if (d < (first ? 35 : 75) || d > 250) continue;
+      if (!first && d < 150) { // görüş alanında belirme
+        const vx = mx - cam.x, vz = mz - cam.z, l = Math.hypot(vx, vz) || 1;
+        if ((vx * cam.dx + vz * cam.dz) / l > 0.55) continue;
+      }
+      if (big(a.type) && (s.w < 7 || (parkLane(s) && s.w < 9.6))) continue;
+      if (cars.some((q) => q.active && Math.hypot(q.x - mx, q.z - mz) < 11 + (q.L + a.L) / 2)) continue;
+      if (player && Math.hypot(player.x - mx, player.z - mz) < 16) continue;
+      if (cars.some((q) => q.active && q.zone && q.zone.pts.some((p) => Math.hypot(p[0] - mx, p[2] - mz) < a.L / 2 + 4))) continue;
+      if (s.len < a.L + 8 && (junction(s.a) || junction(s.b))) continue;
+      a.dg = null; a.odo = 0;
+      a.path = [{ seg: s, dir: oneWay(s) ? 1 : Math.random() < 0.5 ? 1 : -1 }];
+      a.cur = 0; a.s = s.len * 0.4;
+      a.lane = Math.floor(Math.random() * 3);
+      a.path[0].off = laneOffset(s, a.lane);
+      if (!extend(a, 25)) continue;
+      a.speed = vmax(s) * 0.7;
+      const half = a.L * 0.3, r = Math.min(5, 2 + a.L * 0.4), f = smooth(a, a.s + half, r), b = smooth(a, a.s - half, r);
+      a.x = (f[0] + b[0]) / 2; a.y = (f[1] + b[1]) / 2; a.z = (f[2] + b[2]) / 2;
+      a.heading = Math.atan2(f[0] - b[0], f[2] - b[2]);
+      a.stuck = 0; a.bump = 0; a.zone = null; a.odo = 0; a.sAt = -99; a.dg = null; a.dgT = 0;
+      a.active = true;
+      return true;
+    }
+    return false;
+  }
+  const vmax = (s) => (s.k === 0 ? 21 : s.k === 1 ? 13.5 : s.k === 2 ? (s.w < 6 ? 7 : 9) : 5);
+
+  const M = new THREE.Matrix4(), Q = new THREE.Quaternion(), E = new THREE.Euler(0, 0, 0, 'YXZ'), P = new THREE.Vector3(), S1 = new THREE.Vector3(1, 1, 1), ZERO = new THREE.Matrix4().makeScale(0, 0, 0);
+  let warm = 0, tick = 0;
+
+  return {
+    cars,
+    loose,
+    // Oyuncunun bıraktığı aracı sokağa koy
+    dropCar(x, y, z, h, type, color) {
+      const r = { x, y, z, h, type, color, near: false, gone: false };
+      r.poly = world.addLoosePoly(boxOf(r), y + specOf(type).H);
+      loose.push(r);
+      nearT = 0;
+      return r;
+    },
+    // Binilebilecek en yakın araç: {kind:'park'|'loose'|'traffic', ref, d}
+    findEnterable(x, y, z, max = 3.6) {
+      let best = null;
+      const test = (kind, ref, rx, ry, rz, h, type) => {
+        if (Math.abs(ry - y) > 2.2) return;
+        const s = specOf(type), dx = x - rx, dz = z - rz, f = Math.abs(dx * Math.sin(h) + dz * Math.cos(h)), l = Math.abs(dx * Math.cos(h) - dz * Math.sin(h));
+        const d = Math.hypot(Math.max(0, f - s.L / 2), Math.max(0, l - s.W / 2));
+        if (d < max && (!best || d < best.d)) best = { kind, ref, d, type, x: rx, y: ry, z: rz, h, color: ref.color };
+      };
+      for (const r of nearList) if (!r.gone) test(r.tile ? 'park' : 'loose', r, r.x, r.y, r.z, r.h, r.type);
+      for (const a of cars) if (a.active && a.speed < 9) test('traffic', a, a.x, a.y, a.z, a.heading, a.type);
+      return best;
+    },
+    // Aracı dünyadan al (oyuncu bindi)
+    take(e) {
+      if (e.kind === 'traffic') { e.ref.active = false; return; }
+      e.ref.gone = true;
+      if (e.kind === 'park') { tileInst(e.ref, false); world.takeParked(e.ref); } else { const i = loose.indexOf(e.ref); if (i >= 0) loose.splice(i, 1); world.removePoly(e.ref.poly); }
+      nearT = 0;
+      nearList = nearList.filter((r) => r !== e.ref);
+    },
+    hold(car, sec) { car.bump = Math.max(car.bump, sec); },
+    get activeCount() { return cars.reduce((n, a) => n + (a.active ? 1 : 0), 0); },
+    // Oyuncuya çarpışma: itme vektörü döndürür
+    collide(x, z, y, heading, halfL = 2.2, halfW = 0.95) {
+      let hit = null;
+      const fx = Math.sin(heading), fz = Math.cos(heading);
+      for (const a of cars) {
+        if (!a.active || Math.abs(a.y - y) > 2.5) continue;
+        const dx = a.x - x, dz = a.z - z;
+        if (dx * dx + dz * dz > 100) continue;
+        const ax = Math.sin(a.heading), az = Math.cos(a.heading);
+        // iki aracı üçer daireyle temsil et
+        for (const i of [-1, 0, 1]) {
+          const cx = x + fx * i * (halfL - halfW), cz = z + fz * i * (halfL - halfW);
+          const nA = Math.max(1, Math.round(a.L / 2.2));
+          for (let j = 0; j <= nA; j++) {
+            const o = (j / nA - 0.5) * (a.L - a.W);
+            const ex = cx - (a.x + ax * o), ez = cz - (a.z + az * o), r = halfW + a.W / 2, d = Math.hypot(ex, ez);
+            if (d < r && d > 0.01) {
+              const pen = r - d;
+              if (!hit || pen > hit.pen) hit = { pen, nx: ex / d, nz: ez / d, car: a };
+            }
+          }
+        }
+      }
+      if (hit) hit.car.bump = 1.6;
+      return hit;
+    },
+    update(dt, px, pz, density, nightGlow, player, cam, ext) {
+      tick++;
+      const peds = ext?.peds || [], rails = [];
+      if (ext?.trams) ext.trams.nearCars(px, pz, 170, (p, h, L, v) => rails.push({ x: p.x, y: p.y, z: p.z, h, L, v }));
+      poolT -= dt;
+      if (poolT <= 0) {
+        poolT = 1.2;
+        pool = world.collectSegments(px, pz, 260, (s) => drivable(s) && s.len > 6 && s.k <= 2);
+        // ana caddelere ağırlık ver
+        const main = pool.filter((s) => s.k <= 1);
+        pool = pool.concat(main, main);
+      }
+      const still = loose.filter((r) => !r.gone && Math.hypot(r.x - px, r.z - pz) < 320).map((r) => { const g = specOf(r.type); return { x: r.x, y: r.y, z: r.z, h: r.h, L: g.L, W: g.W }; });
+      if (player && player.car !== false && Math.abs(player.speed) < 0.4) still.push({ x: player.x, y: player.y, z: player.z, h: player.heading, L: player.L, W: player.W });
+      const first = warm < 2.5;
+      warm += dt;
+      headMat.emissiveIntensity = nightGlow > 0.1 ? 2.2 : 0.2;
+      const target = Math.min(MAX, Math.round(62 * density));
+      let spawned = 0;
+
+      for (let i = 0; i < MAX; i++) {
+        const a = cars[i];
+        if (i >= target) a.active = false;
+        else if (!a.active && spawned < (first ? 8 : 2)) { if (trySpawn(a, px, pz, cam, first, player)) spawned++; }
+        if (!a.active) continue;
+        const dP = Math.hypot(a.x - px, a.z - pz);
+        if (dP > 300) { a.active = false; continue; }
+
+        const e = a.path[a.cur];
+        // --- hedef hız ---
+        let v = vmax(e.seg) * (0.85 + ((a.id * 37) % 30) / 100) * (a.type === 'bus' || a.type === 'truck' ? 0.82 : 1);
+        // öndeki viraj
+        let look = -a.s + e.seg.len;
+        for (let q = a.cur + 1; q < a.path.length && look < 26; q++) {
+          const [d0x, d0z] = dirOf(a.path[q - 1]), [d1x, d1z] = dirOf(a.path[q]);
+          const al = d0x * d1x + d0z * d1z;
+          if (al < 0.9) v = Math.min(v, (al < 0.35 ? 4.2 : 6.5) + look * 0.32);
+          look += a.path[q].seg.len;
+        }
+        const fx = Math.sin(a.heading), fz = Math.cos(a.heading);
+        if (!a.pp || a.odo - a.sAt > STEP * 2 || (i + tick) % 8 === 0) { extend(a, SN * STEP); sampleAhead(a); }
+        let blocked = false, queueAt = Infinity;
+        const nose = (a.L - a.W) / 2;
+        const obstacle = (ox, oy, oz, oh, oL, oW, osp, margin, stop) => {
+          const d = contact(a, ox, oy, oz, oh, oL, oW, margin);
+          if (d === Infinity) return;
+          const same = Math.cos(oh - a.heading), vs = same > 0.4 ? osp * same : 0, gap = d - nose - stop;
+          if (osp < 2.5 && same > 0.3) queueAt = Math.min(queueAt, gap);
+          const lim = gap < 0.15 ? Math.min(vs * 0.7, vs - 0.4) : Math.sqrt(vs * vs * 0.9 + 2 * 3 * Math.max(0, gap - a.speed * 0.12));
+          if (lim < v) { v = Math.max(0, lim); if (gap < 3) blocked = true; }
+        };
+        for (const b of cars) {
+          if (b === a || !b.active) continue;
+          const dx = b.x - a.x, dz = b.z - a.z;
+          if (dx > 46 || dx < -46 || dz > 46 || dz < -46 || dx * fx + dz * fz < -6) continue;
+          obstacle(b.x, b.y, b.z, b.heading, b.L, b.W, b.speed, 0.22, 1.3);
+        }
+        if (a.dg && a.odo > a.dg.t) a.dg = null;
+        for (const r of still) {
+          const dx = r.x - a.x, dz = r.z - a.z;
+          if (dx * dx + dz * dz > 1300 || dx * fx + dz * fz < -4) continue;
+          if (!a.dg) { const d = contact(a, r.x, r.y, r.z, r.h, r.L, r.W, 0.15); if (d < 24) tryDodge(a, r, d - nose, still); }
+          obstacle(r.x, r.y, r.z, r.h, r.L, r.W, 0, 0.12, a.dg || (a.L < 6 ? oneWay(e.seg) && laneCount(e.seg) < 2 : true) ? 1.3 : 6.8);
+        }
+        if (player && !(player.car !== false && Math.abs(player.speed) < 0.4)) { const dx = player.x - a.x, dz = player.z - a.z; if (dx * dx + dz * dz < 2100 && dx * fx + dz * fz > -4) obstacle(player.x, player.y, player.z, player.heading, player.L, player.W, Math.max(0, player.speed), player.car === false ? 0.45 : 0.25, 1.5); }
+        if (dP < 130) {
+          for (const r of rails) { const dx = r.x - a.x, dz = r.z - a.z; if (dx * dx + dz * dz < 2500) obstacle(r.x, r.y, r.z, r.h, r.L, 2.5, r.v, 0.3, 1.6); }
+          if (dP < 90) for (const p of peds) { if (!p.active) continue; const dx = p.x - a.x, dz = p.z - a.z; if (dx * dx + dz * dz < 420 && dx * fx + dz * fz > 0) obstacle(p.x, p.y, p.z, p.heading, 0.5, 0.5, 0, 0.12, 1.4); }
+        }
+        // kavşak: bölgeyi ayırt, çakışan varsa durma çizgisinde bekle
+        if (a.zone && a.odo > a.zone.x + a.L / 2) a.zone = null;
+        if (!a.zone) a.zone = nextZone(a, 50 + (a.speed * a.speed) / 5);
+        const z = a.zone;
+        if (z && !z.granted) {
+          const de = z.e - a.odo - a.L / 2 - 0.4; // durma çizgisine kalan
+          let ok = true;
+          if (de > 14 + (a.speed * a.speed) / 4.4) ok = false;
+          else if (de > -1.2 || z.t < 4) {
+            z.t += dt;
+            for (const b of cars) {
+              if (b === a || !b.active || !b.zone) continue;
+              const zb = b.zone;
+              if (!zb.granted && !(zb.t > 5 && zb.t > z.t + 1.5 && zb.e - b.odo - b.L / 2 < 4)) continue;
+              if (zoneClash(a, z, b, zb)) { ok = false; break; }
+            }
+            // kavşağın çıkışı doluysa içine girme
+            if (ok && queueAt < z.x - a.odo + a.L / 2 && queueAt > z.e - a.odo - a.L) { ok = false; z.t = 0; }
+          }
+          if (ok) z.granted = true;
+          else { v = Math.min(v, Math.sqrt(2 * 2.6 * Math.max(0, de)) * 0.85); if (de < 2) blocked = true; }
+        }
+        // şerit azalması / keskin viraj: yandaki araçla fermuar düzeni
+        let turn = 0, dOff = 0;
+        for (let q = a.cur + 1, l = e.seg.len - a.s; q < a.path.length && l < 32; l += a.path[q].seg.len, q++) {
+          const [d0x, d0z] = dirOf(a.path[q - 1]), [d1x, d1z] = dirOf(a.path[q]);
+          turn = Math.max(turn, 1 - (d0x * d1x + d0z * d1z));
+          const o = a.path[q].off - e.off;
+          if (Math.abs(o) > Math.abs(dOff)) dOff = o;
+        }
+        if (turn > 0.06 || Math.abs(dOff) > 0.8) for (const b of cars) {
+          if (b === a || !b.active || Math.abs(b.y - a.y) > 2.6) continue;
+          const dx = b.x - a.x, dz = b.z - a.z, f = dx * fx + dz * fz, l = dz * fx - dx * fz;
+          if (f > 14 || f < -26 || Math.abs(l) > 5 || Math.abs(l) < 1 || fx * Math.sin(b.heading) + fz * Math.cos(b.heading) < 0.8) continue;
+          const close = Math.max(0, b.speed - a.speed), len = (a.L + b.L) / 2;
+          if (Math.abs(dOff) > 0.8 && l * dOff > 0) { if (f > -(len + 3 + close * 1.5)) v = Math.min(v, Math.max(1.2, b.speed - 2)); } else if (turn > 0.06 && f >= 0 && f < len + 1 && (f > 0.3 || b.id < a.id)) v = Math.min(v, Math.max(1, b.speed - 1.5));
+        }
+        if (a.bump > 0) { a.bump -= dt; v = 0; }
+        if (a.speed < 0.3 && blocked) a.stuck += dt; else a.stuck = Math.max(0, a.stuck - dt * 2);
+        const hidden = dP > 60 && (dP > 150 || (a.x - cam.x) * cam.dx + (a.z - cam.z) * cam.dz < 0);
+        if ((a.stuck > 14 && hidden) || (a.stuck > 50 && dP > 45)) { a.active = false; continue; }
+
+        const dv = v - a.speed;
+        a.brake = dv < -0.8 || (v < 0.3 && a.speed < 1);
+        a.speed = Math.max(0, a.speed + clamp(dv, -8.5 * dt, 2.6 * dt));
+        a.s += a.speed * dt;
+        a.odo += a.speed * dt;
+        while (a.s > a.path[a.cur].seg.len) {
+          if (a.cur + 1 >= a.path.length && !extend(a, a.s + 10)) break;
+          if (a.cur + 1 >= a.path.length) break;
+          a.s -= a.path[a.cur].seg.len;
+          a.cur++;
+        }
+        trim(a);
+        if (!extend(a, 34)) {
+          // yol sonu: sona yaklaşınca dön ya da kaybol
+          const last = a.path[a.path.length - 1];
+          let rest = -a.s; for (let q = a.cur; q < a.path.length; q++) rest += a.path[q].seg.len;
+          if (rest < 9) {
+            // çıkmaz sokak: görüş dışındaysa kaybol, değilse olduğu yerde manevra yapıp dön
+            const inView = dP < 70 && (a.x - cam.x) * cam.dx + (a.z - cam.z) * cam.dz > 0;
+            if (!inView) { a.active = false; continue; }
+            if (oneWay(last.seg) || a.L > 6 || cars.some((q) => q !== a && q.active && Math.hypot(q.x - a.x, q.z - a.z) < 9)) { a.speed = rest < 2 ? 0 : Math.max(0, a.speed - 9 * dt); continue; }
+            a.speed = Math.max(0, a.speed - 9 * dt);
+            if (rest < 3 || a.speed < 0.3) {
+              // aynı güzergâhı ters çevir: konum süreklidir, yalnız yön değişir
+              const cur = a.path[a.cur], after = a.path.length - 1 - a.cur;
+              const rev = a.path.slice().reverse().map((e) => ({ seg: e.seg, dir: -e.dir, off: laneOffset(e.seg, a.lane) }));
+              rev[after].off = -cur.off;
+              let end = rev.findIndex((e, i) => i >= after && oneWay(e.seg));
+              if (end === after) { a.active = false; continue; }
+              if (end < 0) end = rev.length;
+              a.s = cur.seg.len - a.s;
+              a.path = rev.slice(0, end);
+              a.cur = after;
+              a.zone = null; a.sAt = -99; a.dg = null;
+              a.speed = 0.5;
+              if (!extend(a, 8)) { a.active = false; continue; }
+            }
+          }
+        }
+        // silinmiş karo segmenti
+        if (!a.path[a.cur].seg.a.nb.includes(a.path[a.cur].seg)) { a.active = false; continue; }
+
+
+        const half = a.L * 0.3, r = Math.min(5, 2 + a.L * 0.4);
+        const f = smooth(a, a.s + half, r), b = smooth(a, a.s - half, r);
+        const nx = (f[0] + b[0]) / 2, ny = (f[1] + b[1]) / 2, nz = (f[2] + b[2]) / 2;
+        const hd = Math.atan2(f[0] - b[0], f[2] - b[2]);
+        a.x = nx; a.y = ny; a.z = nz;
+        a.heading += clamp(angDiff(hd, a.heading) * Math.min(1, dt * 9), -2.8 * dt, 2.8 * dt);
+        a.pitch = -Math.atan2(f[1] - b[1], half * 2);
+      }
+
+      nearT -= dt;
+      if (nearT <= 0) { nearT = 0.35; refreshNear(px, pz); }
+      for (const [t] of TYPES) { const I = inst[t]; for (let i = counts[t] || 0; i < (counts[t] || 0) + POOL; i++) for (const k of ['paint', 'detail', 'head', 'tail']) if (I[k]) I[k].setMatrixAt(i, ZERO); I.n = 0; }
+      for (const r of nearList) {
+        if (r.gone) continue;
+        const I = inst[r.type];
+        P.set(r.x, r.y, r.z); E.set(0, r.h, 0);
+        M.compose(P, Q.setFromEuler(E), S1);
+        for (const k of ['paint', 'detail', 'head', 'tail']) if (I[k]) I[k].setMatrixAt(r.slot, M);
+        I.n++;
+      }
+      for (const a of cars) {
+        const I = inst[a.type];
+        if (!a.active) { for (const k of ['paint', 'detail', 'head', 'tail']) if (I[k]) I[k].setMatrixAt(a.slot, ZERO); continue; }
+        I.n++;
+        P.set(a.x, a.y + 0.03, a.z);
+        E.set(a.pitch, a.heading, 0);
+        M.compose(P, Q.setFromEuler(E), S1);
+        for (const k of ['paint', 'detail', 'head', 'tail']) if (I[k]) I[k].setMatrixAt(a.slot, M);
+        if (I.tail) I.tail.setColorAt(a.slot, c.setHex(a.brake ? 0xff3020 : nightGlow > 0.1 ? 0xa81810 : 0x5c0f0a));
+      }
+      for (const I of Object.values(inst)) {
+        for (const k of ['paint', 'detail', 'head', 'tail']) if (I[k]) { I[k].visible = I.n > 0; I[k].instanceMatrix.needsUpdate = true; }
+        if (I.tail) I.tail.instanceColor.needsUpdate = true;
+      }
+    },
+  };
+}
+
+// ---------- Hat üzerinde giden raylı araçlar ----------
+function makePath(flat) {
+  const n = flat.length / 3, p = new Float32Array(n * 3), cum = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    for (let k = 0; k < 3; k++) p[i * 3 + k] = flat[i * 3 + k] / 10;
+    if (i) cum[i] = cum[i - 1] + Math.hypot(p[i * 3] - p[i * 3 - 3], p[i * 3 + 2] - p[i * 3 - 1]);
+  }
+  const L = cum[n - 1];
+  return {
+    L,
+    at(s, o) {
+      s = clamp(s, 0, L);
+      let a = 0, b = n - 1;
+      while (b - a > 1) { const m = (a + b) >> 1; if (cum[m] <= s) a = m; else b = m; }
+      const f = cum[b] > cum[a] ? (s - cum[a]) / (cum[b] - cum[a]) : 0;
+      o[0] = p[a * 3] + (p[b * 3] - p[a * 3]) * f;
+      o[1] = p[a * 3 + 1] + (p[b * 3 + 1] - p[a * 3 + 1]) * f;
+      o[2] = p[a * 3 + 2] + (p[b * 3 + 2] - p[a * 3 + 2]) * f;
+      return o;
+    },
+  };
+}
+
+const railBodyMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.38, metalness: 0.12, side: THREE.DoubleSide });
+const railGeo = new Map();
+function makeRailCar(kind, glassMat, front, back, mid) {
+  // kind: 'nost' | 'tram' | 'train'; front/back: kabin ucu; mid: pantograf
+  const len = { nost: 8.4, tram: 9.6, train: 20 }[kind], w = kind === 'train' ? 2.9 : 2.4, h = kind === 'train' ? 3.6 : 3.1, hw = w / 2, hl = len / 2;
+  const key = [kind, front, back, mid].join();
+  let geo = railGeo.get(key);
+  if (!geo) {
+    const B = builder(), dark = 0x1c1f24, grey = 0x3a3f46;
+    const plan = capsule(hw, -hl, hl, front ? (kind === 'nost' ? 0.35 : 1.15) : 0.02, back ? (kind === 'nost' ? 0.35 : 1.15) : 0.02);
+    if (kind === 'nost') {
+      B.prism(plan, 0.75, h - 0.1, 0x9c1f1a, 0x5d1512, 0.12);
+      B.ring(plan, 1.55, 1.7, 0.012, 0xe8d9b0); B.ring(plan, 0.75, 0.9, 0.012, 0xe8d9b0); B.ring(plan, 2.62, 3.0, 0.012, 0xf0e6cc);
+      B.windows(plan, 1.78, 2.55, 0.98, 0.78, 0x6b3a1c);
+      B.box(w * 0.72, 0.28, len * 0.82, 0, h + 0.16, 0, 0xd9cfb8); B.box(w * 0.62, 0.35, len * 0.6, 0, 0.5, 0, dark);
+      for (const s of [-1, 1]) { B.cyl(0.14, 0.14, 0.1, 0, 1.25, s * (hl + 0.02), 0xfff2c8, 14, 1, 1, Math.PI / 2); B.box(1.5, 0.3, 0.06, 0, h + 0.28, s * (hl - 0.2), 0x14181d); B.box(w * 0.9, 0.12, 0.3, 0, 0.62, s * (hl + 0.12), dark); }
+      for (const z of [-hl * 0.45, hl * 0.45]) for (const x of [-0.62, 0.62]) B.cyl(0.36, 0.36, 0.12, x, 0.36, z, 0x2a2d31, 14, 1, 1, 0);
+      B.cyl(0.03, 0.03, 2.6, 0, h + 1.2, -0.4, dark, 6, 1, 1, 0.5); B.box(0.7, 0.04, 0.05, 0, h + 1.05, 0.9, dark);
+    } else {
+      const tram = kind === 'tram', body = tram ? 0xf2f3f4 : 0xdfe3e7, acc = tram ? 0x1d57a6 : 0xc8202f;
+      B.prism(plan, 0.42, h, body, 0xb9bec4, 0);
+      B.ring(plan, 0.28, 0.62, 0.015, grey); B.ring(plan, 0.62, 1.02, 0.02, acc); B.ring(plan, h - 0.32, h - 0.2, 0.02, acc);
+      // cam kuşağı ve dikmeler
+      B.ring(plan, 1.28, h - 0.5, 0.025, dark);
+      B.ring(plan, 1.36, h - 0.58, 0.04, 0, true);
+      for (let z = -hl + 1.3; z < hl - 1.2; z += tram ? 1.6 : 2.1) for (const s of [-1, 1]) B.box(0.05, h - 1.8, 0.1, s * (hw + 0.03), 1.28 + (h - 1.8) / 2, z, dark);
+      const doors = tram ? [-hl * 0.5, hl * 0.5] : [-hl * 0.68, -hl * 0.23, hl * 0.23, hl * 0.68];
+      for (const z of doors) for (const s of [-1, 1]) {
+        B.box(0.06, 2.12, 1.36, s * (hw + 0.02), 1.5, z, acc);
+        for (const q of [-0.33, 0.33]) B.box(0.07, 1.25, 0.5, s * (hw + 0.025), 1.75, z + q, 0x10151b);
+        B.box(0.075, 2.1, 0.03, s * (hw + 0.025), 1.5, z, dark);
+      }
+      // tavan donanımı, körük
+      for (const z of [-hl * 0.45, hl * 0.35]) { B.box(w * 0.66, 0.34, 1.9, 0, h + 0.3, z, 0xc9ced3); B.box(w * 0.5, 0.06, 1.5, 0, h + 0.5, z, 0x8a9096); }
+      for (const [e, s] of [[front, 1], [back, -1]]) {
+        if (!e) { B.box(w * 0.86, h - 0.8, 0.5, 0, 0.5 + (h - 0.8) / 2, s * (hl + 0.1), 0x24272c); continue; }
+        for (const x of [-0.72, 0.72]) { B.box(0.34, 0.15, 0.2, x * (hw / 1.2), 0.86, s * (hl - 0.42), 0xfff6dc); B.box(0.2, 0.1, 0.2, x * 0.72, 0.68, s * (hl - 0.28), 0xb3201f); }
+        B.box(1.3, 0.24, 0.12, 0, h - 0.34, s * (hl - 0.22), 0xffa21f);
+        B.box(w * 0.5, 0.2, 0.3, 0, 0.36, s * (hl - 0.1), dark);
+      }
+      for (const z of [-hl * 0.62, hl * 0.62]) { B.box(w * 0.74, 0.3, 1.7, 0, 0.32, z, dark); for (const x of [-0.72, 0.72]) for (const q of [-0.55, 0.55]) { const g = new THREE.CylinderGeometry(0.3, 0.3, 0.1, 14); g.rotateZ(Math.PI / 2); g.translate(x, 0.3, z + q); B.raw(g, 0x3a3d42); } }
+      if (mid) { for (const x of [-0.4, 0.4]) { B.box(0.05, 0.05, 1.5, x, h + 0.75, 0.35, grey, 0.55); B.box(0.05, 0.05, 1.4, x, h + 1.25, 0.4, grey, -0.6); } B.box(1.6, 0.06, 0.28, 0, h + 1.6, 0.1, dark); B.box(1.1, 0.12, 1.2, 0, h + 0.36, 0, 0x8a9096); }
+    }
+    railGeo.set(key, (geo = B.done()));
+  }
+  const g = new THREE.Group();
+  for (const [q, m, cast] of [[geo.body, railBodyMat, true], [geo.win, glassMat, false]]) { const o = new THREE.Mesh(q, m); o.castShadow = cast; o.receiveShadow = true; g.add(o); }
+  return { group: g, len };
+}
+
+export function createTramSystem(scene, world) {
+  const trams = [];
+  let ready = false;
+  const glassMat = new THREE.MeshStandardMaterial({ color: 0x0c1218, roughness: 0.06, metalness: 0.45, emissive: 0xffd9a0, emissiveIntensity: 0.1, side: THREE.DoubleSide });
+
+  function build() {
+    const L = world.getLines().lines;
+    if (!L || !L.length) return;
+    ready = true;
+    for (const l of L) {
+      const path = makePath(l.p);
+      const kind = l.kind === 6 ? 'train' : l.nost ? 'nost' : 'tram';
+      const units = kind === 'train' ? 5 : kind === 'tram' ? 3 : 1;
+      const secLen = (kind === 'train' ? 20 : kind === 'tram' ? 9.6 : 8.4) + 0.35;
+      const total = units * secLen;
+      if (path.L < total * 3) continue;
+      const count = Math.max(1, Math.min(kind === 'train' ? 4 : 6, Math.round(path.L / (kind === 'train' ? 5200 : kind === 'nost' ? 900 : 1900))));
+      const names = l.stops.map((s) => s[1]);
+      const ends = names.length >= 2 ? `${names[0]}–${names[names.length - 1]}` : '';
+      const name = kind === 'nost' ? 'Nostaljik Tramvay' : kind === 'tram' ? `Tramvay ${ends}` : `Banliyö/Metro ${ends}`;
+      for (let i = 0; i < count; i++) {
+        trams.push({
+          path, kind, units, secLen, total, stops: l.stops, name, isNostalgic: kind === 'nost',
+          s: total + ((i + 0.3) / count) * (path.L - total), dir: 1, speed: 0, dwell: 0, vmax: kind === 'train' ? 17 : kind === 'tram' ? 10.5 : 4.6,
+          cars: null, x: 0, y: 0, z: 0, heading: 0, lastStop: -1,
+        });
+      }
+    }
+  }
+  const A = [0, 0, 0], B = [0, 0, 0];
+  const E = new THREE.Euler(0, 0, 0, 'YXZ');
+
+  return {
+    trams,
+    findNearest(x, z, maxDist = 11) {
+      let best = null, bd = maxDist;
+      for (const t of trams) {
+        const r = Math.max(0, Math.hypot(t.x - x, t.z - z) - t.total / 2);
+        if (r < bd) { bd = r; best = t; }
+      }
+      return best;
+    },
+    // oyuncu çarpışması için yakın vagon merkezleri
+    nearCars(x, z, r, fn) {
+      for (const t of trams) if (t.cars && t.cars[0].group.visible) for (const c of t.cars) { const p = c.group.position; if (Math.hypot(p.x - x, p.z - z) < r) fn(p, c.group.rotation.y + (t.dir < 0 ? Math.PI : 0), c.len, t.speed); }
+    },
+    update(dt, nightGlow, px, pz, blockers = []) {
+      if (!ready) build();
+      glassMat.emissiveIntensity = 0.03 + nightGlow * 0.7;
+      for (const t of trams) {
+        let v = t.vmax;
+        if (t.dwell > 0) { t.dwell -= dt; v = 0; } else {
+          // sonraki durak / hat sonu
+          let next = t.dir > 0 ? t.path.L : t.total, id = -2;
+          t.stops.forEach((q, i) => {
+            const at = t.dir > 0 ? q[0] + t.total / 2 : q[0] + t.total / 2;
+            if (i === t.lastStop || at > t.path.L || at < t.total) return;
+            if ((at - t.s) * t.dir > -0.5 && (at - t.s) * t.dir < (next - t.s) * t.dir) { next = at; id = i; }
+          });
+          const gap = (next - t.s) * t.dir;
+          v = Math.min(v, Math.sqrt(2 * 1.1 * Math.max(0, gap)));
+          if (gap < 0.6) {
+            if (id === -2) { t.dir *= -1; t.lastStop = -1; t.dwell = 8; } else { t.lastStop = id; t.dwell = 9; }
+            v = 0;
+          }
+        }
+        // raydaki oyuncu/araç önünde dur
+        for (const b of blockers) {
+          const fx = Math.sin(t.heading) * t.dir, fz = Math.cos(t.heading) * t.dir;
+          const dx = b.x - t.x, dz = b.z - t.z, f = dx * fx + dz * fz, lat = Math.abs(dx * fz - dz * fx);
+          if (Math.abs(b.y - t.y) < 4 && f > 0 && f < t.total / 2 + 14 && lat < 2.4) v = 0;
+        }
+        t.speed += clamp(v - t.speed, -3.2 * dt, 1.1 * dt);
+        t.s = clamp(t.s + t.speed * t.dir * dt, t.total, t.path.L);
+        const mid = t.s - t.total / 2;
+        t.path.at(mid + 3, A); t.path.at(mid - 3, B);
+        t.x = (A[0] + B[0]) / 2; t.y = (A[1] + B[1]) / 2; t.z = (A[2] + B[2]) / 2;
+        t.heading = Math.atan2(A[0] - B[0], A[2] - B[2]);
+        const near = Math.hypot(t.x - px, t.z - pz) < 1500;
+        if (near && !t.cars) { t.cars = []; for (let i = 0; i < t.units; i++) { const c = makeRailCar(t.kind, glassMat, i === 0, i === t.units - 1, i === (t.units >> 1)); scene.add(c.group); t.cars.push(c); } }
+        if (!t.cars) continue;
+        t.cars.forEach((c, i) => {
+          c.group.visible = near;
+          if (!near) return;
+          const m = t.s - (i + 0.5) * t.secLen, h = c.len * 0.36;
+          t.path.at(m + h, A); t.path.at(m - h, B);
+          c.group.position.set((A[0] + B[0]) / 2, (A[1] + B[1]) / 2 + (t.kind === 'train' ? 0.25 : 0.06), (A[2] + B[2]) / 2);
+          E.set(-Math.atan2(A[1] - B[1], h * 2), Math.atan2(A[0] - B[0], A[2] - B[2]), 0);
+          c.group.rotation.copy(E);
+        });
+      }
+    },
+  };
+}
+
+// ---------- Yayalar + Vapurlar + Martılar ----------
+export function createCityLife(scene, world, people, playerChar) {
+  // 1) Yayalar — kaldırım grafiğinde yürür, tek seferde instanced çizilir
+  const MAX = 110;
+  const peds = [];
+  for (let i = 0; i < MAX; i++) {
+    peds.push({ active: false, x: 0, y: 0, z: 0, heading: 0, seg: null, dir: 1, side: 1, t: 0, lat: 0, speed: 1.05 + ((i * 13) % 10) / 14, cur: 0, phase: i, sc: 0.96 + ((i * 11) % 10) / 120, pause: 0, flee: 0, av: i % 24, pose: 'idle' });
+  }
+
+  const onWalk = (s) => s.k >= 1 && s.k <= 2;
+  function walkable(s, side) { // side: segment a->b yönüne göre +1 sol, -1 sağ
+    if (s.k === 0) return false;
+    if (onWalk(s)) return Boolean(s.f & (side > 0 ? 1 : 2));
+    return s.k <= 5 && !(s.k === 5 && s.w > 6);
+  }
+  function offOf(s, side, lat) { return onWalk(s) ? side * (s.hw + 0.95 + lat * 0.35) : side * s.hw * (0.35 + 0.4 * Math.abs(lat)); }
+  function pedTarget(p, t) {
+    const s = p.seg, tt = clamp(p.dir > 0 ? t : s.len - t, 0, s.len);
+    const o = offOf(s, p.side, p.lat);
+    return [s.ax + s.dx * tt + s.dz * o, s.ay + ((s.by - s.ay) * tt) / s.len + (onWalk(s) ? 0.14 : 0), s.az + s.dz * tt - s.dx * o];
+  }
+  function nextSeg(p) {
+    const n = p.dir > 0 ? p.seg.b : p.seg.a;
+    const travelSide = p.side * p.dir; // gidiş yönüne göre taraf
+    const opts = [];
+    for (const s of n.nb) {
+      if (s === p.seg) continue;
+      const dir = s.a === n ? 1 : -1;
+      const al = (p.seg.dx * s.dx + p.seg.dz * s.dz) * p.dir * dir;
+      for (const ts of onWalk(s) ? [travelSide] : [travelSide]) {
+        const side = ts * dir;
+        if (walkable(s, side) && al > -0.7) opts.push([s, dir, side, 0.3 + Math.max(0, al) * 2 + (s.k >= 4 ? 0.4 : 0)]);
+      }
+    }
+    if (!opts.length) return null;
+    let r = Math.random() * opts.reduce((a, o) => a + o[3], 0);
+    for (const o of opts) { r -= o[3]; if (r <= 0) return o; }
+    return opts[0];
+  }
+
+  let pool = [], poolT = 0, warm = 0;
+  function spawn(p, px, pz, cam, first) {
+    for (let k = 0; k < 8 && pool.length; k++) {
+      const s = pool[Math.floor(Math.random() * pool.length)];
+      const side = Math.random() < 0.5 ? 1 : -1;
+      if (!walkable(s, side)) continue;
+      p.seg = s; p.dir = Math.random() < 0.5 ? 1 : -1; p.side = side; p.lat = Math.random() * 2 - 1; p.t = Math.random() * s.len;
+      const q = pedTarget(p, p.t);
+      const d = Math.hypot(q[0] - px, q[2] - pz);
+      if (d < (first ? 5 : 22) || d > 125) continue;
+      if (!first && d < 80) { const vx = q[0] - cam.x, vz = q[2] - cam.z, l = Math.hypot(vx, vz) || 1; if ((vx * cam.dx + vz * cam.dz) / l > 0.6) continue; }
+      if (world.hitsBuilding(q[0], q[2], -99)) continue;
+      p.x = q[0]; p.y = q[1]; p.z = q[2];
+      p.heading = Math.atan2(s.dx * p.dir, s.dz * p.dir);
+      p.active = true; p.pause = 0; p.flee = 0; p.bad = 0;
+      return true;
+    }
+    return false;
+  }
+
+  function updatePeds(dt, px, pz, density, player, cam) {
+    poolT -= dt;
+    if (poolT <= 0) {
+      poolT = 1.3;
+      pool = world.collectSegments(px, pz, 125, (s) => s.len > 3 && s.k >= 1 && s.k <= 5 && !s.br && (onWalk(s) ? s.f & 3 : true));
+      const busy = pool.filter((s) => s.k === 4);
+      pool = pool.concat(busy, busy, busy);
+    }
+    const first = warm < 2;
+    warm += dt;
+    const target = Math.min(MAX, Math.round(72 * density));
+    let sp = 0;
+    for (let i = 0; i < MAX; i++) {
+      const p = peds[i];
+      if (i >= target) p.active = false;
+      else if (!p.active && sp < (first ? 12 : 3)) { if (spawn(p, px, pz, cam, first)) sp++; }
+      if (!p.active) continue;
+      if (Math.hypot(p.x - px, p.z - pz) > 145 || !p.seg.a.nb.includes(p.seg)) { p.active = false; continue; }
+
+      // kaçış: hızlı gelen oyuncu aracı
+      let spd = p.speed;
+      if (p.pause > 0) { p.pause -= dt; spd = 0; } else if (Math.random() < dt * 0.012) { p.pause = 3 + Math.random() * 6; p.pose = Math.random() < 0.45 ? 'phone' : 'idle'; }
+      let tx, tz;
+      const tg = pedTarget(p, p.t + 1.4);
+      tx = tg[0]; tz = tg[2];
+      if (player && player.car && player.speed > 2.5) {
+        const dx = p.x - player.x, dz = p.z - player.z, d = Math.hypot(dx, dz);
+        const ahead = (dx * Math.sin(player.heading) + dz * Math.cos(player.heading)) / (d || 1);
+        if (d < 4 + player.speed * 0.45 && ahead > 0.2) {
+          p.flee = 0.5;
+          const s = Math.sign(dx * Math.cos(player.heading) - dz * Math.sin(player.heading)) || 1;
+          p.fx = Math.cos(player.heading) * s; p.fz = -Math.sin(player.heading) * s;
+        }
+      }
+      if (p.flee > 0) { p.flee -= dt; spd = 4.2; tx = p.x + p.fx * 2; tz = p.z + p.fz * 2; }
+      let dx = tx - p.x, dz = tz - p.z;
+      const d = Math.hypot(dx, dz) || 1;
+      // diğer yayalardan hafif kaçınma
+      let sx = 0, sz = 0;
+      for (let j = i + 1; j < Math.min(MAX, i + 14); j++) { const q = peds[j]; if (!q.active) continue; const ex = p.x - q.x, ez = p.z - q.z, e2 = ex * ex + ez * ez; if (e2 < 0.5 && e2 > 1e-4) { sx += ex * 0.8; sz += ez * 0.8; } }
+      const vx = (dx / d) * spd + sx, vz = (dz / d) * spd + sz;
+      const nx = p.x + vx * dt, nz = p.z + vz * dt;
+      if (world.hitsBuilding(nx, nz, p.y + 0.5)) {
+        p.bad = (p.bad || 0) + 1;
+        if (p.bad > 2) { p.active = false; continue; }
+        p.dir *= -1; p.t = p.seg.len - p.t;
+        p.flee = 0;
+      } else { p.x = nx; p.z = nz; }
+      if (d < 2.6 && spd > 0 && p.flee <= 0) p.t += spd * dt;
+      if (d > 7) { p.active = false; continue; }
+      if (p.t >= p.seg.len) {
+        const o = nextSeg(p);
+        if (o) { p.t -= p.seg.len; [p.seg, p.dir, p.side] = o; } else { p.dir *= -1; p.t = 0.1; }
+      }
+      const gy = world.groundAt(p.x, p.z, p.y + 0.4);
+      const ty = gy && !gy.water ? gy.y : tg[1];
+      p.y += (ty - p.y) * Math.min(1, dt * 12);
+      if (spd > 0.1) p.heading += angDiff(Math.atan2(vx, vz), p.heading) * Math.min(1, dt * 7);
+      p.cur += (spd - p.cur) * Math.min(1, dt * 8);
+      p.time = (p.time ?? i * 0.37) + dt;
+      p.phase += (dt * p.cur) / (p.cur > 2.4 ? 2.3 : p.av > 20 && p.av < 23 ? 1.05 : 1.42);
+      const dist = Math.hypot(p.x - cam.x, p.z - cam.z), run = clamp((p.cur - 2.1) / 1.2, 0, 1), go = clamp(p.cur / 0.5, 0, 1);
+      if (run > 0) people.put(p.av, p.x, p.y, p.z, p.heading, p.sc, dist, 'walk', p.phase, 'run', p.phase, run);
+      else people.put(p.av, p.x, p.y, p.z, p.heading, p.sc, dist, p.pose, p.time * (p.pose === 'phone' ? 0.25 : 0.12), 'walk', p.phase, go);
+    }
+  }
+
+  // Banklarda oturan, meydanlarda sohbet eden insanlar (world.js seats: [x, y, z, yön, tür, tohum])
+  let seats = [], seatT = 0;
+  function updateSeats(dt, time, px, pz, density, cam) {
+    seatT -= dt;
+    if (seatT <= 0) {
+      seatT = 1;
+      seats = [];
+      for (const t of world.getLoadedTiles().values()) {
+        if (!t.done || !t.seats || Math.abs(t.ox + 250 - px) > 360 || Math.abs(t.oz + 250 - pz) > 360) continue;
+        for (const q of t.seats) { const d = Math.hypot(q[0] - px, q[2] - pz); if (d < 110 && q[5] < 0.75 * density) seats.push([d, q]); }
+      }
+      seats.sort((a, b) => a[0] - b[0]);
+      seats.length = Math.min(seats.length, 90);
+    }
+    for (const [, q] of seats) {
+      const av = Math.floor(q[5] * 977) % 24, clip = q[4] === 0 ? 'sit' : q[5] * 53 % 1 < 0.6 ? 'talk' : q[5] * 31 % 1 < 0.5 ? 'phone' : 'idle';
+      people.put(av, q[0], q[1], q[2], q[3], 1, Math.hypot(q[0] - cam.x, q[2] - cam.z), clip, time * (clip === 'talk' ? 0.22 : 0.16) + q[5] * 9);
+    }
+  }
+
+  // 2) Şehir Hatları vapurları — OSM'deki gerçek feribot rotaları
+  const ferries = [];
+  let ferryReady = false;
+  const kit = createFerryKit();
+  function buildFerries() {
+    const F = world.getLines().ferries;
+    if (!F || !F.length) return;
+    ferryReady = true;
+    F.forEach((f, i) => {
+      const flat = [];
+      for (let k = 0; k < f.p.length; k += 2) flat.push(f.p[k] * 10, 0, f.p[k + 1] * 10);
+      const path = makePath(flat);
+      const n = Math.max(1, Math.min(2, Math.round(path.L / 5000)));
+      for (let q = 0; q < n; q++) ferries.push({ path, s: path.L * ((i * 0.37 + q / n) % 1), dir: (i + q) % 2 ? 1 : -1, mesh: null, kind: kit.kindOf(f.n), wait: 0, h: 0, cur: 0, v: 7 + (i % 4), name: f.n });
+    });
+  }
+  const FA = [0, 0, 0], FB = [0, 0, 0];
+
+  // 3) Martılar
+  const gulls = [];
+  const gullMat = new THREE.MeshBasicMaterial({ color: 0xf4f4f2, side: THREE.DoubleSide });
+  const wingGeo = new THREE.BufferGeometry();
+  wingGeo.setAttribute('position', new THREE.Float32BufferAttribute([0, 0, 0.14, 0, 0, -0.16, 0.8, 0, -0.1], 3));
+  const bodyGeo = new THREE.ConeGeometry(0.09, 0.62, 5); bodyGeo.rotateX(Math.PI / 2);
+  for (let i = 0; i < 16; i++) {
+    const g = new THREE.Group();
+    const wL = new THREE.Mesh(wingGeo, gullMat), wR = new THREE.Mesh(wingGeo, gullMat);
+    wR.scale.x = -1;
+    g.add(wL, wR, new THREE.Mesh(bodyGeo, gullMat));
+    scene.add(g);
+    gulls.push({ mesh: g, wL, wR, angle: Math.random() * Math.PI * 2, radius: 25 + Math.random() * 90, alt: 18 + Math.random() * 30, speed: (0.1 + Math.random() * 0.14), flap: Math.random() * 10, ox: 0, oz: 0 });
+  }
+  const gc = { x: 0, z: 0, init: false };
+
+  // Aracı alınan sürücü kaldırıma iner ve yürüyüp gider
+  function spawnDriver(x, y, z, h) {
+    const p = peds.find((q) => !q.active) || peds[MAX - 1];
+    const n = world.findNearestRoad(x, z, 40, 4);
+    if (!n) return;
+    const s = n[4];
+    p.seg = s; p.dir = 1;
+    p.side = (x - s.ax) * s.dz - (z - s.az) * s.dx > 0 ? 1 : -1;
+    if (!walkable(s, p.side)) p.side = -p.side;
+    p.lat = 0.4; p.t = clamp((x - s.ax) * s.dx + (z - s.az) * s.dz, 0, s.len);
+    p.x = x - Math.cos(h) * 1.7; p.z = z + Math.sin(h) * 1.7; p.y = y;
+    p.active = true; p.pause = 1.2; p.flee = 0; p.bad = 0; p.heading = h;
+  }
+
+  return {
+    peds, ferries, spawnDriver,
+    update(dt, time, px, py, pz, density, nightGlow, player, cam) {
+      kit.winMat.emissiveIntensity = 0.04 + nightGlow * 1.1;
+      kit.wakeU.uT.value = time;
+      kit.wakeU.uLight.value = nightGlow > 0.5 ? 0.12 : 1.6;
+      people.begin();
+      if (!ferryReady) buildFerries();
+      for (const f of ferries) {
+        const K = kit.kinds[f.kind], m = Math.min(f.path.L * 0.3, K.L / 2 + 4); // burun iskelenin önünde dursun
+        if (f.wait > 0) { f.wait -= dt; f.cur *= 0.96; } else {
+          const ends = Math.min(f.s - m, f.path.L - m - f.s);
+          f.cur = f.v * Math.min(1, 0.14 + Math.max(0, ends) / 130);
+          f.s += f.dir * f.cur * dt;
+          if (f.s >= f.path.L - m) { f.s = f.path.L - m; f.dir = -1; f.wait = 18; } else if (f.s <= m) { f.s = m; f.dir = 1; f.wait = 18; }
+        }
+        const h = K.L * 0.32;
+        f.path.at(f.s + h, FA); f.path.at(f.s - h, FB);
+        f.path.at(f.s, A0);
+        const near = Math.hypot(A0[0] - px, A0[2] - pz) < 3800;
+        if (near && !f.mesh) { f.ship = kit.make(scene, f.kind); f.mesh = f.ship.g; f.h = Math.atan2((FA[0] - FB[0]) * f.dir, (FA[2] - FB[2]) * f.dir); }
+        if (!f.mesh) continue;
+        f.mesh.visible = near;
+        if (!near) continue;
+        const hd = Math.atan2((FA[0] - FB[0]) * f.dir, (FA[2] - FB[2]) * f.dir);
+        if (f.kind !== 'feribot' || f.wait <= 0) f.h += clamp(angDiff(hd, f.h) * Math.min(1, dt * 0.5), -0.22 * dt, 0.22 * dt);
+        const py0 = Math.sin(time * 1.1 + f.s * 0.02) * 0.1;
+        f.mesh.position.set(A0[0], py0, A0[2]);
+        f.mesh.rotation.set(Math.sin(time * 0.7 + f.s) * 0.003, f.h, Math.sin(time * 0.8 + f.s) * 0.008);
+        f.ship.wake.visible = f.cur > 0.6;
+        f.ship.wake.material.uniforms.uV.value = clamp(f.cur / 7, 0, 1);
+        const dCam = Math.hypot(A0[0] - cam.x, A0[2] - cam.z);
+        if (dCam < 140) { // güverte yolcuları
+          const sn = Math.sin(f.h), cs = Math.cos(f.h);
+          K.spots.forEach(([x, z, t], i) => people.put((i * 7 + f.path.L | 0) % 24, A0[0] + x * cs + z * sn, K.deckY + py0, A0[2] - x * sn + z * cs, f.h + (t ? (x > 0 ? 1.57 : x < 0 ? -1.57 : Math.PI) : 0), 1, dCam, t ? (i % 2 ? 'phone' : 'idle') : 'sit', time * 0.15 + i));
+        }
+      }
+
+      // Martı sürüsü oyuncuyu yumuşak izler
+      if (!gc.init) { gc.x = px; gc.z = pz; gc.init = true; }
+      const k = Math.min(1, dt * 0.5);
+      if (Math.hypot(gc.x - px, gc.z - pz) > 600) { gc.x = px; gc.z = pz; }
+      gc.x += (px - gc.x) * k; gc.z += (pz - gc.z) * k;
+      for (const b of gulls) {
+        b.angle += b.speed * dt * (60 / b.radius + 0.5);
+        b.flap += dt * 6.5;
+        b.mesh.position.set(gc.x + Math.cos(b.angle) * b.radius, Math.max(0, py) + b.alt + Math.sin(time * 0.6 + b.angle * 2) * 3, gc.z + Math.sin(b.angle) * b.radius);
+        b.mesh.rotation.set(0, -b.angle, -0.25);
+        const fl = Math.sin(b.flap) * (Math.sin(b.flap * 0.13) > 0 ? 0.5 : 0.1) + 0.1;
+        b.wL.rotation.z = fl; b.wR.rotation.z = -fl;
+      }
+      updatePeds(dt, px, pz, density, player, cam);
+      updateSeats(dt, time, px, pz, density, cam);
+      playerChar.draw(people);
+      people.end();
+    },
+  };
+}
+const A0 = [0, 0, 0];

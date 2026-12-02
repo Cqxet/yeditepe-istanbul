@@ -1,0 +1,352 @@
+<!doctype html>
+<html lang="tr">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>Yedi Tepe — İstanbul</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230d1633'/%3E%3Ccircle cx='46' cy='18' r='7' fill='%23f4b73a'/%3E%3Cpath d='M8 46 Q20 30 32 38 Q44 26 56 46 Z' fill='%231e355e'/%3E%3Crect x='29' y='20' width='6' height='24' fill='%23f4b73a'/%3E%3Cpolygon points='28,20 32,12 36,20' fill='%23e5a320'/%3E%3Crect x='0' y='46' width='64' height='18' fill='%23132a4a'/%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="/src/style.css" />
+</head>
+<body>
+  <canvas id="game"></canvas>
+
+  <!-- ==================== AÇILIŞ & YÜKLEME EKRANI ==================== -->
+  <div id="boot">
+    <!-- İstanbul Yedi Tepe Gece & Alacakaranlık Panoraması (SVG) -->
+    <svg id="boot-art" viewBox="0 0 1600 900" preserveAspectRatio="xMidYMax slice" aria-hidden="true">
+      <defs>
+        <linearGradient id="skyG" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="#091026"/>
+          <stop offset="48%" stop-color="#1d2c5a"/>
+          <stop offset="76%" stop-color="#5a3b56"/>
+          <stop offset="92%" stop-color="#c9744d"/>
+          <stop offset="100%" stop-color="#10203a"/>
+        </linearGradient>
+        <linearGradient id="seaG" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="#193354"/>
+          <stop offset="50%" stop-color="#0e203a"/>
+          <stop offset="100%" stop-color="#071122"/>
+        </linearGradient>
+        <radialGradient id="moonG" cx="50%" cy="50%" r="50%">
+          <stop offset="0%" stop-color="#fff4cc" stop-opacity="0.95"/>
+          <stop offset="40%" stop-color="#f4b73a" stop-opacity="0.35"/>
+          <stop offset="100%" stop-color="#f4b73a" stop-opacity="0"/>
+        </radialGradient>
+      </defs>
+
+      <rect width="1600" height="900" fill="url(#skyG)"/>
+      <circle cx="1180" cy="210" r="140" fill="url(#moonG)"/>
+      <circle cx="1180" cy="210" r="24" fill="#fff3c4"/>
+
+      <!-- Yıldızlar -->
+      <g fill="#fff8dc" opacity="0.7">
+        <circle cx="180" cy="110" r="1.5"/><circle cx="340" cy="85" r="1.2"/><circle cx="520" cy="145" r="1.6"/>
+        <circle cx="690" cy="90" r="1.2"/><circle cx="880" cy="130" r="1.5"/><circle cx="1020" cy="70" r="1.3"/>
+        <circle cx="1360" cy="115" r="1.7"/><circle cx="1470" cy="170" r="1.2"/><circle cx="240" cy="210" r="1.1"/>
+      </g>
+
+      <!-- 15 Temmuz Şehitler Köprüsü (Arka plan Boğaz silüeti) -->
+      <g stroke="#293d68" fill="none" opacity="0.85">
+        <rect x="980" y="340" width="12" height="250" fill="#23345a" stroke="none"/>
+        <rect x="1340" y="340" width="12" height="250" fill="#23345a" stroke="none"/>
+        <line x1="820" y1="490" x2="1560" y2="490" stroke="#314774" stroke-width="5"/>
+        <path d="M840 490 Q915 470 986 346 Q1166 510 1346 346 Q1425 470 1520 490" stroke="#f4b73a" stroke-width="2.2" opacity="0.85"/>
+        <!-- Köprü üzerinde akan trafik ışıkları -->
+        <circle cx="1030" cy="488" r="2.2" fill="#ffd97d">
+          <animate attributeName="cx" values="920;1480" dur="8s" repeatCount="indefinite"/>
+        </circle>
+        <circle cx="1220" cy="488" r="2.2" fill="#ff6b57">
+          <animate attributeName="cx" values="1480;920" dur="9.5s" repeatCount="indefinite"/>
+        </circle>
+      </g>
+
+      <!-- Uzak Yedi Tepe Silüeti -->
+      <path d="M0 600 Q160 510 340 545 Q520 495 720 538 Q920 505 1120 555 Q1340 520 1600 570 L1600 660 L0 660 Z" fill="#131f3f"/>
+
+      <!-- Sultanahmet & Ayasofya Silüeti (Sol / Orta) -->
+      <g fill="#0c152e">
+        <!-- Ayasofya ana kubbe + minareler -->
+        <ellipse cx="640" cy="542" rx="68" ry="36"/>
+        <rect x="572" y="542" width="136" height="65"/>
+        <rect x="546" y="458" width="9" height="145"/><polygon points="545,458 550.5,436 556,458"/>
+        <rect x="726" y="462" width="9" height="142"/><polygon points="725,462 730.5,440 736,462"/>
+        <!-- Sultanahmet 6 minareli silüet -->
+        <ellipse cx="360" cy="552" rx="52" ry="30"/>
+        <ellipse cx="315" cy="566" rx="30" ry="20"/>
+        <ellipse cx="405" cy="566" rx="30" ry="20"/>
+        <rect x="285" y="566" width="150" height="55"/>
+        <rect x="275" y="476" width="7" height="140"/><polygon points="274,476 278.5,456 283,476"/>
+        <rect x="305" y="465" width="7" height="148"/><polygon points="304,465 308.5,444 313,465"/>
+        <rect x="415" y="465" width="7" height="148"/><polygon points="414,465 418.5,444 423,465"/>
+        <rect x="444" y="478" width="7" height="138"/><polygon points="443,478 447.5,458 452,478"/>
+      </g>
+
+      <!-- Galata Kulesi (Merkez-Sağ güvenli alan — dar ekranlarda da görünür) -->
+      <g fill="#0b132a">
+        <rect x="930" y="438" width="44" height="185"/>
+        <rect x="924" y="432" width="56" height="10"/>
+        <rect x="934" y="400" width="36" height="34"/>
+        <polygon points="928,400 952,344 976,400"/>
+        <line x1="952" y1="344" x2="952" y2="326" stroke="#f4b73a" stroke-width="2.5"/>
+        <!-- Galata seyir balkonu sıcak ışıkları -->
+        <rect x="936" y="410" width="6" height="12" fill="#ffd27a"/>
+        <rect x="949" y="410" width="6" height="12" fill="#ffd27a"/>
+        <rect x="962" y="410" width="6" height="12" fill="#ffd27a"/>
+      </g>
+
+      <!-- Kız Kulesi (Sağ Kıyı Açığı) -->
+      <g fill="#0d1730">
+        <rect x="1395" y="612" width="54" height="14"/>
+        <rect x="1410" y="575" width="24" height="38"/>
+        <polygon points="1408,575 1422,555 1436,575"/>
+        <rect x="1418" y="586" width="8" height="8" fill="#ffd27a"/>
+      </g>
+
+      <!-- Ön plan İstanbul şehir ışıkları -->
+      <g fill="#ffc96b" opacity="0.72">
+        <rect x="120" y="592" width="5" height="6"/><rect x="136" y="598" width="5" height="6"/><rect x="190" y="585" width="6" height="7"/>
+        <rect x="490" y="588" width="5" height="6"/><rect x="512" y="594" width="5" height="6"/><rect x="780" y="582" width="6" height="7"/>
+        <rect x="815" y="590" width="5" height="6"/><rect x="920" y="586" width="6" height="7"/><rect x="1025" y="572" width="5" height="6"/>
+        <rect x="1165" y="584" width="6" height="7"/><rect x="1220" y="590" width="5" height="6"/><rect x="1290" y="588" width="5" height="6"/>
+      </g>
+
+      <!-- Haliç & Boğaz Suyu -->
+      <rect x="0" y="626" width="1600" height="274" fill="url(#seaG)"/>
+      <!-- Suda altın yansımalar -->
+      <g fill="#f4b73a" opacity="0.22">
+        <rect x="1145" y="642" width="70" height="3" rx="2"/>
+        <rect x="1125" y="660" width="105" height="3" rx="2"/>
+        <rect x="1155" y="682" width="58" height="2.5" rx="2"/>
+        <rect x="615" y="650" width="52" height="2.5" rx="2"/>
+        <rect x="335" y="658" width="60" height="2.5" rx="2"/>
+      </g>
+
+      <!-- Kıyı Yolu & Kırmızı Nostaljik İstiklal Tramvayı (Yükleme İlerlemesiyle Kayar!) -->
+      <rect x="0" y="742" width="1600" height="10" fill="#1a2742"/>
+      <line x1="0" y1="744" x2="1600" y2="744" stroke="#64748b" stroke-width="2"/>
+      <g id="boot-tram" transform="translate(180, 688)">
+        <!-- Pantograf -->
+        <polyline points="42,0 56,-16 70,0" fill="none" stroke="#94a3b8" stroke-width="2.5"/>
+        <line x1="46" y1="-16" x2="66" y2="-16" stroke="#cbd5e1" stroke-width="2.5"/>
+        <!-- Gövde -->
+        <rect x="0" y="0" width="112" height="50" rx="6" fill="#c92a2a"/>
+        <rect x="4" y="6" width="104" height="22" rx="3" fill="#f5efe2"/>
+        <!-- Işıklı pencereler -->
+        <rect x="10" y="9" width="18" height="16" rx="2" fill="#ffe194"/>
+        <rect x="34" y="9" width="18" height="16" rx="2" fill="#ffe194"/>
+        <rect x="58" y="9" width="18" height="16" rx="2" fill="#ffe194"/>
+        <rect x="82" y="9" width="20" height="16" rx="2" fill="#ffe194"/>
+        <!-- Far -->
+        <circle cx="111" cy="38" r="4" fill="#fff3bf"/>
+        <!-- Tekerlekler -->
+        <circle cx="24" cy="52" r="5" fill="#1e293b"/>
+        <circle cx="88" cy="52" r="5" fill="#1e293b"/>
+      </g>
+    </svg>
+
+    <div class="boot-content">
+      <div class="boot-badge">★ Açık Dünya · Gerçek GIS Verisi · WebGL</div>
+      <h1 class="boot-title">YEDİ TEPE</h1>
+      <p class="boot-sub">
+        Beylikdüzü'nden Kartal'a, Sarıyer'den Adalar açıklarına: iki yakası, üç Boğaz köprüsü, 600 bin binası, tramvayları ve vapurlarıyla gerçek OpenStreetMap İstanbul'unu keşfet.
+      </p>
+
+      <div class="boot-actions" id="boot-start-wrap">
+        <button id="btn-play" disabled>HAZIRLANIYOR…</button>
+        <div class="boot-meta">Klavye + Fare · Sarı Taksi, Yaya Modu &amp; Tramvay</div>
+      </div>
+
+      <div class="boot-loader" id="boot-loader">
+        <div class="boot-stage" id="boot-stage">Arnavut kaldırımları döşeniyor…</div>
+        <div class="boot-bar-wrap"><div class="boot-bar" id="boot-bar"></div></div>
+        <div class="boot-tip" id="boot-tip"></div>
+      </div>
+
+      <div id="boot-ready">
+        <strong>İstanbul hazır</strong>
+        <span>Başlamak için herhangi bir tuşa bas veya tıkla</span>
+      </div>
+    </div>
+
+    <div class="boot-footer">
+      <div>Harita: © OpenStreetMap katkıda bulunanlar (ODbL) · Ek binalar: Microsoft Building Footprints (ODbL) · Yükseklik: AWS Terrarium · Araç/tekne modelleri ve gölgelendirici uyarlamaları: Earth Online (Apache-2.0) · İnsan modelleri: Microsoft Rocketbox (MIT) · Ağaç dokuları: ez-tree (MIT) · Doku: Poly Haven, ambientCG (CC0) · Three.js</div>
+      <div>Yedi Tepe — İstanbul Sandbox</div>
+    </div>
+  </div>
+
+  <!-- ==================== OYUN İÇİ HUD ==================== -->
+  <div id="hud-layer">
+    <!-- Üst Radyo Banner'ı -->
+    <div id="radio-banner">
+      <span class="radio-dot" id="radio-dot"></span>
+      <span id="radio-banner-name">Yedi Tepe FM</span>
+      <span id="radio-banner-meta">97.7 MHz · İstanbul Lo-Fi</span>
+    </div>
+
+    <!-- Bildirim Toast -->
+    <div id="toast-msg"></div>
+
+    <!-- Üst Sağ Hızlı Butonlar -->
+    <div class="yt-top-actions">
+      <button class="yt-icon-btn" id="btn-tod" title="Gün / Hava Durumu (T)">☀ Gün Batımı</button>
+      <button class="yt-icon-btn" id="btn-open-map" title="İstanbul Haritası (M)">🗺 Harita</button>
+      <button class="yt-icon-btn" id="btn-open-settings" title="Ayarlar (O)">⚙ Ayarlar</button>
+    </div>
+
+    <!-- Etkileşim İpucu -->
+    <div id="prompt-pill"></div>
+
+    <!-- GTA Tarzı 3D Eğimli Minimap -->
+    <div class="yt-minimap" id="minimap-wrap" title="Tam haritayı aç (M)">
+      <div class="yt-minimap-frame">
+        <canvas id="minimap-canvas" width="224" height="152"></canvas>
+        <div class="yt-minimap-north" id="minimap-north">N</div>
+      </div>
+      <div class="yt-minimap-label">
+        <span id="hud-street">Divanyolu Caddesi</span>
+        <span id="hud-district">Karaköy</span>
+      </div>
+    </div>
+
+    <!-- Sağ Alt Hız & Mod & Kısa Tuş Çubuğu -->
+    <div class="yt-speedo">
+      <div id="hud-mode-badge">SARI TAKSİ</div>
+      <div class="yt-speed-box" id="hud-speed-box">
+        <span id="hud-speed">0</span>
+        <span class="yt-speed-unit">km/h</span>
+        <span id="hud-gear">N</span>
+        <span class="yt-rpm"><i id="hud-rpm"></i></span>
+      </div>
+      <div class="yt-controls-strip">
+        <kbd>F</kbd> Her araca bin/in · <kbd>Q</kbd>/<kbd>N</kbd> Radyo · <kbd>V</kbd> Kamera · <kbd>T</kbd> Hava · <kbd>M</kbd> Harita · <kbd>3</kbd> Dürbün · <kbd>F2</kbd> Uç
+      </div>
+    </div>
+  </div>
+
+  <div id="fade"></div>
+
+  <!-- ==================== RADYO ÇARKI (Q) ==================== -->
+  <div id="radio-wheel">
+    <div class="wheel-ring" id="wheel-ring">
+      <div class="wheel-center">
+        <h3 id="wheel-center-title">Yedi Tepe FM</h3>
+        <p id="wheel-center-sub">97.7 · İstanbul Lo-Fi</p>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== BOĞAZ DÜRBÜNÜ (3) ==================== -->
+  <div id="binocular-overlay">
+    <div class="bino-hud" id="bino-zoom-text">BOĞAZ DÜRBÜNÜ · 4x · TEKERLEK YAKINLAŞTIR</div>
+  </div>
+
+  <!-- ==================== DURAKLATMA: HARİTA & AYARLAR ==================== -->
+  <div id="pause-menu">
+    <div class="pause-topbar">
+      <div class="pause-brand">YEDİ TEPE · İSTANBUL</div>
+      <div class="pause-switcher">
+        <button id="tab-map" class="active">Harita</button>
+        <button id="tab-settings">Ayarlar</button>
+      </div>
+      <button class="pause-close" id="pause-close-btn">Devam Et (Esc)</button>
+    </div>
+
+    <!-- Tam Ekran İnteraktif İstanbul Haritası -->
+    <div id="pause-map-view" class="active">
+      <canvas id="full-map-canvas"></canvas>
+      <div class="map-spots-bar" id="map-spots-bar"></div>
+      <div class="map-legend open" id="map-legend">
+        <h4>Harita Lejantı</h4>
+        <div class="legend-row"><span class="legend-dot" style="background:#fff"></span> Sen</div>
+        <div class="legend-row"><span class="legend-dot" style="background:#facc15;border-radius:2px"></span> Aracın</div>
+        <div class="legend-row"><span class="legend-dot" style="background:#e879f9"></span> İşaret / Rota</div>
+        <div class="legend-row"><span class="legend-dot" style="background:#38bdf8"></span> Tramvay Hattı / Durağı</div>
+        <div class="legend-row"><span class="legend-dot" style="background:#f4b73a"></span> Simge Yapı</div>
+        <div class="legend-row"><span class="legend-dot" style="background:#fb923c"></span> Yeme &amp; İçme</div>
+        <div class="legend-row"><span class="legend-dot" style="background:#c084fc"></span> Kültür / Müze</div>
+        <div class="legend-row"><span class="legend-dot" style="background:#22d3ee"></span> Vapur İskelesi</div>
+      </div>
+      <div class="map-bottom-bar">
+        <div class="map-hint-box">
+          <span><b>Tıkla</b> İşaretle</span>
+          <span><b>Çift Tık / T</b> Hızlı Seyahat</span>
+          <span><b>Sürükle / Tekerlek</b> Gezin &amp; Yakınlaş</span>
+          <span><b>Boşluk</b> Ortala</span>
+          <span><b>L</b> Lejant</span>
+          <span><b>O</b> Ayarlar</span>
+        </div>
+      </div>
+    </div>
+
+    <!-- Ayarlar Paneli -->
+    <div id="pause-settings-view">
+      <div class="settings-tabs">
+        <button class="active" data-tab="sound">Ses</button>
+        <button data-tab="graphics">Grafik</button>
+        <button data-tab="controls">Kontroller &amp; Araç</button>
+        <button data-tab="display">Görünüm</button>
+        <button data-tab="keys">Tuşlar</button>
+      </div>
+
+      <div class="settings-body">
+        <!-- SES -->
+        <div class="settings-group active" data-group="sound">
+          <div class="setting-row"><label>Ana Ses</label><div class="setting-ctrl"><input type="range" id="s-master" min="0" max="1" step="0.05"><span class="setting-val" id="s-master-val">85%</span></div></div>
+          <div class="setting-row"><label>Radyo Sesi<small>Canlı İstanbul radyoları ve dahili Yedi Tepe FM</small></label><div class="setting-ctrl"><input type="range" id="s-radio" min="0" max="1" step="0.05"><span class="setting-val" id="s-radio-val">60%</span></div></div>
+          <div class="setting-row"><label>Araç &amp; Motor</label><div class="setting-ctrl"><input type="range" id="s-car" min="0" max="1" step="0.05"><span class="setting-val" id="s-car-val">80%</span></div></div>
+          <div class="setting-row"><label>Şehir &amp; Boğaz Ambiyansı</label><div class="setting-ctrl"><input type="range" id="s-city" min="0" max="1" step="0.05"><span class="setting-val" id="s-city-val">75%</span></div></div>
+          <div class="setting-row"><label>Efektler<small>Korna, tramvay zili, adım sesleri</small></label><div class="setting-ctrl"><input type="range" id="s-sfx" min="0" max="1" step="0.05"><span class="setting-val" id="s-sfx-val">85%</span></div></div>
+        </div>
+
+        <!-- GRAFİK -->
+        <div class="settings-group" data-group="graphics">
+          <div class="setting-row"><label>Genel Kalite<small>Çözünürlük ölçeği ve gölge çözünürlüğü</small></label><div class="setting-ctrl"><select id="s-quality"><option value="high">Yüksek</option><option value="medium">Orta</option><option value="low">Düşük (Performans)</option></select></div></div>
+          <div class="setting-row"><label>Dinamik Gölgeler</label><div class="setting-ctrl"><select id="s-shadows"><option value="1">Açık</option><option value="0">Kapalı</option></select></div></div>
+          <div class="setting-row"><label>Sokak Lambası Işık Haleleri</label><div class="setting-ctrl"><select id="s-halos"><option value="1">Açık</option><option value="0">Kapalı</option></select></div></div>
+          <div class="setting-row"><label>Trafik Yoğunluğu<small>Sarı taksiler, İETT otobüsleri, dolmuşlar</small></label><div class="setting-ctrl"><input type="range" id="s-traffic" min="0" max="1.5" step="0.1"><span class="setting-val" id="s-traffic-val">100%</span></div></div>
+          <div class="setting-row"><label>Kalabalık / Yaya Yoğunluğu</label><div class="setting-ctrl"><input type="range" id="s-crowd" min="0" max="1.5" step="0.1"><span class="setting-val" id="s-crowd-val">100%</span></div></div>
+        </div>
+
+        <!-- KONTROLLER -->
+        <div class="settings-group" data-group="controls">
+          <div class="setting-row"><label>Oyuncu Aracı<small>İstediğin an görünümü değiştir</small></label><div class="setting-ctrl"><select id="s-vehicle"><option value="taxi">İstanbul Taksi (Fiat Egea)</option><option value="turkuaz">Turkuaz Taksi</option><option value="siyahtaksi">Siyah Taksi (Vito)</option><option value="dolmus">Sarı Dolmuş</option><option value="leon">Seat Leon</option><option value="egea">Fiat Egea</option><option value="clio">Renault Clio</option><option value="megane">Renault Megane</option><option value="corolla">Toyota Corolla</option><option value="civic">Honda Civic</option><option value="golf">VW Golf</option><option value="focus">Ford Focus</option><option value="i20">Hyundai i20</option><option value="passat">VW Passat</option><option value="bmw3">BMW 3 Serisi</option><option value="mercedes">Mercedes E Serisi</option><option value="togg">Togg T10X</option><option value="duster">Dacia Duster</option><option value="qashqai">Nissan Qashqai</option><option value="captur">Renault Captur</option><option value="tucson">Hyundai Tucson</option><option value="range">Range Rover</option><option value="octavia">Skoda Octavia Combi</option><option value="doblo">Fiat Doblo</option><option value="ranger">Ford Ranger</option><option value="vito">Mercedes Vito</option><option value="transit">Ford Transit</option><option value="coupe">Spor Kupe</option><option value="super">Süper Spor</option><option value="polis">Polis Aracı</option><option value="polissuv">Polis SUV</option><option value="ambulans">Ambulans</option><option value="bus">İETT Otobüsü</option><option value="truck">Kamyonet</option></select></div></div>
+          <div class="setting-row"><label>Fare Hassasiyeti</label><div class="setting-ctrl"><input type="range" id="s-sens" min="0.3" max="2.5" step="0.05"><span class="setting-val" id="s-sens-val">1.00x</span></div></div>
+          <div class="setting-row"><label>Dikey Bakışı Ters Çevir</label><div class="setting-ctrl"><select id="s-invert"><option value="0">Kapalı</option><option value="1">Açık</option></select></div></div>
+        </div>
+
+        <!-- GÖRÜNÜM -->
+        <div class="settings-group" data-group="display">
+          <div class="setting-row"><label>3D Minimap</label><div class="setting-ctrl"><select id="s-minimap"><option value="1">Açık</option><option value="0">Kapalı</option></select></div></div>
+          <div class="setting-row"><label>Görüş Açısı (FOV)</label><div class="setting-ctrl"><input type="range" id="s-fov" min="50" max="85" step="1"><span class="setting-val" id="s-fov-val">65°</span></div></div>
+          <div class="setting-row"><label>Hız Göstergesi</label><div class="setting-ctrl"><select id="s-speedo"><option value="1">Açık</option><option value="0">Kapalı</option></select></div></div>
+        </div>
+
+        <!-- TUŞLAR -->
+        <div class="settings-group" data-group="keys">
+          <div class="key-grid">
+            <div class="key-card"><span>Sürüş / Hareket</span><kbd>W A S D / Oklar</kbd></div>
+            <div class="key-card"><span>El Freni / Zıpla</span><kbd>Boşluk</kbd></div>
+            <div class="key-card"><span>Araç / Tramvay İn-Bin</span><kbd>F</kbd></div>
+            <div class="key-card"><span>Korna / Tramvay Zili</span><kbd>E</kbd></div>
+            <div class="key-card"><span>Koşma (Yaya)</span><kbd>Shift</kbd></div>
+            <div class="key-card"><span>Yavaş Yürüme / Çömelme</span><kbd>Alt / Ctrl</kbd></div>
+            <div class="key-card"><span>Radyo Çarkı</span><kbd>Q</kbd></div>
+            <div class="key-card"><span>Sonraki / Önceki İstasyon</span><kbd>N / ,</kbd></div>
+            <div class="key-card"><span>Kamera Açısı</span><kbd>V</kbd></div>
+            <div class="key-card"><span>Arkaya Bak</span><kbd>C</kbd></div>
+            <div class="key-card"><span>Gün / Hava Durumu</span><kbd>T</kbd></div>
+            <div class="key-card"><span>Farları Aç / Kapat</span><kbd>H</kbd></div>
+            <div class="key-card"><span>Tam Harita / Duraklat</span><kbd>M / Esc</kbd></div>
+            <div class="key-card"><span>Ayarlar</span><kbd>O</kbd></div>
+            <div class="key-card"><span>Normal / Fotoğraf / Dürbün</span><kbd>1 / 2 / 3</kbd></div>
+            <div class="key-card"><span>Serbest Kamera (Uçuş)</span><kbd>F2</kbd></div>
+            <div class="key-card"><span>Aracı Kurtar / Başa Dön</span><kbd>B / R</kbd></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="/src/main.js"></script>
+</body>
+</html>

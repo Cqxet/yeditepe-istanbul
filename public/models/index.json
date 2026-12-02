@@ -1,0 +1,536 @@
+{
+ "leon": {
+  "name": "Seat Leon",
+  "L": 4.368,
+  "W": 1.8,
+  "H": 1.456,
+  "R": 0.315,
+  "wz": [
+   1.296,
+   -1.387
+  ],
+  "wx": 0.762,
+  "doors": [
+   "Door_FL",
+   "Door_FR",
+   "Door_RL",
+   "Door_RR"
+  ]
+ },
+ "egea": {
+  "name": "Fiat Egea",
+  "L": 4.532,
+  "W": 1.792,
+  "H": 1.497,
+  "R": 0.34,
+  "wz": [
+   1.356,
+   -1.28
+  ],
+  "wx": 0.743,
+  "doors": [
+   "Door_FL",
+   "Door_FR",
+   "Door_RL",
+   "Door_RR"
+  ]
+ },
+ "clio": {
+  "name": "Renault Clio",
+  "L": 4.05,
+  "W": 1.798,
+  "H": 1.44,
+  "R": 0.315,
+  "wz": [
+   1.195,
+   -1.388
+  ],
+  "wx": 0.761,
+  "doors": [
+   "Door_FL",
+   "Door_FR",
+   "Door_RL",
+   "Door_RR"
+  ]
+ },
+ "corolla": {
+  "name": "Toyota Corolla",
+  "L": 4.63,
+  "W": 1.78,
+  "H": 1.435,
+  "R": 0.34,
+  "wz": [
+   1.365,
+   -1.335
+  ],
+  "wx": 0.738,
+  "doors": [
+   "Door_FL",
+   "Door_FR",
+   "Door_RL",
+   "Door_RR"
+  ]
+ },
+ "passat": {
+  "name": "VW Passat",
+  "L": 4.767,
+  "W": 1.832,
+  "H": 1.456,
+  "R": 0.34,
+  "wz": [
+   1.499,
+   -1.292
+  ],
+  "wx": 0.759,
+  "doors": [
+   "Door_FL",
+   "Door_FR",
+   "Door_RL",
+   "Door_RR"
+  ]
+ },
+ "bmw3": {
+  "name": "BMW 3 Serisi",
+  "L": 4.709,
+  "W": 1.827,
+  "H": 1.435,
+  "R": 0.34,
+  "wz": [
+   1.554,
+   -1.297
+  ],
+  "wx": 0.757,
+  "doors": [
+   "Door_FL",
+   "Door_FR",
+   "Door_RL",
+   "Door_RR"
+  ]
+ },
+ "duster": {
+  "name": "Dacia Duster",
+  "L": 4.341,
+  "W": 1.804,
+  "H": 1.693,
+  "R": 0.36,
+  "wz": [
+   1.341,
+   -1.332
+  ],
+  "wx": 0.769,
+  "doors": [
+   "Door_FL",
+   "Door_FR",
+   "Door_RL",
+   "Door_RR"
+  ]
+ },
+ "togg": {
+  "name": "Togg T10X",
+  "L": 4.599,
+  "W": 1.886,
+  "H": 1.676,
+  "R": 0.36,
+  "wz": [
+   1.47,
+   -1.42
+  ],
+  "wx": 0.804,
+  "doors": [
+   "Door_FL",
+   "Door_FR",
+   "Door_RL",
+   "Door_RR"
+  ]
+ },
+ "octavia": {
+  "name": "Skoda Octavia Combi",
+  "L": 4.689,
+  "W": 1.829,
+  "H": 1.468,
+  "R": 0.335,
+  "wz": [
+   1.445,
+   -1.241
+  ],
+  "wx": 0.768,
+  "doors": [
+   "Door_FL",
+   "Door_FR",
+   "Door_RL",
+   "Door_RR"
+  ]
+ },
+ "doblo": {
+  "name": "Fiat Doblo",
+  "L": 4.403,
+  "W": 1.848,
+  "H": 1.79,
+  "R": 0.36,
+  "wz": [
+   1.331,
+   -1.424
+  ],
+  "wx": 0.786,
+  "doors": [
+   "Door_FL",
+   "Door_FR",
+   "Door_RL",
+   "Door_RR"
+  ]
+ },
+ "ranger": {
+  "name": "Ford Ranger",
+  "L": 5.37,
+  "W": 1.918,
+  "H": 1.884,
+  "R": 0.39,
+  "wz": [
+   1.785,
+   -1.485
+  ],
+  "wx": 0.84,
+  "doors": [
+   "Door_FL",
+   "Door_FR",
+   "Door_RL",
+   "Door_RR"
+  ]
+ },
+ "transit": {
+  "name": "Ford Transit",
+  "L": 5.531,
+  "W": 2.059,
+  "H": 2.55,
+  "R": 0.375,
+  "wz": [
+   1.745,
+   -1.554
+  ],
+  "wx": 0.881,
+  "doors": [
+   "Door_FL",
+   "Door_FR",
+   "Door_RL",
+   "Door_RR"
+  ]
+ },
+ "coupe": {
+  "name": "Spor Kupe",
+  "L": 4.5,
+  "W": 1.85,
+  "H": 1.3,
+  "R": 0.345,
+  "wz": [
+   1.35,
+   -1.25
+  ],
+  "wx": 0.799,
+  "doors": [
+   "Door_FL",
+   "Door_FR"
+  ]
+ },
+ "golf": {
+  "name": "VW Golf",
+  "L": 4.284,
+  "W": 1.789,
+  "H": 1.456,
+  "R": 0.315,
+  "wz": [
+   1.272,
+   -1.364
+  ],
+  "wx": 0.758,
+  "doors": [
+   "Door_FL",
+   "Door_FR",
+   "Door_RL",
+   "Door_RR"
+  ]
+ },
+ "focus": {
+  "name": "Ford Focus",
+  "L": 4.378,
+  "W": 1.825,
+  "H": 1.471,
+  "R": 0.315,
+  "wz": [
+   1.309,
+   -1.391
+  ],
+  "wx": 0.774,
+  "doors": [
+   "Door_FL",
+   "Door_FR",
+   "Door_RL",
+   "Door_RR"
+  ]
+ },
+ "i20": {
+  "name": "Hyundai i20",
+  "L": 4.04,
+  "W": 1.775,
+  "H": 1.45,
+  "R": 0.315,
+  "wz": [
+   1.2,
+   -1.38
+  ],
+  "wx": 0.752,
+  "doors": [
+   "Door_FL",
+   "Door_FR",
+   "Door_RL",
+   "Door_RR"
+  ]
+ },
+ "megane": {
+  "name": "Renault Megane",
+  "L": 4.632,
+  "W": 1.814,
+  "H": 1.443,
+  "R": 0.34,
+  "wz": [
+   1.396,
+   -1.315
+  ],
+  "wx": 0.752,
+  "doors": [
+   "Door_FL",
+   "Door_FR",
+   "Door_RL",
+   "Door_RR"
+  ]
+ },
+ "civic": {
+  "name": "Honda Civic",
+  "L": 4.674,
+  "W": 1.802,
+  "H": 1.415,
+  "R": 0.34,
+  "wz": [
+   1.437,
+   -1.298
+  ],
+  "wx": 0.747,
+  "doors": [
+   "Door_FL",
+   "Door_FR",
+   "Door_RL",
+   "Door_RR"
+  ]
+ },
+ "mercedes": {
+  "name": "Mercedes E Serisi",
+  "L": 4.949,
+  "W": 1.88,
+  "H": 1.468,
+  "R": 0.34,
+  "wz": [
+   1.635,
+   -1.326
+  ],
+  "wx": 0.779,
+  "doors": [
+   "Door_FL",
+   "Door_FR",
+   "Door_RL",
+   "Door_RR"
+  ]
+ },
+ "qashqai": {
+  "name": "Nissan Qashqai",
+  "L": 4.425,
+  "W": 1.835,
+  "H": 1.625,
+  "R": 0.315,
+  "wz": [
+   1.313,
+   -1.352
+  ],
+  "wx": 0.779,
+  "doors": [
+   "Door_FL",
+   "Door_FR",
+   "Door_RL",
+   "Door_RR"
+  ]
+ },
+ "captur": {
+  "name": "Renault Captur",
+  "L": 4.227,
+  "W": 1.797,
+  "H": 1.576,
+  "R": 0.315,
+  "wz": [
+   1.284,
+   -1.355
+  ],
+  "wx": 0.763,
+  "doors": [
+   "Door_FL",
+   "Door_FR",
+   "Door_RL",
+   "Door_RR"
+  ]
+ },
+ "tucson": {
+  "name": "Hyundai Tucson",
+  "L": 4.5,
+  "W": 1.865,
+  "H": 1.65,
+  "R": 0.36,
+  "wz": [
+   1.35,
+   -1.33
+  ],
+  "wx": 0.795,
+  "doors": [
+   "Door_FL",
+   "Door_FR",
+   "Door_RL",
+   "Door_RR"
+  ]
+ },
+ "range": {
+  "name": "Range Rover",
+  "L": 5.052,
+  "W": 1.99,
+  "H": 1.87,
+  "R": 0.39,
+  "wz": [
+   1.676,
+   -1.321
+  ],
+  "wx": 0.865,
+  "doors": [
+   "Door_FL",
+   "Door_FR",
+   "Door_RL",
+   "Door_RR"
+  ]
+ },
+ "vito": {
+  "name": "Mercedes Vito",
+  "L": 5.14,
+  "W": 1.928,
+  "H": 1.91,
+  "R": 0.36,
+  "wz": [
+   1.67,
+   -1.53
+  ],
+  "wx": 0.82,
+  "doors": [
+   "Door_FL",
+   "Door_FR",
+   "Door_RL",
+   "Door_RR"
+  ]
+ },
+ "super": {
+  "name": "Süper Spor",
+  "L": 4.57,
+  "W": 1.96,
+  "H": 1.2,
+  "R": 0.327,
+  "wz": [
+   1.235,
+   -1.415
+  ],
+  "wx": 0.757,
+  "doors": [
+   "Door_FL",
+   "Door_FR"
+  ]
+ },
+ "polis": {
+  "name": "Polis (Sedan)",
+  "L": 4.67,
+  "W": 1.82,
+  "H": 1.62,
+  "R": 0.36,
+  "wz": [
+   1.415,
+   -1.335
+  ],
+  "wx": 0.765,
+  "doors": [
+   "Door_FL",
+   "Door_FR",
+   "Door_RL",
+   "Door_RR"
+  ]
+ },
+ "polissuv": {
+  "name": "Polis (SUV)",
+  "L": 4.614,
+  "W": 1.866,
+  "H": 1.987,
+  "R": 0.36,
+  "wz": [
+   1.342,
+   -1.338
+  ],
+  "wx": 0.795,
+  "doors": [
+   "Door_FL",
+   "Door_FR",
+   "Door_RL",
+   "Door_RR"
+  ]
+ },
+ "ambulans": {
+  "name": "Ambulans",
+  "L": 5.981,
+  "W": 2.059,
+  "H": 2.62,
+  "R": 0.375,
+  "wz": [
+   1.971,
+   -1.779
+  ],
+  "wx": 0.881,
+  "doors": [
+   "Door_FL",
+   "Door_FR",
+   "Door_RL",
+   "Door_RR"
+  ]
+ },
+ "bus": {
+  "name": "İETT Otobüsü",
+  "L": 12.613,
+  "W": 2.679,
+  "H": 3.461,
+  "R": 0.48,
+  "wz": [
+   3.994,
+   -3.216
+  ],
+  "wx": 1.1,
+  "doors": [
+   "Door_FR",
+   "Door_RR"
+  ]
+ },
+ "truck": {
+  "name": "Kamyonet",
+  "L": 7.687,
+  "W": 2.16,
+  "H": 3.35,
+  "R": 0.46,
+  "wz": [
+   2.67,
+   -1.65
+  ],
+  "wx": 0.99,
+  "doors": [
+   "Door_RL",
+   "Door_RR",
+   "Door_FL",
+   "Door_FR"
+  ]
+ }
+}

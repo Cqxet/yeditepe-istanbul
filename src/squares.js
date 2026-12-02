@@ -1,0 +1,187 @@
+import * as THREE from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+
+// Meydan ve boş alan dolgusu: bank, kafe, çiçeklik, büfe, çeşme, bahçe, otopark, oyun alanı.
+
+// Boş kentsel zeminin kullanımı (dünya koordinatından belirlenir): 0 avlu, 1 bahçe, 2 otopark, 3 meydan
+const h2 = (a, b) => { const s = Math.sin(a * 127.1 + b * 311.7) * 43758.5453; return s - Math.floor(s); };
+export function themeAt(x, z, cls = 0) {
+  if (cls === 4) return 3;
+  const wx = x + Math.sin(z * 0.043) * 11 + Math.sin(z * 0.017 + 2) * 9, wz = z + Math.sin(x * 0.039 + 1) * 11 + Math.sin(x * 0.015) * 9;
+  const r = h2(Math.floor(wx / 52), Math.floor(wz / 52));
+  return r < 0.42 ? 1 : r < 0.58 ? 2 : r < 0.78 ? 3 : 0;
+}
+
+const C = (hex) => new THREE.Color(hex);
+function kit() {
+  let parts = [];
+  const paint = (g, hex) => {
+    g = g.index ? g.toNonIndexed() : g;
+    for (const k of Object.keys(g.attributes)) if (k !== 'position' && k !== 'normal') g.deleteAttribute(k);
+    const c = C(hex), n = g.attributes.position.count, a = new Float32Array(n * 3);
+    for (let i = 0; i < n; i++) a.set([c.r, c.g, c.b], i * 3);
+    g.setAttribute('color', new THREE.BufferAttribute(a, 3));
+    parts.push(g);
+    return g;
+  };
+  return {
+    box(w, h, d, x, y, z, hex, ry = 0, rx = 0) { const g = new THREE.BoxGeometry(w, h, d); if (rx) g.rotateX(rx); if (ry) g.rotateY(ry); g.translate(x, y, z); return paint(g, hex); },
+    cyl(r0, r1, h, x, y, z, hex, seg = 10) { const g = new THREE.CylinderGeometry(r0, r1, h, seg); g.translate(x, y, z); return paint(g, hex); },
+    cone(r, h, x, y, z, hex, seg = 8) { const g = new THREE.ConeGeometry(r, h, seg); g.translate(x, y, z); return paint(g, hex); },
+    raw: paint,
+    done() { const g = mergeGeometries(parts, false); parts = []; return g; },
+  };
+}
+
+export function createSquareKit() {
+  const k = kit(), geo = {};
+  // bank: ahşap lata + dökme ayak
+  for (let i = 0; i < 4; i++) k.box(1.7, 0.035, 0.085, 0, 0.45, -0.16 + i * 0.105, 0x7d5533);
+  for (let i = 0; i < 3; i++) k.box(1.7, 0.085, 0.03, 0, 0.6 + i * 0.11, -0.26 - i * 0.025, 0x7d5533, 0, -0.2);
+  for (const x of [-0.7, 0.7]) { k.box(0.05, 0.44, 0.06, x, 0.22, 0.14, 0x22252a); k.box(0.05, 0.9, 0.06, x, 0.42, -0.25, 0x22252a, 0, -0.16); k.box(0.05, 0.04, 0.46, x, 0.42, -0.03, 0x22252a); k.box(0.05, 0.04, 0.4, x, 0.64, -0.04, 0x22252a); }
+  geo.bench = k.done();
+  // çiçeklik: beton saksı + toprak + çiçek
+  k.box(1.5, 0.55, 1.5, 0, 0.275, 0, 0xa9a49a); k.box(1.58, 0.08, 1.58, 0, 0.55, 0, 0xb8b3a8); k.box(1.36, 0.06, 1.36, 0, 0.58, 0, 0x3d2e20);
+  for (let i = 0; i < 40; i++) { const x = (h2(i, 1) - 0.5) * 1.2, z = (h2(i, 2) - 0.5) * 1.2, r = h2(i, 3); const g = new THREE.IcosahedronGeometry(0.1 + r * 0.08, 0); g.translate(x, 0.66 + r * 0.14, z); k.raw(g, i % 3 ? [0x3f6a2c, 0x4c7a34, 0x365c28][i % 3] : [0xc9304a, 0xe2b12f, 0xd67ab0, 0xe8e4da][i % 4]); }
+  geo.planter = k.done();
+  // kafe takımı: şemsiye + masa + 4 sandalye
+  for (const [name, a, b] of [['cafeA', 0xa8352d, 0xe9e2d2], ['cafeB', 0x2f5f56, 0xe9e2d2]]) {
+    k.cyl(0.03, 0.035, 2.5, 0, 1.25, 0, 0xd5d0c6, 6); k.cyl(0.28, 0.32, 0.08, 0, 0.04, 0, 0x3a3d40, 12);
+    for (let i = 0; i < 8; i++) {
+      const a0 = (i / 8) * 6.2832, a1 = ((i + 1) / 8) * 6.2832, R = 1.55, g = new THREE.BufferGeometry();
+      const p = [0, 2.66, 0, Math.sin(a0) * R, 2.2, Math.cos(a0) * R, Math.sin(a1) * R, 2.2, Math.cos(a1) * R, 0, 2.62, 0, Math.sin(a1) * R, 2.16, Math.cos(a1) * R, Math.sin(a0) * R, 2.16, Math.cos(a0) * R, Math.sin(a0) * R, 2.2, Math.cos(a0) * R, Math.sin(a0) * R, 2.02, Math.cos(a0) * R, Math.sin(a1) * R, 2.02, Math.cos(a1) * R, Math.sin(a0) * R, 2.2, Math.cos(a0) * R, Math.sin(a1) * R, 2.02, Math.cos(a1) * R, Math.sin(a1) * R, 2.2, Math.cos(a1) * R];
+      g.setAttribute('position', new THREE.Float32BufferAttribute(p, 3)); g.computeVertexNormals(); k.raw(g, i % 2 ? a : b);
+    }
+    k.cyl(0.4, 0.4, 0.03, 0, 0.73, 0, 0xc9c3b6, 14); k.cyl(0.035, 0.035, 0.7, 0, 0.37, 0, 0x33363a, 6);
+    for (let i = 0; i < 4; i++) {
+      const an = (i * Math.PI) / 2, x = Math.sin(an) * 0.78, z = Math.cos(an) * 0.78;
+      k.box(0.42, 0.04, 0.42, x, 0.45, z, 0x8a6238, an); k.box(0.42, 0.42, 0.04, x + Math.sin(an) * 0.2, 0.7, z + Math.cos(an) * 0.2, 0x8a6238, an);
+      for (const [u, v] of [[-0.18, -0.18], [0.18, -0.18], [-0.18, 0.18], [0.18, 0.18]]) k.box(0.03, 0.45, 0.03, x + u * Math.cos(an) + v * Math.sin(an), 0.225, z - u * Math.sin(an) + v * Math.cos(an), 0x2c2f33);
+    }
+    geo[name] = k.done();
+  }
+  // çöp kutusu
+  k.cyl(0.24, 0.2, 0.75, 0, 0.45, 0, 0x2f4a3c, 12); k.cyl(0.26, 0.26, 0.06, 0, 0.85, 0, 0x22252a, 12); k.cyl(0.03, 0.03, 0.2, 0, 0.1, 0, 0x22252a, 6);
+  geo.bin = k.done();
+  // büfe
+  k.box(3.0, 2.5, 2.2, 0, 1.25, 0, 0xf0ece2); k.box(3.02, 0.9, 2.22, 0, 0.45, 0, 0xa8281f); k.box(2.4, 1.0, 0.06, 0, 1.6, 1.1, 0x16202a); k.box(2.6, 0.08, 0.5, 0, 1.05, 1.3, 0xc9c3b6);
+  k.box(3.3, 0.5, 2.5, 0, 2.75, 0, 0xa8281f); k.box(3.5, 0.05, 1.1, 0, 2.5, 1.55, 0xd9402f, 0, 0.16);
+  for (let i = 0; i < 12; i++) k.box(0.16, 0.22, 0.12, -1.0 + (i % 6) * 0.4, 1.25 + Math.floor(i / 6) * 0.35, 1.14, [0xd9402f, 0xe9b52c, 0x2f7d4a, 0x2a5fa8][i % 4]);
+  geo.kiosk = k.done();
+  // çeşme: sekizgen havuz + iki kase
+  k.cyl(3.2, 3.3, 0.6, 0, 0.3, 0, 0xc3bcae, 8); k.cyl(2.9, 2.9, 0.02, 0, 0.56, 0, 0x2f6b78, 8); k.cyl(0.35, 0.5, 1.6, 0, 1.2, 0, 0xcfc8ba, 10); k.cyl(1.2, 0.4, 0.3, 0, 1.75, 0, 0xcfc8ba, 16); k.cyl(1.1, 1.1, 0.02, 0, 1.91, 0, 0x3d7d8a, 16); k.cyl(0.14, 0.2, 0.9, 0, 2.3, 0, 0xcfc8ba, 8); k.cyl(0.55, 0.15, 0.2, 0, 2.75, 0, 0xcfc8ba, 12);
+  geo.fountain = k.done();
+  // bayrak direği (ay-yıldız)
+  k.cyl(0.05, 0.08, 10, 0, 5, 0, 0xdadde0, 8); k.cyl(0.5, 0.6, 0.4, 0, 0.2, 0, 0xb8b3a8, 12);
+  k.box(2.7, 1.8, 0.02, 1.42, 8.9, 0, 0xd0121f);
+  for (const s of [-1, 1]) {
+    const d1 = new THREE.CircleGeometry(0.45, 20), d2 = new THREE.CircleGeometry(0.36, 20);
+    if (s < 0) { d1.rotateY(Math.PI); d2.rotateY(Math.PI); }
+    d1.translate(0.98, 8.9, s * 0.013); d2.translate(1.1, 8.9, s * 0.016); k.raw(d1, 0xffffff); k.raw(d2, 0xd0121f);
+    const st = new THREE.Shape(); for (let i = 0; i < 10; i++) { const r = i % 2 ? 0.087 : 0.225, a = (i / 10) * 6.2832 + Math.PI; const x = Math.cos(a) * r, y = Math.sin(a) * r; if (i) st.lineTo(x, y); else st.moveTo(x, y); }
+    const sg = new THREE.ShapeGeometry(st); if (s < 0) sg.rotateY(Math.PI); sg.translate(1.62, 8.9, s * 0.016); k.raw(sg, 0xffffff);
+  }
+  geo.flag = k.done();
+  // ağaç çukuru çerçevesi
+  for (let i = 0; i < 4; i++) { const a = (i * Math.PI) / 2; k.box(1.7, 0.16, 0.14, Math.sin(a) * 0.78, 0.06, Math.cos(a) * 0.78, 0xb8b3a8, a); }
+  k.box(1.42, 0.06, 1.42, 0, 0.03, 0, 0x4a3a2a);
+  geo.pit = k.done();
+  // çit (bahçe kenarı) 2.4 m
+  for (let i = 0; i < 9; i++) k.box(0.04, 0.95, 0.04, -1.1 + i * 0.275, 0.5, 0, 0x2b3a30); k.box(2.4, 0.05, 0.05, 0, 0.9, 0, 0x2b3a30); k.box(2.4, 0.05, 0.05, 0, 0.15, 0, 0x2b3a30);
+  geo.fence = k.done();
+  // çocuk parkı: kaydırak + salıncak + zemin
+  k.box(7, 0.05, 6, 0, 0.03, 0, 0x9c4a38); k.box(1.2, 0.1, 1.2, -1.8, 1.5, 0, 0x2a6db0);
+  for (const [x, z] of [[-2.3, -0.5], [-2.3, 0.5], [-1.3, -0.5], [-1.3, 0.5]]) k.box(0.1, 2.6, 0.1, x, 1.3, z, 0xe9b52c);
+  k.cone(1.1, 0.8, -1.8, 2.95, 0, 0xc9302c, 4); k.box(0.6, 0.06, 2.4, -1.8, 0.82, 1.55, 0xe04a2f, 0, 0.62); for (let i = 0; i < 5; i++) k.box(0.6, 0.05, 0.08, -2.55, 0.3 + i * 0.28, 0, 0xe9b52c, Math.PI / 2);
+  for (const z of [-1.6, 1.6]) { k.box(0.08, 2.5, 0.08, 1.8 - 0.5, 1.2, z, 0x2a6db0, 0, 0); k.box(0.08, 2.5, 0.08, 1.8 + 0.5, 1.2, z, 0x2a6db0); } k.box(0.1, 0.1, 3.4, 1.8, 2.4, 0, 0x2a6db0);
+  for (const z of [-0.7, 0.7]) { k.box(0.42, 0.04, 0.2, 1.8, 0.5, z, 0x22252a); for (const x of [-0.18, 0.18]) k.box(0.015, 1.9, 0.015, 1.8 + x, 1.45, z, 0x777b80); }
+  geo.play = k.done();
+  // çöp konteyneri
+  k.box(1.5, 1.0, 1.0, 0, 0.65, 0, 0x2f6b45); k.box(1.54, 0.1, 1.04, 0, 1.2, 0, 0x27573a); for (const [x, z] of [[-0.6, -0.4], [0.6, -0.4], [-0.6, 0.4], [0.6, 0.4]]) k.cyl(0.08, 0.08, 0.12, x, 0.1, z, 0x1b1d20, 8);
+  geo.dumpster = k.done();
+  // simit arabası: kırmızı gövde, camlı tezgâh, simitler, tekerlek, çatı
+  k.box(1.5, 0.62, 0.8, 0, 0.82, 0, 0xb3201f); k.box(1.54, 0.05, 0.84, 0, 1.15, 0, 0xd8b04a); k.box(1.54, 0.05, 0.84, 0, 0.52, 0, 0xd8b04a);
+  for (const [x, z] of [[-0.72, -0.36], [0.72, -0.36], [-0.72, 0.36], [0.72, 0.36]]) k.box(0.04, 1.0, 0.04, x, 1.65, z, 0xd8b04a);
+  k.box(1.75, 0.06, 1.05, 0, 2.17, 0, 0xb3201f); k.box(1.75, 0.2, 0.03, 0, 2.06, 0.52, 0xf3ead6); k.box(1.75, 0.2, 0.03, 0, 2.06, -0.52, 0xf3ead6);
+  for (const x of [-0.5, 0.5]) for (const z of [-0.42, 0.42]) { const g = new THREE.TorusGeometry(0.28, 0.035, 6, 18); g.translate(x, 0.3, z); k.raw(g, 0x22252a); for (let i = 0; i < 4; i++) { const b = new THREE.BoxGeometry(0.52, 0.025, 0.02); b.rotateZ((i * Math.PI) / 4); b.translate(x, 0.3, z); k.raw(b, 0xd8b04a); } }
+  for (let i = 0; i < 18; i++) { const g = new THREE.TorusGeometry(0.1, 0.032, 5, 10); g.rotateX(Math.PI / 2 - 0.25); g.translate(-0.55 + (i % 6) * 0.22, 1.22 + Math.floor(i / 12) * 0.06, -0.2 + (Math.floor(i / 6) % 2) * 0.28); k.raw(g, 0x9a5a22); }
+  geo.simit = k.done();
+  for (const g of Object.values(geo)) g.computeBoundingSphere();
+  return { geo, mat: new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.72, metalness: 0.04 }) };
+}
+
+// ctx: { classAt, localH, free, nearestRoadDist, inClear, place, sRand, addPoly, trees, lamps, park }
+export function* fillOpenAreas(d, TILE, ctx) {
+  const { classAt, localH, free, nearestRoadDist, inClear, place, sRand, addPoly, trees, lamps, park } = ctx;
+  const out = {}, seats = (d.seats = []);
+  const add = (type, x, y, z, h, s = 1) => (out[type] ||= []).push([x, y, z, h, s]);
+  const poly = (x, z, h, w, l, top) => { const c = Math.cos(h), s = Math.sin(h), p = []; for (const [u, v] of [[-w, -l], [w, -l], [w, l], [-w, l]]) p.push(x + u * c + v * s, z - u * s + v * c); const q = addPoly(d, new Float32Array(p), top); q.prop = true; };
+  const flat = (x, z, r) => { const y = localH(d, x, z); return Math.abs(localH(d, x + r, z) - y) < r * 0.09 + 0.1 && Math.abs(localH(d, x - r, z) - y) < r * 0.09 + 0.1 && Math.abs(localH(d, x, z + r) - y) < r * 0.09 + 0.1 && Math.abs(localH(d, x, z - r) - y) < r * 0.09 + 0.1; };
+  const bench = (x, z, h) => {
+    const y = localH(d, x, z);
+    add('bench', x, y, z, h);
+    poly(x, z, h, 0.85, 0.3, y + 0.8);
+    for (const o of [-0.45, 0.45]) { const r = sRand(x * 3.1 + o, z * 2.7); if (r < 0.62) seats.push([x + Math.cos(h) * o + Math.sin(h) * 0.02, y, z - Math.sin(h) * o + Math.cos(h) * 0.02, h, 0, r / 0.62 * 0.999]); }
+  };
+  const STEP = 11;
+  const n = Math.floor(TILE / STEP);
+  let cnt = 0;
+  for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
+    if (++cnt % 90 === 0) yield;
+    const gx = d.ox + (i + 0.5) * STEP, gz = d.oz + (j + 0.5) * STEP;
+    const r = sRand(gx * 0.31, gz * 0.47), r2 = sRand(gz * 0.53, gx * 0.29), r3 = sRand(gx * 0.71 + 3, gz * 0.19);
+    const x = gx + (r - 0.5) * 3, z = gz + (r2 - 0.5) * 3;
+    const cls = classAt(x, z);
+    if (cls !== 0 && cls !== 4 && cls !== 1) continue;
+    const y = localH(d, x, z);
+    if (y < 1.3 || inClear(x, z)) continue;
+    const rd = nearestRoadDist(x, z, 24);
+    if (rd < 4.2 || !free(x, z, 2.4)) continue;
+    if (cls === 1) { // park: bank ve çiçeklik serpiştir
+      if (r3 < 0.16 && flat(x, z, 2)) bench(x, z, r * 6.28);
+      else if (r3 < 0.2 && flat(x, z, 4) && free(x, z, 4.5) && place(x, z, 90)) { add('play', x, y, z, r * 6.28); poly(x, z, 0, 0.1, 0.1, y); }
+      else if (r3 < 0.36) trees.push([x, y - 0.15, z, r * 6.28, 0.8 + r2 * 0.5]);
+      continue;
+    }
+    const th = themeAt(x, z, cls);
+    if (th === 1) { // bahçe: ağaç + çalı + bank
+      if (r3 < 0.5) trees.push([x, y - 0.15, z, r * 6.28, 0.62 + r2 * 0.5]);
+      for (let q = 0; q < 3; q++) { const bx = x + (sRand(x + q, z) - 0.5) * 8, bz = z + (sRand(z, x + q) - 0.5) * 8; if (nearestRoadDist(bx, bz, 6) > 3 && free(bx, bz, 0.8)) trees.push([bx, localH(d, bx, bz) - 0.95, bz, r * 6.28 + q, 0.26 + sRand(bx, bz) * 0.12]); }
+      if (r3 > 0.8 && flat(x, z, 2)) bench(x, z, r * 6.28);
+    } else if (th === 2) { // otopark
+      const hd = Math.floor(sRand(Math.floor(gx / 52), Math.floor(gz / 52)) * 4) * 0.4;
+      if (!flat(x, z, 4)) { if (r3 < 0.5) trees.push([x, y - 0.15, z, r * 6.28, 0.7 + r2 * 0.4]); continue; }
+      for (let q = -1; q <= 1; q++) {
+        const cx = gx + Math.cos(hd) * q * 2.9, cz = gz - Math.sin(hd) * q * 2.9;
+        if (sRand(cx, cz) > 0.72 || nearestRoadDist(cx, cz, 8) < 3.6 || !free(cx, cz, 2.6)) continue;
+        park(cx, localH(d, cx, cz) + 0.02, cz, hd + (sRand(cz, cx) > 0.5 ? Math.PI : 0), sRand(cx * 1.7, cz));
+      }
+    } else if (th === 3) { // meydan
+      const k = (i + j * 2) % 6;
+      const fl = flat(x, z, 2.5);
+      if (!fl) { if (r3 < 0.6) trees.push([x, y - 0.15, z, r * 6.28, 0.7 + r2 * 0.4]); continue; }
+      const near = rd < 14;
+      if (place(x, z, 120) && rd > 9 && free(x, z, 5)) { add('fountain', x, y, z, 0); poly(x, z, 0, 2.6, 2.6, y + 0.7); for (let q = 0; q < 4; q++) { const a = q * 1.5708 + 0.78; bench(x + Math.sin(a) * 5.4, z + Math.cos(a) * 5.4, a + Math.PI); } } else if (place(x, z, 150) && near) { add('kiosk', x, y, z, r * 6.28); poly(x, z, r * 6.28, 1.5, 1.1, y + 2.6); seats.push([x + Math.sin(r * 6.28) * 2.4, y, z + Math.cos(r * 6.28) * 2.4, r * 6.28 + Math.PI, 1, r2]); } else if (place(x, z, 200)) add('flag', x, y, z, r * 6.28); else if (k === 0 || k === 3 || (k === 1 && !near)) {
+        add('pit', x, y, z, 0); trees.push([x, y - 0.1, z, r * 6.28, 0.75 + r2 * 0.4]);
+        if (r3 < 0.5) bench(x + 1.7, z, Math.PI / 2); if (r3 > 0.4) bench(x - 1.7, z, -Math.PI / 2);
+      } else if (k === 1 && near && r3 < 0.75) {
+        for (const [u, v] of [[-1.9, 0], [1.9, 0.6]]) {
+          const cx = x + u, cz = z + v, cy = localH(d, cx, cz);
+          if (!free(cx, cz, 1.4)) continue;
+          add(r2 < 0.5 ? 'cafeA' : 'cafeB', cx, cy, cz, 0);
+          poly(cx, cz, 0, 0.35, 0.35, cy + 0.8);
+          for (let q = 0; q < 4; q++) { const s = sRand(cx * 5 + q, cz * 3); if (s < 0.6) { const a = q * 1.5708; seats.push([cx + Math.sin(a) * 0.78, cy, cz + Math.cos(a) * 0.78, a + Math.PI, 0, s / 0.6 * 0.999]); } }
+        }
+      } else if (k === 2) { add('planter', x, y, z, r * 0.3); poly(x, z, 0, 0.75, 0.75, y + 0.6); if (r3 < 0.6) bench(x, z + 1.7, 0); add('bin', x + 1.5, localH(d, x + 1.5, z + 1), z + 1, 0); } else if (k === 4 && r3 < 0.7) { // ayakta sohbet
+        const a = r * 6.28, m = r2 < 0.4 ? 3 : 2;
+        for (let q = 0; q < m; q++) { const b = a + (q / m) * 6.283, px = x + Math.sin(b) * 0.62, pz = z + Math.cos(b) * 0.62; seats.push([px, localH(d, px, pz), pz, b + Math.PI, 1, sRand(px * 7, pz * 3)]); }
+      } else if (place(x, z, 24)) lamps.push([x, y, z, r * 6.28]);
+      else if (r3 < 0.55) { add('planter', x, y, z, 0.4); poly(x, z, 0, 0.75, 0.75, y + 0.6); bench(x + 1.8, z, Math.PI / 2); bench(x - 1.8, z, -Math.PI / 2); }
+    } else { // avlu
+      if (r3 < 0.22) trees.push([x, y - 0.15, z, r * 6.28, 0.55 + r2 * 0.4]);
+      else if (r3 < 0.28 && rd < 12 && flat(x, z, 1.5)) { add('dumpster', x, y, z, r * 6.28); poly(x, z, r * 6.28, 0.75, 0.5, y + 1.2); } else if (r3 < 0.5) trees.push([x, y - 0.95, z, r * 6.28, 0.26 + r2 * 0.14]);
+      else if (r3 > 0.94 && flat(x, z, 2)) bench(x, z, r * 6.28);
+    }
+  }
+  return out;
+}
