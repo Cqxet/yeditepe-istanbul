@@ -140,6 +140,33 @@ Bulgular:
 
 ---
 
+## Faz 0.9 — Web AAA Grafik & Araç Yükseltmesi (Dal: `feat/gfx-aaa-isik-yansima`)
+
+RTX 3050 Laptop (4 GB VRAM) üzerinde 1080p Orta ayarda **≥ 60 FPS** hedefini koruyarak web görselliğini ve araç kalitesini üst seviyeye taşıma paketi.
+
+### 0.9a AAA Görsel Paket 1 — Işık, Gölgeler, Islak Yol SSR & Arazi ✅ (yapıldı, `main`'e birleştirildi)
+- [x] **Sürüklenen bulut gölgeleri (`src/gfx/materials.js`, `src/gfx/sky.js`):** gökyüzündeki bulut örtüsüyle senkronize güneş gölgesi modülasyonu (`uCloudWind`, `uCloudCover`, `uLpSunW`, `uLpSunC`).
+- [x] **Sıcak şehir çoklu yansıma GI dolgusu:** gölgede kalan cephe ve yollara sıcak atmosferik dolgu ışığı.
+- [x] **Dinamik çift LED oyuncu far huzmesi (`src/main.js`, `src/gfx/materials.js`):** araçtan yola ve yakındaki cephelere uzanan gerçek zamanlı far aydınlatması (`uHeadPos`, `uHeadDir`, `uHeadPow`).
+- [x] **Islak asfalt yağmur halkaları & SSR yansıma (`src/gfx/post.js`, `src/gfx/materials.js`):** ekran uzayı kısa menzilli **Contact Shadows** (8 adım) + yağmurlu/ıslak yolda gerçek yansıma (`0.04 < water <= 0.48`).
+- [x] **Arazi eğim kayalık geçişi:** dik yamaçlarda otomatik taş/kaya dokusu harmanlama.
+- [x] **Doğrulama (`gfx1b`):** 0 konsol/WebGL hatası, Orta ayar tüm 8 noktada **70–101 FPS (9,9–14,3 ms)**, Yüksek 55–88 FPS, Düşük 109–158 FPS.
+
+### 0.9b Tüm 34 Araç Gerçekçi AAA Filo Yükseltmesi ✅ (yapıldı, `main`'e birleştirildi)
+- [x] **34 araçlık gerçek tasarım kataloğu (`src/aaaProfiles.js`) & modüler AAA araç motoru (`src/aaaVehicle.js`):** oyundaki tüm 34 araç için yerel GLB sınır ölçümüne dayalı milimetrik hizalı gerçek marka/model yükseltmesi.
+- [x] **7 özgün 3D jant & fren sistemi:** `diamond10` (10 kollu elmas kesim), `ySport` (BMW/Golf/Leon/Civic/Kupe Y-kol), `turbine` (Mercedes/Togg/Range Rover 15 kollu lüks türbin), `blade5` (Tucson/Qashqai/Captur/Clio/i20 çift renk 5 bıçak), `offroad6` (Duster/Ranger/Polis SUV arazi), `commercial` (İETT/Kamyonet/Transit/Dolmuş/Ambulans derin çelik), `forgedSuper` (Süper Spor altın dövme + kırmızı merkez kilit + büyük Brembo kaliper) + delikli fren diski + sabit kaliper + tam kapalı iç davlumbaz.
+- [x] **19 marka ön panjuru & 3D armalar + marka DRL & stop imzaları:** BMW çift böbrek + kaput arması + ikiz L Angel-Eye, Mercedes 3 kollu yıldız + yatay çıta + Multibeam kaş, Togg T10X lale desenli kapalı EV panjur + ışıklı elmas ok + boydan boya kırmızı arka LED bar (egzozsuz EV difüzör), Hyundai Tucson parametrik mücevher LED kanatlar, Range Rover saten ızgara + `RANGE ROVER` yazısı + dikey yan solungaçlar, VW Passat/Golf, Renault elmas + C-DRL, Honda Solid Wing, Ford Ranger `FORD` bar + spor roll-bar + yan basamaklar, Skoda dikey kelebek, Seat üçgen DRL, Nissan V-Motion, Dacia DC link + Y-LED, Süper Spor kuğu-boynu karbon GT kanat + motor panjurları + merkez ikiz egzoz, Spor Kupe 4 egzoz.
+- [x] **Türk kamu, taksi ve toplu taşıma kimliği:** İstanbul Sarı / Turkuaz / VIP Siyah Taksi tepelikleri ve damalı kapı şeritleri; Türk Polisi (`polis`, `polissuv`) Battenburg mavi-beyaz dama + `POLİS 112` + resmi mavi plaka + **animasyonlu kırmızı/mavi LED çakarlar**; 112 Ambulans kırmızı hilal + `T.C. SAĞLIK BAKANLIĞI · 112 AMBULANS` + ters `SNALUBMA` alın yazısı + **animasyonlu mavi çakar barı**; İETT Otobüsü ışıklı `34AS KADIKÖY` LED hat tabelası + 2× tavan kliması + dev aynalar + mavi yolcu koltukları; Sarı Dolmuş `TAKSİM · BEŞİKTAŞ · KADIKÖY` hat panosu & kaplama; Kamyonet kabin rüzgarlığı + yan koruma demiri + reflektif arka tampon.
+- [x] **1. şahıs kokpit (`src/cockpit.js`) & trafik boyası (`src/entities.js`):** taksilerde canlı TL sayan taksimetre, Polis'te Emniyet MDT/radar ekranı, Togg'da EV batarya/menzil göstergesi, İETT/Dolmuş'ta hat ekranı; 96 AI trafik aracında showroom metalik parlaklık iyileştirmesi.
+- [x] **Doğrulama:** 34/34 araç tarayıcıda gerçek RTX 3050 üzerinde yüklendi ve doğrulandı (**0 konsol/WebGL hatası**), 12 temsilci aracın ön/arka yakın plan kareleri (`.shots/aaa-filo-v3/`) incelendi, `npm run build` temiz geçti.
+
+### 0.9c AAA Görsel Paket 2 — 3D Bina Silüetleri & İstanbul Sokak Eşyası ⏳ (sırada, akılda tutuldu)
+- [ ] **3D çatı & cephe kabartmaları:** çatı parapet duvarları, bacalar, klima dış üniteleri, uydu/TV antenleri, su depoları, tarihi cumbalı evlerde gerçek 3D cumba çıkmaları ve dükkan tenteleri.
+- [ ] **İstanbul sokak yoğunluğu:** kavşak trafik ışıkları, İETT otobüs durakları, çöp konteynerleri, kaldırım dubaları, park çalıları ve sahil/meydan detayları.
+- [ ] **Performans kuralı:** tüm yeni geometri karo içi birleştirilmiş (`merged`) / `InstancedMesh` olacak ve 1080p Orta ayarda ≥ 60 FPS korunacak.
+
+---
+
 ## Faz 1 — Altyapı: haritanın büyüyebilmesi
 
 Amaç: İstanbul'un görüntüsü hiç değişmeden, sistemin 1.600 km'lik bir ülkeyi taşıyabilir hale gelmesi.

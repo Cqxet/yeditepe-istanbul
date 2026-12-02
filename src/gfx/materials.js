@@ -13,6 +13,11 @@ export const G = {
   uTime: { value: 0 },
   uSunW: { value: new THREE.Vector3(0, 1, 0) },
   uSunC: { value: new THREE.Color() },
+  uCloudWind: { value: new THREE.Vector2(9000, 4000) },
+  uCloudCover: { value: 0.4 },
+  uHeadPos: { value: new THREE.Vector3() },
+  uHeadDir: { value: new THREE.Vector3(0, 0, 1) },
+  uHeadPow: { value: 0 },
   uWallA: { value: null },
   uWallN: { value: null },
   uAsphN: { value: null },
@@ -24,23 +29,80 @@ const NOISE = /* glsl */ `
   float gf(vec2 p) { return gn(p) * 0.55 + gn(p * 2.13 + 7.1) * 0.28 + gn(p * 4.37 + 3.3) * 0.17; }
 `;
 
-// Tüm ışıklandırılan malzemelere: lamba haritası
+// Tüm ışıklandırılan malzemelere: kayan bulut gölgesi + sıcak şehir sıçrama ışığı (GI) + lamba haritası + çift araç farı
 function lampPatch(shader) {
   if (!shader.fragmentShader.includes('#include <lights_fragment_end>')) return;
-  for (const k of ['uLampMap', 'uLampC', 'uLampI']) shader.uniforms[k] = G[k];
+  for (const k of ['uLampMap', 'uLampC', 'uLampI', 'uCloudWind', 'uCloudCover', 'uHeadPos', 'uHeadDir', 'uHeadPow']) shader.uniforms[k] = G[k];
+  shader.uniforms.uLpSunW = G.uSunW;
+  shader.uniforms.uLpSunC = G.uSunC;
   shader.fragmentShader = shader.fragmentShader
-    .replace('#include <common>', '#include <common>\nuniform sampler2D uLampMap; uniform vec3 uLampC; uniform float uLampI;\n')
+    .replace('#include <common>', /* glsl */ `#include <common>
+      uniform sampler2D uLampMap; uniform vec3 uLampC; uniform float uLampI;
+      uniform vec3 uLpSunW; uniform vec3 uLpSunC; uniform vec2 uCloudWind; uniform float uCloudCover;
+      uniform vec3 uHeadPos; uniform vec3 uHeadDir; uniform float uHeadPow;
+      float yt_ch(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
+      float yt_cn(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f); return mix(mix(yt_ch(i), yt_ch(i + vec2(1.0, 0.0)), f.x), mix(yt_ch(i + vec2(0.0, 1.0)), yt_ch(i + vec2(1.0, 1.0)), f.x), f.y); }
+`)
     .replace('#include <lights_fragment_end>', /* glsl */ `#include <lights_fragment_end>
-      if (uLampI > 0.01) {
+      {
         vec3 gW = cameraPosition + (-vViewPosition) * mat3(viewMatrix);
-        vec2 lu = (gW.xz - uLampC.xy) / uLampC.z + 0.5;
-        if (lu.x > 0.0 && lu.x < 1.0 && lu.y > 0.0 && lu.y < 1.0) {
-          vec4 lm = texture2D(uLampMap, lu);
-          if (lm.r > 0.004) {
-            float dy = gW.y - lm.g / max(lm.r, 1e-4);
-            vec3 nW = normal * mat3(viewMatrix);
-            float vf = exp(-max(dy - 4.5, 0.0) * 0.45) * smoothstep(-3.5, -1.0, dy + 0.5);
-            reflectedLight.directDiffuse += BRDF_Lambert(diffuseColor.rgb) * vec3(1.0, 0.72, 0.44) * (lm.r / (1.0 + lm.r * 0.9)) * vf * (0.45 + 0.55 * clamp(nW.y, 0.0, 1.0)) * uLampI;
+        vec3 nW = normalize(normal * mat3(viewMatrix));
+        // 1) Şehrin üzerinden kayan hacimsel bulut gölgeleri
+        if (uLpSunW.y > 0.04 && uCloudCover > 0.08) {
+          float hAlt = max(1300.0 - gW.y, 100.0);
+          vec2 cp = gW.xz + uLpSunW.xz * (hAlt / max(uLpSunW.y, 0.24)) + uCloudWind * 0.45;
+          float c1 = yt_cn(cp * 0.00055);
+          float c2 = yt_cn(cp * 0.00145 + vec2(17.3, 9.1));
+          float cm = c1 * 0.68 + c2 * 0.32;
+          float cov = smoothstep(0.86 - uCloudCover * 0.62, 1.02 - uCloudCover * 0.36, cm);
+          float sh = 1.0 - cov * 0.44 * smoothstep(0.04, 0.20, uLpSunW.y);
+          reflectedLight.directDiffuse *= sh;
+          reflectedLight.directSpecular *= sh;
+        }
+        // 2) Sıcak yer/cepheden seken çoklu sıçrama dolgu ışığı (multi-bounce GI hissi)
+        if (uLpSunW.y > 0.02) {
+          float sideW = 1.0 - abs(nW.y);
+          float groundBounce = clamp(-nW.y * 0.5 + 0.5, 0.0, 1.0);
+          vec3 bounceCol = uLpSunC * vec3(0.032, 0.025, 0.018) * max(uLpSunW.y, 0.08);
+          reflectedLight.indirectDiffuse += BRDF_Lambert(diffuseColor.rgb) * bounceCol * (sideW * 0.75 + groundBounce * 0.45);
+        }
+        // 3) Sokak lambası 2B ışık haritası
+        if (uLampI > 0.01) {
+          vec2 lu = (gW.xz - uLampC.xy) / uLampC.z + 0.5;
+          if (lu.x > 0.0 && lu.x < 1.0 && lu.y > 0.0 && lu.y < 1.0) {
+            vec4 lm = texture2D(uLampMap, lu);
+            if (lm.r > 0.004) {
+              float dy = gW.y - lm.g / max(lm.r, 1e-4);
+              float vf = exp(-max(dy - 4.5, 0.0) * 0.45) * smoothstep(-3.5, -1.0, dy + 0.5);
+              reflectedLight.directDiffuse += BRDF_Lambert(diffuseColor.rgb) * vec3(1.0, 0.72, 0.44) * (lm.r / (1.0 + lm.r * 0.9)) * vf * (0.45 + 0.55 * clamp(nW.y, 0.0, 1.0)) * uLampI;
+            }
+          }
+        }
+        // 4) Oyuncu aracı dinamik çift LED far huzmesi (gece ve yağmurda yolları & binaları aydınlatır)
+        if (uHeadPow > 0.01) {
+          vec3 toP = gW - uHeadPos;
+          float d2 = dot(toP, toP);
+          if (d2 < 3200.0 && d2 > 0.25) {
+            float d = sqrt(d2);
+            vec3 dir = toP / d;
+            float fwd = dot(dir, uHeadDir);
+            if (fwd > 0.62) {
+              vec3 hRight = normalize(vec3(uHeadDir.z, 0.0, -uHeadDir.x));
+              float beam = 0.0;
+              for (int hi = 0; hi < 2; hi++) {
+                float sg = hi == 0 ? -0.72 : 0.72;
+                vec3 lp = uHeadPos + hRight * sg;
+                vec3 v = gW - lp;
+                float ld = length(v) + 1e-4;
+                vec3 ldN = v / ld;
+                float cA = dot(ldN, normalize(uHeadDir + vec3(0.0, -0.06, 0.0)));
+                float cone = smoothstep(0.74, 0.96, cA);
+                float atten = 1.0 / (1.0 + ld * ld * 0.014);
+                float ndl = max(dot(nW, -ldN), 0.14);
+                beam += cone * atten * ndl;
+              }
+              reflectedLight.directDiffuse += BRDF_Lambert(diffuseColor.rgb) * vec3(1.0, 0.94, 0.84) * beam * uHeadPow * 10.5;
+            }
           }
         }
       }`);
@@ -99,9 +161,27 @@ export function roadMaterial(mat) {
         diffuseColor.rgb *= mix(1.0, 0.45, uWet * 0.8) * mix(1.0, 0.7, rdPuddle);`)
       .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
         roughnessFactor = clamp(roughnessFactor * (0.82 + 0.3 * rdRough), 0.0, 1.0);
-        roughnessFactor = mix(roughnessFactor, 0.28, uWet * 0.75); roughnessFactor = mix(roughnessFactor, 0.03, rdPuddle);`)
+        roughnessFactor = mix(roughnessFactor, 0.24, uWet * 0.8); roughnessFactor = mix(roughnessFactor, 0.025, rdPuddle);`)
       .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
-        { float nk = (1.0 - smoothstep(25.0, 90.0, rdD)) * (1.0 - rdPuddle) * mix(1.0, 0.4, uWet); normal = normalize(normal + (viewMatrix * vec4(rdN.x * 0.7 * nk, 0.0, -rdN.y * 0.7 * nk, 0.0)).xyz); }`);
+        {
+          float nk = (1.0 - smoothstep(25.0, 90.0, rdD)) * (1.0 - rdPuddle) * mix(1.0, 0.4, uWet);
+          vec2 rRip = vec2(0.0);
+          // Yağmurda su birikintisinde mikro damla halkaları
+          if (rdPuddle > 0.12 && rdD < 55.0) {
+            vec2 rc = floor(rp * 2.2), rf = fract(rp * 2.2) - 0.5;
+            float ph = fract(uTime * 1.6 + gh(rc) * 6.28);
+            float d = length(rf);
+            float w = sin((d - ph * 0.45) * 34.0) * exp(-abs(d - ph * 0.45) * 14.0) * (1.0 - ph) * (1.0 - smoothstep(18.0, 55.0, rdD));
+            rRip = normalize(rf + 1e-4) * w * 0.14 * rdPuddle;
+          }
+          normal = normalize(normal + (viewMatrix * vec4(rdN.x * 0.7 * nk + rRip.x, 0.0, -rdN.y * 0.7 * nk + rRip.y, 0.0)).xyz);
+        }`)
+      .replace('#include <dithering_fragment>', `#include <dithering_fragment>
+        // Alpha kanalında ıslak yol SSR maskesi (0.55..0.95 -> post.js ıslak asfalt yansıması; deniz 0.0)
+        if (uWet > 0.05) {
+          float wetRefl = clamp(rdPuddle * 0.36 + uWet * 0.08, 0.0, 0.42);
+          gl_FragColor.a = 1.0 - wetRefl;
+        }`);
   }, 'yt-road');
 }
 
@@ -141,6 +221,12 @@ export function terrainMaterial(mat) {
         diffuseColor.rgb = mix(diffuseColor.rgb * (0.68 + 0.5 * n1) * (0.86 + 0.28 * n2), grass, green);
         float dirt = (1.0 - green) * smoothstep(0.55, 0.75, gf(tp * 0.07 + 21.0));
         diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.20, 0.165, 0.12) * (0.7 + 0.5 * n2), dirt * 0.55);
+        // Dik eğimlerde doğal kireçtaşı / toprak yamaç geçişi (düz yeşil halı hissini kırar)
+        float slope = 1.0 - smoothstep(0.74, 0.91, vGN.y);
+        if (slope > 0.01) {
+          vec3 rock = mix(vec3(0.22, 0.20, 0.17), vec3(0.35, 0.31, 0.26), gf(tp * 0.28 + vGW.y * 0.4)) * (0.75 + 0.45 * n2);
+          diffuseColor.rgb = mix(diffuseColor.rgb, rock, slope * 0.85);
+        }
         // meydan taşı / otopark asfaltı
         float pv = smoothstep(0.70, 0.82, vPave), yd = smoothstep(0.22, 0.34, vPave) * (1.0 - pv), pk = 1.0 - smoothstep(30.0, 110.0, tD);
         if (pv > 0.01) {

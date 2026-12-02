@@ -96,6 +96,7 @@ export function createEnvironment(renderer, scene) {
       sun.intensity = m;
       G.uSunW.value.copy(sunDir);
       G.uSunC.value.setRGB(...direct);
+      G.uCloudCover.value = g.cover;
       clouds.uniforms.uCover.value = g.cover;
       clouds.uniforms.uDens.value = g.cloudDens;
       clouds.uniforms.uSunCol.value.setRGB(T[0] * g.E, T[1] * g.E, T[2] * g.E);
@@ -122,6 +123,7 @@ export function createEnvironment(renderer, scene) {
       rainU.uT.value = t;
       rainU.uC.value.copy(camPos);
       clouds.update(dt);
+      G.uCloudWind.value.copy(clouds.uniforms.uWind.value);
       ocean.update(t);
     },
   };

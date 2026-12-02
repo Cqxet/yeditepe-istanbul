@@ -112,8 +112,64 @@ export function createPost(renderer, sky, ocean) {
         float lum = dot(col, vec3(0.2126, 0.7152, 0.0722));
         vec3 alb = clamp(col / (lum * 1.6 + 0.05), 0.0, 1.0) * 0.55;
         col *= mix(vec3(1.0), mb(v, alb), uAoK);
+        // Ekran-uzayı mikro temas gölgeleri (Contact Shadows: tekerlek, kaldırım, yaya ve bina dipleri)
+        if (dist < 85.0 && uSkySun.y > 0.06) {
+          vec3 sDirV = normalize((uView * vec4(uSkySun, 0.0)).xyz);
+          float csFade = 1.0 - smoothstep(45.0, 85.0, dist);
+          float jit = ign(gl_FragCoord.xy + vec2(3.7, 11.3));
+          float occ = 0.0;
+          float stepL = 0.19;
+          for (int ci = 1; ci <= 8; ci++) {
+            float st = (float(ci) - 0.35 + 0.7 * jit) * stepL;
+            vec3 sp = P + sDirV * st;
+            if (sp.z > -0.25) break;
+            vec4 cp = uProj * vec4(sp, 1.0);
+            vec2 cuv = cp.xy / cp.w * 0.5 + 0.5;
+            if (cuv.x < 0.0 || cuv.x > 1.0 || cuv.y < 0.0 || cuv.y > 1.0) break;
+            float cd = rawD(cuv);
+            if (cd < 1.0) {
+              float cz = viewPos(cuv, cd).z;
+              float dz = cz - sp.z;
+              if (dz > 0.035 && dz < 0.42) { occ = max(occ, 1.0 - float(ci) / 9.0); }
+            }
+          }
+          col *= 1.0 - occ * 0.42 * csFade * uAoK;
+        }
       }
-      if (uSsr > 0.0 && water > 0.35) {
+      // Islak asfalt / su birikintisi SSR (0.04 < water <= 0.48 -> binaların, lambaların ve gökyüzünün gerçek yansıması)
+      if (uSsr > 0.0 && water > 0.04 && water <= 0.48 && dist < 240.0) {
+        float wetK = clamp(water / 0.42, 0.0, 1.0) * (1.0 - smoothstep(140.0, 240.0, dist));
+        vec3 N = vec3(0.0, 1.0, 0.0);
+        vec3 R = reflect(rd, N);
+        if (R.y > 0.01) {
+          vec3 vd = (uView * vec4(R, 0.0)).xyz;
+          float t = 0.5, prev = 0.0; vec2 hit = vec2(-1.0); float jit = ign(gl_FragCoord.xy);
+          for (int i = 0; i < 28; i++) {
+            float tt = t * (1.0 + 0.14 * jit); vec3 q = P + vd * tt;
+            if (q.z > -0.3) break;
+            vec4 cp = uProj * vec4(q, 1.0); vec2 uv = cp.xy / cp.w * 0.5 + 0.5;
+            if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) break;
+            float sd = rawD(uv);
+            if (sd < 1.0) {
+              float sz = viewPos(uv, sd).z; float dz = sz - q.z;
+              if (dz > 0.0 && dz < 1.4 + tt * 0.08) { hit = uv; break; }
+            }
+            prev = tt; t = t * 1.18 + 0.25;
+            if (t > 260.0) break;
+          }
+          float fres = 0.05 + 0.95 * pow(1.0 - max(dot(-rd, N), 0.0), 4.0);
+          vec3 reflC = skyFull(R);
+          float rW = 0.55;
+          if (hit.x >= 0.0) {
+            vec4 hc = texture2D(tHdr, hit);
+            vec2 e = smoothstep(vec2(0.0), vec2(0.08), hit) * (1.0 - smoothstep(vec2(0.92), vec2(1.0), hit));
+            reflC = mix(reflC, min(hc.rgb, vec3(35.0)), e.x * e.y);
+            rW = 0.92;
+          }
+          col = mix(col, reflC, clamp(fres * wetK * rW * uSsr * 0.85, 0.0, 0.82));
+        }
+      }
+      if (uSsr > 0.0 && water > 0.5) {
         vec4 w = waveAt(W.xz, dist);
 vec3 N = waterN(w, waterGust(W.xz), -rd), R = reflect(rd, N); R.y = abs(R.y) + 0.004; R = normalize(R);
         vec3 vd = (uView * vec4(R, 0.0)).xyz, o = P; float t = 1.2, prev = 0.0; vec2 hit = vec2(-1.0); float jit = ign(gl_FragCoord.xy);

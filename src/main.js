@@ -1088,6 +1088,17 @@ function frame(now) {
   placeCar(dt);
   updateCamera(dt);
 
+  // Oyuncu aracının dinamik çift far huzmesi (gece & yağmurda yol/bina aydınlatması)
+  {
+    const tod = TODS[todIndex];
+    const hPow = headlightOverride === true ? 1.3 : headlightOverride === false ? 0 : tod.head;
+    const fx = Math.sin(carState.heading), fz = Math.cos(carState.heading);
+    const halfL = (playerCar.spec?.L || 4.4) * 0.48;
+    G.uHeadPos.value.set(carState.x + fx * halfL, carState.y + 0.78, carState.z + fz * halfL);
+    G.uHeadDir.value.set(fx, -0.04, fz).normalize();
+    G.uHeadPow.value = mode === 'freecam' ? 0 : hPow;
+  }
+
   // Güneş gölge kutusu & gökyüzü/Boğaz suyu güncellemesi
   env.update(elapsed, frozenElapsed === null ? dt : 0, camera.position);
   if (frameNo++ % 10 === 0) { lampMap.update(active.x, active.z, world.getLoadedTiles().values(), world.getLampVersion()); world.updateGrass(camera.position.x, camera.position.z, settings.quality !== 'low'); }

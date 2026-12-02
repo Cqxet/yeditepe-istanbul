@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { createFerryKit, builder, capsule } from './ferries.js';
 import { CATALOG, streetGeo, specOf, loadFull, typeOf } from './vehicleModels.js';
+import { upgradeVehicleToAAA } from './aaaVehicle.js';
 
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 const angDiff = (a, b) => Math.atan2(Math.sin(a - b), Math.cos(a - b));
@@ -37,15 +38,16 @@ export function createPlayerCar(scene, style = 'taxi') {
   root.add(chassis);
   const paintMat = new THREE.MeshPhysicalMaterial({ color: 0xf2b01e, roughness: 0.38, metalness: 0.25, clearcoat: 0.8, clearcoatRoughness: 0.12 });
   const detailMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.45, metalness: 0.25 });
-  const glassMat = new THREE.MeshStandardMaterial({ color: 0x0c1116, roughness: 0.06, metalness: 0.5, transparent: true, opacity: 0.62, side: THREE.DoubleSide });
+  const glassMat = new THREE.MeshPhysicalMaterial({ color: 0x0c1116, roughness: 0.05, metalness: 0.25, clearcoat: 1.0, transparent: true, opacity: 0.58, side: THREE.DoubleSide });
   const headMat = new THREE.MeshStandardMaterial({ color: 0xfff4d6, emissive: 0xffe4a0, emissiveIntensity: 0.5, roughness: 0.2 });
   const tailMat = new THREE.MeshStandardMaterial({ color: 0x8c1410, emissive: 0x881008, emissiveIntensity: 0.4, roughness: 0.25 });
-  const signMat = new THREE.MeshStandardMaterial({ map: makeTaxiSignTex(), emissive: 0xffc845, emissiveIntensity: 0.4, roughness: 0.3 });
+  const defaultSignTex = makeTaxiSignTex();
+  const signMat = new THREE.MeshStandardMaterial({ map: defaultSignTex, emissive: 0xffc845, emissiveIntensity: 0.4, roughness: 0.3 });
   const plateMat = new THREE.MeshBasicMaterial({ map: makePlateTex('34 YDT 07') });
   const trimMat = new THREE.MeshStandardMaterial({ color: 0x15171a, roughness: 0.6 });
   const MAT = { paint: paintMat, detail: detailMat, glass: glassMat, head: headMat, tail: tailMat };
 
-  let wheels = [], doors = {}, extras = [], model = null, spec = null, token = 0;
+  let wheels = [], doors = {}, extras = [], model = null, spec = null, token = 0, aaa = null;
   let exterior = true; // birinci şahısta dış model gizlenir (kokpit çizilir)
   const headLight = new THREE.SpotLight(0xfff1cf, 0, 95, 0.54, 0.65, 1.1);
   headLight.position.set(0, 0.85, 2.2);
@@ -60,10 +62,15 @@ export function createPlayerCar(scene, style = 'taxi') {
     spec = specOf(t);
     const scene2 = await loadFull(t);
     if (my !== token) return;
+    if (aaa) { aaa.dispose(); aaa = null; }
     if (model) chassis.remove(model);
     for (const w of wheels) root.remove(w.pivot);
     for (const e of extras) chassis.remove(e);
     wheels = []; doors = {}; extras = [];
+    // Varsayılan materyal değerlerini sıfırla (AAA'dan standart araca geçerken temiz kalsın)
+    paintMat.normalMap = null; paintMat.roughness = 0.32; paintMat.metalness = 0.28; paintMat.clearcoat = 0.9; paintMat.clearcoatRoughness = 0.09; paintMat.envMapIntensity = 1.2; paintMat.needsUpdate = true;
+    tailMat.color.setHex(0x8c1410); tailMat.roughness = 0.25; tailMat.metalness = 0; tailMat.needsUpdate = true;
+    signMat.map = defaultSignTex; signMat.emissiveMap = null; signMat.emissive.setHex(0xffc845); signMat.needsUpdate = true;
     model = scene2;
     const pull = [];
     model.traverse((o) => {
@@ -92,13 +99,9 @@ export function createPlayerCar(scene, style = 'taxi') {
     chassis.add(model);
     model.visible = exterior;
     for (const w of wheels) w.pivot.visible = exterior;
-    const add = (geo, mat, x, y, z) => { const m = new THREE.Mesh(geo, mat); m.position.set(x, y, z); m.castShadow = true; m.visible = exterior; chassis.add(m); extras.push(m); return m; };
-    if (spec.sign) {
-      add(new THREE.BoxGeometry(0.66, 0.2, 0.24), signMat, 0, spec.H + 0.09, -0.15);
-      if (t === 'taxi') for (const sx of [-1, 1]) for (let i = 0; i < 10; i++) add(new THREE.BoxGeometry(0.012, 0.07, 0.14), trimMat, sx * (spec.W / 2 + 0.004), 0.6 + (i % 2) * 0.07, -1.1 + i * 0.22);
-    }
-    const pr = add(new THREE.PlaneGeometry(0.5, 0.115), plateMat, 0, t === 'bus' ? 0.62 : 0.56, -spec.L / 2 - 0.02); pr.rotation.y = Math.PI;
-    add(new THREE.PlaneGeometry(0.5, 0.115), plateMat, 0, 0.44, spec.L / 2 + 0.02);
+    // Tüm 34 araç için gerçekçi AAA yükseltmesi (marka panjuru, far/DRL, jant+kaliper, kaplama, 3D iç mekân)
+    aaa = upgradeVehicleToAAA({ type: t, root, chassis, model, wheels, doors, paintMat, glassMat, headMat, tailMat, signMat, spec });
+    aaa.setVisible(exterior);
     headLight.position.z = spec.L / 2;
     paintMat.color.setHex(color ?? spec.colors[0]);
     api.type = t; api.color = color ?? spec.colors[0]; api.spec = spec;
@@ -113,6 +116,7 @@ export function createPlayerCar(scene, style = 'taxi') {
       if (model) model.visible = on;
       for (const e of extras) e.visible = on;
       for (const w of wheels) w.pivot.visible = on;
+      if (aaa) aaa.setVisible(on);
     },
     openDoor(side, open) { doorAnim.target[side] = open ? 1 : 0; },
     updateVisuals(speed, steerAngle, braking, handbrake, headPower, dt, slip = 0) {
@@ -137,6 +141,7 @@ export function createPlayerCar(scene, style = 'taxi') {
       signMat.emissiveIntensity = headPower > 0 ? 0.9 : 0.15;
       headLight.intensity = headPower * 135;
       headLight.visible = headPower > 0.05;
+      if (aaa) aaa.update(steerAngle, brakeOn, headPower, dt);
     },
   };
   scene.add(root);
@@ -174,8 +179,8 @@ export function createTrafficSystem(scene, world) {
   const MAX = 96;
   const wsum = Object.values(CATALOG).reduce((n, c) => n + c.w, 0);
   const TYPES = Object.entries(CATALOG).map(([t, c]) => [t, c.w / wsum]);
-  const paintMat = new THREE.MeshStandardMaterial({ roughness: 0.32, metalness: 0.28 });
-  const detailMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.36, metalness: 0.25 });
+  const paintMat = new THREE.MeshStandardMaterial({ roughness: 0.20, metalness: 0.38, envMapIntensity: 1.55 });
+  const detailMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.34, metalness: 0.28 });
   const headMat = new THREE.MeshStandardMaterial({ color: 0xfff0c4, emissive: 0xffe9b8, emissiveIntensity: 0.3, roughness: 0.3 });
   const tailMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
   const inst = {};
