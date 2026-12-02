@@ -526,6 +526,7 @@ function respawnAtStart() {
 // Vites oranlarına göre sanal devir
 const GEARS = [0, 3.6, 2.1, 1.45, 1.08, 0.86, 0.7];
 
+let groundStuck = 0;
 function stepCar(dt) {
   const spec = playerCar.spec || specOf('taxi');
   const locked = Boolean(boarding);
@@ -595,14 +596,19 @@ function stepCar(dt) {
   const hl = spec.L / 2 - 0.05, hwid = spec.W / 2 - 0.03;
   const CORNERS = [[hl, 0], [hl, hwid], [hl, -hwid], [-hl, hwid], [-hl, -hwid], [0, hwid], [0, -hwid]];
   if (spec.L > 6) CORNERS.push([hl / 2, hwid], [hl / 2, -hwid], [-hl / 2, hwid], [-hl / 2, -hwid]);
-  const hitsAt = (x, z) => CORNERS.some(([a, b]) => world.hitsBuilding(x + fx * a + rx * b, z + fz * a + rz * b, carState.y + 0.9));
+  const hitsAt = (x, z) => CORNERS.some(([a, b]) => {
+    const px = x + fx * a + rx * b, pz = z + fz * a + rz * b;
+    if (!world.hitsBuilding(px, pz, carState.y + 0.9)) return false;
+    // yola taşan bina köşesi engel sayılmaz; eşya ve park etmiş araç sayılır
+    return !(onRoad && !world.hitsProp(px, pz, carState.y + 0.9) && world.onCarriageway(px, pz, carState.y));
+  });
   const canStand = (x, z) => {
     const g = world.groundAt(x, z, carState.y);
     if (!g || (g.water && carState.y < 2.2)) return null;
     // köprü/istinat kenarı: korkuluk aracı tutar
-    if (carState.y - g.y > 1.6 && Math.abs(carState.vy) < 0.5 && onRoad) return null;
+    if (carState.y - g.y > 1.6 && Math.abs(carState.vy) < 0.5 && onRoad && !(g.road && groundStuck > 0.5)) return null;
     // dik set / yüksek duvar
-    if (g.y - carState.y > 1.1) return null;
+    if (g.y - carState.y > (g.road && (onRoad || groundStuck > 0.5) ? 1.75 : 1.1)) return null;
     return g;
   };
   const here = world.groundAt(carState.x, carState.z, carState.y);
@@ -611,6 +617,8 @@ function stepCar(dt) {
   let nx = carState.x + (fx * carState.speed + rx * carState.lat) * dt;
   let nz = carState.z + (fz * carState.speed + rz * carState.lat) * dt;
   let g = canStand(nx, nz);
+  // zemin yüzünden takılı kalma süresi: yarım saniyeyi geçerse yol üstündeki basamağa izin verilir
+  groundStuck = !g && (up || down) ? groundStuck + dt : g && Math.abs(carState.speed) > 1 ? 0 : groundStuck;
   if (!g || hitsAt(nx, nz)) {
     // duvara sürtünerek kay: önce x, sonra z ekseni
     let slid = false;

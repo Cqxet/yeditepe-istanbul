@@ -228,7 +228,7 @@ export function createTrafficSystem(scene, world) {
   const blocked = (s) => {
     if (s.blk === undefined) {
       if (!s.tile.done) return false;
-      s.blk = !s.br && [0.15, 0.5, 0.85].some((t) => world.hitsBuilding(s.ax + (s.bx - s.ax) * t, s.az + (s.bz - s.az) * t, s.ay + 1, true));
+      s.blk = !s.br && s.k > 2 && [0.15, 0.5, 0.85].some((t) => world.hitsBuilding(s.ax + (s.bx - s.ax) * t, s.az + (s.bz - s.az) * t, s.ay + 1, true));
     }
     return s.blk;
   };
@@ -597,10 +597,11 @@ export function createTrafficSystem(scene, world) {
           obstacle(b.x, b.y, b.z, b.heading, b.L, b.W, b.speed, 0.22, 1.3);
         }
         if (a.dg && a.odo > a.dg.t) a.dg = null;
+        let stillGap = Infinity;
         for (const r of still) {
           const dx = r.x - a.x, dz = r.z - a.z;
           if (dx * dx + dz * dz > 1300 || dx * fx + dz * fz < -4) continue;
-          if (!a.dg) { const d = contact(a, r.x, r.y, r.z, r.h, r.L, r.W, 0.15); if (d < 24) tryDodge(a, r, d - nose, still); }
+          if (!a.dg) { const d = contact(a, r.x, r.y, r.z, r.h, r.L, r.W, 0.15); stillGap = Math.min(stillGap, d - nose); if (d < 24) tryDodge(a, r, d - nose, still); }
           obstacle(r.x, r.y, r.z, r.h, r.L, r.W, 0, 0.12, a.dg || (a.L < 6 ? oneWay(e.seg) && laneCount(e.seg) < 2 : true) ? 1.3 : 6.8);
         }
         if (player && !(player.car !== false && Math.abs(player.speed) < 0.4)) { const dx = player.x - a.x, dz = player.z - a.z; if (dx * dx + dz * dz < 2100 && dx * fx + dz * fz > -4) obstacle(player.x, player.y, player.z, player.heading, player.L, player.W, Math.max(0, player.speed), player.car === false ? 0.45 : 0.25, 1.5); }
@@ -612,20 +613,23 @@ export function createTrafficSystem(scene, world) {
         if (a.zone && a.odo > a.zone.x + a.L / 2) a.zone = null;
         if (!a.zone) a.zone = nextZone(a, 50 + (a.speed * a.speed) / 5);
         const z = a.zone;
+        // kavşağa varmadan duran araç ayırttığı hakkı bırakır
+        if (z && z.granted && a.speed < 0.3 && z.e - a.odo - a.L / 2 > 1.5) { z.granted = false; z.t = 0; }
         if (z && !z.granted) {
           const de = z.e - a.odo - a.L / 2 - 0.4; // durma çizgisine kalan
           let ok = true;
           if (de > 14 + (a.speed * a.speed) / 4.4) ok = false;
           else if (de > -1.2 || z.t < 4) {
-            z.t += dt;
+            z.t += dt; z.w = (z.w || 0) + dt;
             for (const b of cars) {
               if (b === a || !b.active || !b.zone) continue;
               const zb = b.zone;
               if (!zb.granted && !(zb.t > 5 && zb.t > z.t + 1.5 && zb.e - b.odo - b.L / 2 < 4)) continue;
+              if (z.w > 12 && b.speed < 0.3 && (!zb.granted || b.stuck > 10)) continue; // uzun bekleyen, duran araca takılmaz (çarpışmayı güzergâh taraması önler)
               if (zoneClash(a, z, b, zb)) { ok = false; break; }
             }
             // kavşağın çıkışı doluysa içine girme
-            if (ok && queueAt < z.x - a.odo + a.L / 2 && queueAt > z.e - a.odo - a.L) { ok = false; z.t = 0; }
+            if (ok && z.w < 18 && queueAt < z.x - a.odo + a.L / 2 && queueAt > z.e - a.odo - a.L) { ok = false; z.t = 0; }
           }
           if (ok) z.granted = true;
           else { v = Math.min(v, Math.sqrt(2 * 2.6 * Math.max(0, de)) * 0.85); if (de < 2) blocked = true; }
@@ -647,12 +651,14 @@ export function createTrafficSystem(scene, world) {
         }
         if (a.bump > 0) { a.bump -= dt; v = 0; }
         if (a.speed < 0.3 && blocked) a.stuck += dt; else a.stuck = Math.max(0, a.stuck - dt * 2);
-        const hidden = dP > 60 && (dP > 150 || (a.x - cam.x) * cam.dx + (a.z - cam.z) * cam.dz < 0);
-        if ((a.stuck > 14 && hidden) || (a.stuck > 50 && dP > 45)) { a.active = false; continue; }
+        const hidden = dP > 38 && (dP > 130 || (a.x - cam.x) * cam.dx + (a.z - cam.z) * cam.dz < 0);
+        if ((a.stuck > 12 && hidden) || (a.stuck > 40 && dP > 45)) { a.active = false; continue; }
 
         const dv = v - a.speed;
         a.brake = dv < -0.8 || (v < 0.3 && a.speed < 1);
         a.speed = Math.max(0, a.speed + clamp(dv, -8.5 * dt, 2.6 * dt));
+        // engele fazla sokulmuş: arkası boşsa yavaşça geri çekil (sonra yanından geçebilir)
+        if (a.speed < 0.2 && stillGap < 6 && a.stuck > 2.5 && a.s > -3 && !cars.some((q) => { if (q === a || !q.active || Math.abs(q.y - a.y) > 3) return false; const dx = q.x - a.x, dz = q.z - a.z, f = dx * fx + dz * fz; return f < 0 && f > -(a.L + q.L) / 2 - 2.5 && Math.abs(dz * fx - dx * fz) < 2.4; })) { a.s -= 1.3 * dt; a.odo -= 1.3 * dt; if (a.s < 0 && a.cur > 0) { a.cur--; a.s += a.path[a.cur].seg.len; } }
         a.s += a.speed * dt;
         a.odo += a.speed * dt;
         while (a.s > a.path[a.cur].seg.len) {

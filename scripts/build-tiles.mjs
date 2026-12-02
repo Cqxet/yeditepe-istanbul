@@ -84,6 +84,8 @@ readPbf(PBF, {
       if (t.area === 'yes') rawAreas.push({ c: 4, refs });
       else if (t.footway === 'sidewalk' || t.footway === 'crossing' || t.indoor === 'yes') { /* yol kenarıyla çakışır */ }
       else if (!(t.tunnel && t.tunnel !== 'no') && t.covered !== 'yes') rawRoads.push({ id, t, refs });
+      // bina/kemer altı geçit: yol süreklidir (binadaki açıklık world.js'te kesilir)
+      else if (ROAD[t.highway][1] <= 2 && (/^(building_passage|passage)$/.test(t.tunnel || '') || (t.covered === 'yes' && !(t.tunnel && t.tunnel !== 'no')))) rawRoads.push({ id, t: { ...t, tunnel: undefined }, refs });
       else if (t.tunnel === 'yes' && ROAD[t.highway][1] <= 2) rawTunnels.push({ t, refs });
     } else if (t.railway && RAILS[t.railway] && !(t.tunnel && t.tunnel !== 'no') && !(Number(t.layer) < 0) && !t.service) rawRoads.push({ id, t, refs });
     if (t.natural === 'coastline') rawCoast.push(refs);

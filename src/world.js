@@ -569,8 +569,30 @@ export function createWorld(scene, textures, waterMat, treeKit) {
     for (const k of new Set(cells)) { const a = polyHash.get(k); if (!a) continue; const i = a.indexOf(poly); if (i >= 0) a.splice(i, 1); }
   }
 
+  // Binanın altından geçen araç yolları (geçit): ekseni poligonun içine giren k<=2 parçalar
+  const PASS_H = 5;
+  function passagesOf(p, n, y, top) {
+    let x0 = 1e9, x1 = -1e9, z0 = 1e9, z1 = -1e9;
+    for (let i = 0; i < n; i++) { x0 = Math.min(x0, p[i * 2]); x1 = Math.max(x1, p[i * 2]); z0 = Math.min(z0, p[i * 2 + 1]); z1 = Math.max(z1, p[i * 2 + 1]); }
+    let list = null;
+    const seen = new Set();
+    for (let i = Math.floor(x0 / SEG_CELL); i <= Math.floor(x1 / SEG_CELL); i++) for (let j = Math.floor(z0 / SEG_CELL); j <= Math.floor(z1 / SEG_CELL); j++) {
+      for (const s of segHash.get(hkey(i, j)) || []) {
+        if (s.k > 2 || s.w < 4 || s.br || seen.has(s)) continue;
+        seen.add(s);
+        const ry = (s.ay + s.by) / 2;
+        if (ry < y - 4 || ry > top - 1.5) continue;
+        let t0 = 2, t1 = -1;
+        for (let q = 0; q <= 8; q++) { const t = q / 8; if (inPoly(s.ax + (s.bx - s.ax) * t, s.az + (s.bz - s.az) * t, p)) { t0 = Math.min(t0, t); t1 = Math.max(t1, t); } }
+        if (t1 < 0) continue;
+        (list ||= []).push({ s, t0: Math.max(0, t0 - 0.125), t1: Math.min(1, t1 + 0.125) });
+      }
+    }
+    return list;
+  }
+
   function* buildBuildings(d, out) {
-    const wb = new Buf();
+    const wb = new Buf(), pas = new Buf(false);
     wb.f = [];
     d.balc = [];
     const tileR = new Buf(), flatR = new Buf();
@@ -602,6 +624,13 @@ export function createWorld(scene, textures, waterMat, treeKit) {
       const colOff = Math.floor(r2 * 8);
       const seed = (Math.floor(r * 251) + 0.5) / 256;
       const balcK = Math.floor(seed * 4);
+      const pass = passagesOf(p, n, y, top);
+      if (pass) for (const { s: g, t0, t1 } of pass) { // geçidin yan duvarları ve tavanı
+        const A = [g.ax + (g.bx - g.ax) * t0, g.ay + (g.by - g.ay) * t0, g.az + (g.bz - g.az) * t0], B = [g.ax + (g.bx - g.ax) * t1, g.ay + (g.by - g.ay) * t1, g.az + (g.bz - g.az) * t1], o = g.hw + 1.2;
+        const P = (e, sd, h) => [e[0] + g.dz * o * sd, e[1] + h, e[2] - g.dx * o * sd];
+        for (const sd of [1, -1]) pas.quad(P(A, sd, -0.6), P(B, sd, -0.6), P(B, sd, PASS_H), P(A, sd, PASS_H), cConcD);
+        pas.quad(P(A, 1, PASS_H), P(B, 1, PASS_H), P(B, -1, PASS_H), P(A, -1, PASS_H), cConcD);
+      }
       const wallRing = (ring, outward) => {
         const m = ring.length / 2;
         for (let i = 0; i < m; i++) {
@@ -614,7 +643,28 @@ export function createWorld(scene, textures, waterMat, treeKit) {
           let u0, u1;
           if (cols < 1) { u0 = colOff; u1 = colOff + 0.012; } else { u0 = colOff + i * 3; u1 = u0 + cols; }
           wb.fv = [seed, st, cols < 1 ? 3.3 : len / cols, floors + 1];
-          const w = (y0, y1, v0, v1) => wb.quad([ax, y0, az], [ax, y1, az], [bx, y1, bz], [bx, y0, bz], wallC, [u0, v0, u0, v1, u1, v1, u1, v0]);
+          // geçit açıklıkları: [başlangıç, bitiş, üst kot]
+          let gaps = null;
+          if (pass) for (const { s: g } of pass) {
+            const ex = (bx - ax) / len, ez = (bz - az) / len, det = ex * g.dz - ez * g.dx;
+            if (Math.abs(det) < 0.2) continue;
+            const qx = g.ax - ax, qz = g.az - az, u = (qx * g.dz - qz * g.dx) / det, t = (qx * ez - qz * ex) / det;
+            if (t < -1.5 || t > g.len + 1.5) continue;
+            const half = Math.min(14, (g.hw + 1.2) / Math.abs(det)), g0 = Math.max(0, u - half), g1 = Math.min(len, u + half);
+            if (g1 - g0 > 0.4) (gaps ||= []).push([g0, g1, g.ay + ((g.by - g.ay) * clamp(t, 0, g.len)) / g.len + PASS_H]);
+          }
+          if (gaps) { gaps.sort((m, q) => m[0] - q[0]); for (let k = 1; k < gaps.length;) if (gaps[k][0] <= gaps[k - 1][1] + 0.3) { gaps[k - 1][1] = Math.max(gaps[k - 1][1], gaps[k][1]); gaps[k - 1][2] = Math.max(gaps[k - 1][2], gaps[k][2]); gaps.splice(k, 1); } else k++; }
+          const part = (f0, f1, y0, y1, v0, v1) => { const X = (f) => [ax + (bx - ax) * f, az + (bz - az) * f], a0 = X(f0), a1 = X(f1), p0 = u0 + (u1 - u0) * f0, p1 = u0 + (u1 - u0) * f1; wb.quad([a0[0], y0, a0[1]], [a0[0], y1, a0[1]], [a1[0], y1, a1[1]], [a1[0], y0, a1[1]], wallC, [p0, v0, p0, v1, p1, v1, p1, v0]); };
+          const w = (y0, y1, v0, v1) => {
+            if (!gaps) { part(0, 1, y0, y1, v0, v1); return; }
+            let at = 0;
+            for (const [g0, g1, yc] of gaps) {
+              if (g0 / len > at + 0.001) part(at, g0 / len, y0, y1, v0, v1);
+              if (yc < y1) { const yb = Math.max(y0, yc), k = (yb - y0) / (y1 - y0); part(g0 / len, g1 / len, yb, y1, v0 + (v1 - v0) * k, v1); }
+              at = g1 / len;
+            }
+            if (at < 0.999) part(at, 1, y0, y1, v0, v1);
+          };
           const fh = floors ? (h - gh) / floors : 0;
           w(y - 5, y, -1.6, -0.0005);
           w(y, y + gh, 0.0005, 0.9995);
@@ -663,7 +713,7 @@ export function createWorld(scene, textures, waterMat, treeKit) {
       addPoly(d, p, top);
       d.bl.push(p);
     }
-    out.push(wb.mesh(facadeMat, true));
+    out.push(wb.mesh(facadeMat, true), pas.mesh(structMat, true));
     out.push(tileR.mesh(roofTileMat, true), flatR.mesh(roofFlatMat, true));
   }
   function hipRoof(buf, p, n, ar, top, col) {
@@ -835,6 +885,18 @@ export function createWorld(scene, textures, waterMat, treeKit) {
     const place = (x, z, cell) => { const k = `${cell}:${Math.floor(x / cell)}_${Math.floor(z / cell)}`; if (grid.has(k)) return false; grid.add(k); return true; };
     const free = (x, z, r = 0.6) => !hitsBuilding(x, z, -99) && !hitsBuilding(x + r, z, -99) && !hitsBuilding(x - r, z, -99) && !hitsBuilding(x, z + r, -99) && !hitsBuilding(x, z - r, -99);
 
+    // noktayı kapsayan tek şey aynı caddenin devamı mı (hafif kırıklıkta komşu parça)?
+    const sameWay = (s, x, z, y) => {
+      const arr = segHash.get(hkey(Math.floor(x / SEG_CELL), Math.floor(z / SEG_CELL))) || [];
+      return !arr.some((q) => {
+        if (q === s || q.k > 3 || q.w < 4) return false;
+        const t = (x - q.ax) * q.dx + (z - q.az) * q.dz;
+        if (t < 0 || t > q.len) return false;
+        const ex = x - q.ax - q.dx * t, ez = z - q.az - q.dz * t;
+        if (ex * ex + ez * ez > (q.hw + 0.3) ** 2 || Math.abs(q.ay + ((q.by - q.ay) * t) / q.len - y) > 2) return false;
+        return Math.abs(q.dx * s.dx + q.dz * s.dz) < 0.94 || (q.a !== s.a && q.a !== s.b && q.b !== s.a && q.b !== s.b);
+      });
+    };
     const park = (cx, cy, cz, h, t) => {
       const type = pickType(t);
       const kind = /duster|togg|doblo|ranger|transit|qashqai|captur|tucson|range|vito|siyahtaksi|polissuv|ambulans/.test(type) ? 'suv' : /leon|clio|octavia|golf|focus|i20/.test(type) ? 'hatch' : 'sedan';
@@ -867,6 +929,7 @@ export function createWorld(scene, textures, waterMat, treeKit) {
         else if (walk && !s.br && s.k >= 1 && s.w >= 8 && place(px, pz, 15) && sRand(mz, mx) > 0.45 && free(px + lx * 0.8, pz + lz * 0.8, 1.6)) trees.push([px + lx * 0.5, y - 0.1, pz + lz * 0.5, rr * 6.28, 0.62 + sRand(px, pz) * 0.35]);
         // park etmiş araçlar
         if (s.k === 2 && !s.br && s.len > 6.5 && s.f & 4 && !(s.f & 8) && s.w >= (s.ow ? 5.6 : 8) && sg === prefer && sRand(mx * 1.3, mz * 0.7) > 0.5) {
+          if ([-3, -1.5, 0, 1.5, 3].some((e) => [0.2, 1.8].some((q) => onCarriageway(mx + s.dx * e + lx * (s.hw - q), mz + s.dz * e + lz * (s.hw - q), my, s, -0.3) && !sameWay(s, mx + s.dx * e + lx * (s.hw - q), mz + s.dz * e + lz * (s.hw - q), my)))) continue;
           const o = s.hw - 0.8; // kaldırıma yaslı; şerit payı entities.js laneOffset ile aynı (1.7 m)
           park(mx + lx * o, my + 0.02, mz + lz * o, Math.atan2(s.dx, s.dz) + (s.ow ? 0 : sg > 0 ? Math.PI : 0), sRand(mz * 3.1, mx));
         }
@@ -1161,9 +1224,15 @@ export function createWorld(scene, textures, waterMat, treeKit) {
 
   // ---------- Sorgular ----------
   const probe = { y: 0, road: false, water: false, seg: null, walk: false };
+  // İç (parçanın üstünde) adaylar, uç kapaklarından önce gelir: dik yolda kapak sahte basamak yaratmasın
+  const cIn = { y: 0, s: null, w: false }, cCap = { y: 0, s: null, w: false }, cHigh = { y: 0, s: null, w: false };
+  function offer(c, y, s, walk) {
+    // önce araç yolu, sonra kaldırım; farklı kotlarda en yükseği
+    if (!c.s || y > c.y + 0.35 || (c.w && !walk && y > c.y - 0.35)) { c.y = y; c.s = s; c.w = walk; }
+  }
   function roadProbe(x, z, curY, out) {
     const arr = segHash.get(hkey(Math.floor(x / SEG_CELL), Math.floor(z / SEG_CELL)));
-    let by = null, bs = null, bw = false;
+    cIn.s = cCap.s = cHigh.s = null;
     if (arr) for (const s of arr) {
       const t = (x - s.ax) * s.dx + (z - s.az) * s.dz;
       const tc = t < 0 ? 0 : t > s.len ? s.len : t;
@@ -1177,11 +1246,32 @@ export function createWorld(scene, textures, waterMat, treeKit) {
         y += SIDEWALK_H; walk = true;
       }
       if (y > curY + 1.7) continue;
-      // önce araç yolu, sonra kaldırım; farklı kotlarda en yükseği
-      if (by === null || y > by + 0.35 || (bw && !walk && y > by - 0.35)) { by = y; bs = s; bw = walk; }
+      offer(y > curY + 1 ? cHigh : t < -0.05 || t > s.len + 0.05 ? cCap : cIn, y, s, walk);
     }
-    if (out) { out.seg = bs; out.walk = bw; }
-    return by;
+    const near = (c) => c.s && c.y > curY - 1.5;
+    let c = near(cIn) ? cIn : near(cCap) ? cCap : cIn.s && cCap.s ? (cIn.y >= cCap.y ? cIn : cCap) : cIn.s ? cIn : cCap.s ? cCap : null;
+    if (c === cIn && cIn.w && cCap.s && !cCap.w && Math.abs(cCap.y - cIn.y) < 0.35) c = cCap;
+    if (cHigh.s && (!c || c.y < curY - 1.5)) c = cHigh;
+    if (out) { out.seg = c ? c.s : null; out.walk = c ? c.w : false; }
+    return c ? c.y : null;
+  }
+  // Nokta, ortası binasız bir araç yolunun şeridi içinde mi? (yola taşan bina köşeleri aracı durdurmasın)
+  function hitsProp(x, z, y) {
+    const arr = polyHash.get(hkey(Math.floor(x / POLY_CELL), Math.floor(z / POLY_CELL)));
+    if (arr) for (const q of arr) if (q.prop && !q.dead && x >= q.x0 && x <= q.x1 && z >= q.z0 && z <= q.z1 && y <= q.top && inPoly(x, z, q.p)) return true;
+    return false;
+  }
+  function onCarriageway(x, z, y, skip = null, inset = 0.25) {
+    const arr = segHash.get(hkey(Math.floor(x / SEG_CELL), Math.floor(z / SEG_CELL)));
+    if (arr) for (const s of arr) {
+      if (s.k > 3 || s.w < 4 || s === skip) continue;
+      const t = (x - s.ax) * s.dx + (z - s.az) * s.dz;
+      if (t < 0 || t > s.len) continue;
+      const ex = x - s.ax - s.dx * t, ez = z - s.az - s.dz * t;
+      if (ex * ex + ez * ez > (s.hw - inset) ** 2 || Math.abs(s.ay + ((s.by - s.ay) * t) / s.len - y) > 2) continue;
+      if (skip || s.k <= 2 || !hitsBuilding(s.ax + s.dx * t, s.az + s.dz * t, y + 1, true)) return true;
+    }
+    return false;
   }
   const roadAt = (x, z, curY) => roadProbe(x, z, curY, null);
   function segAt(x, z, curY) { roadProbe(x, z, curY, probe); return probe.seg; }
@@ -1319,7 +1409,7 @@ export function createWorld(scene, textures, waterMat, treeKit) {
   return {
     init, updateTiles, terrainHeightAt, roadAt, segAt, groundAt, streetNameAt, hitsBuilding, findNearestRoad, collectSegments, isReadyAt, nearestRoadDist,
     updateGrass, getLampVersion: () => lampVersion,
-    addLoosePoly, removePoly, portals,
+    addLoosePoly, removePoly, portals, onCarriageway, hitsProp,
     takeParked(rec) { rec.gone = true; takenParked.add(rec.key); if (rec.poly) removePoly(rec.poly); },
     getLines: () => lines,
     getLoadedCount: () => loaded.size,
