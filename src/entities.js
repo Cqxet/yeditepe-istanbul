@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { createFerryKit, builder, capsule } from './ferries.js';
-import { CATALOG, streetGeo, specOf, loadFull, typeOf } from './vehicleModels.js';
+import { CATALOG, streetGeo, hqStreetGeo, setHQTrafficNight, specOf, loadFull, typeOf } from './vehicleModels.js';
 import { upgradeVehicleToAAA } from './aaaVehicle.js';
 import { upgradeHQVehicle } from './hqVehicle.js';
 
@@ -202,15 +202,38 @@ export function createTrafficSystem(scene, world) {
     cars.push({ id: i, type, slot, color: pal0[(i * 7) % pal0.length], L: g.L, W: g.W, active: false, x: 0, y: 0, z: 0, heading: 0, pitch: 0, speed: 0, brake: false, lane: 0, path: [], s: 0, stuck: 0, bump: 0, zone: null, odo: 0, sAt: -99 });
   }
   // Her tipte: trafik yuvaları + yakındaki park/bırakılmış araçlar için ek yuvalar (POOL)
+  // HQ PBR modeli olan 29 araçta trafik de gerçek sanatçı modelleriyle çizilir!
   const POOL = 7;
+  const hqSignMat = new THREE.MeshStandardMaterial({ color: 0xffd54f, emissive: 0xffc830, emissiveIntensity: 0.45, roughness: 0.25 });
   for (const [t] of TYPES) {
-    const n = (counts[t] || 0) + POOL, geo = streetGeo(t);
+    const n = (counts[t] || 0) + POOL;
     const mk = (g, mat, cast) => { const m = new THREE.InstancedMesh(g, mat, n); m.frustumCulled = false; m.castShadow = cast; m.receiveShadow = true; scene.add(m); return m; };
-    inst[t] = { paint: mk(geo.paint, paintMat, true), detail: mk(geo.body, detailMat, false) };
-    if (geo.head) inst[t].head = mk(geo.head, headMat, false);
-    if (geo.tail) inst[t].tail = mk(geo.tail, tailMat, false);
-    for (let i = 0; i < n; i++) inst[t].paint.setColorAt(i, c.setHex(0xffffff));
-    if (inst[t].tail) for (let i = 0; i < n; i++) inst[t].tail.setColorAt(i, c.setHex(0x5c0f0a));
+    const hq = hqStreetGeo(t);
+    if (hq && hq.body && hq.bodyMat) {
+      const paint = mk(hq.body, hq.bodyMat, true);
+      const meshes = [paint];
+      if (hq.glass) meshes.push(mk(hq.glass, hq.glassMat, false));
+      if (hq.optics) meshes.push(mk(hq.optics, hq.opticsMat, false));
+      if (hq.wheel) meshes.push(mk(hq.wheel, hq.wheelMat, false));
+      if (CATALOG[t].sign) {
+        const sp = specOf(t);
+        const sg = new THREE.BoxGeometry(0.62, 0.16, 0.20);
+        sg.translate(0, sp.H + 0.08, -0.10);
+        meshes.push(mk(sg, hqSignMat, false));
+      }
+      inst[t] = { paint, meshes };
+      for (let i = 0; i < n; i++) paint.setColorAt(i, c.setHex(0xffffff));
+    } else {
+      const geo = streetGeo(t);
+      const paint = mk(geo.paint, paintMat, true), detail = mk(geo.body, detailMat, false);
+      const meshes = [paint, detail];
+      const rec = { paint, detail, meshes };
+      if (geo.head) { rec.head = mk(geo.head, headMat, false); meshes.push(rec.head); }
+      if (geo.tail) { rec.tail = mk(geo.tail, tailMat, false); meshes.push(rec.tail); }
+      inst[t] = rec;
+      for (let i = 0; i < n; i++) paint.setColorAt(i, c.setHex(0xffffff));
+      if (rec.tail) for (let i = 0; i < n; i++) rec.tail.setColorAt(i, c.setHex(0x5c0f0a));
+    }
   }
   for (const a of cars) inst[a.type].paint.setColorAt(a.slot, c.setHex(a.color));
 
@@ -728,29 +751,31 @@ export function createTrafficSystem(scene, world) {
         a.pitch = -Math.atan2(f[1] - b[1], half * 2);
       }
 
+      setHQTrafficNight(nightGlow);
+      hqSignMat.emissiveIntensity = 0.25 + nightGlow * 0.9;
       nearT -= dt;
       if (nearT <= 0) { nearT = 0.35; refreshNear(px, pz); }
-      for (const [t] of TYPES) { const I = inst[t]; for (let i = counts[t] || 0; i < (counts[t] || 0) + POOL; i++) for (const k of ['paint', 'detail', 'head', 'tail']) if (I[k]) I[k].setMatrixAt(i, ZERO); I.n = 0; }
+      for (const [t] of TYPES) { const I = inst[t]; for (let i = counts[t] || 0; i < (counts[t] || 0) + POOL; i++) for (const m of I.meshes) m.setMatrixAt(i, ZERO); I.n = 0; }
       for (const r of nearList) {
         if (r.gone) continue;
         const I = inst[r.type];
         P.set(r.x, r.y, r.z); E.set(0, r.h, 0);
         M.compose(P, Q.setFromEuler(E), S1);
-        for (const k of ['paint', 'detail', 'head', 'tail']) if (I[k]) I[k].setMatrixAt(r.slot, M);
+        for (const m of I.meshes) m.setMatrixAt(r.slot, M);
         I.n++;
       }
       for (const a of cars) {
         const I = inst[a.type];
-        if (!a.active) { for (const k of ['paint', 'detail', 'head', 'tail']) if (I[k]) I[k].setMatrixAt(a.slot, ZERO); continue; }
+        if (!a.active) { for (const m of I.meshes) m.setMatrixAt(a.slot, ZERO); continue; }
         I.n++;
         P.set(a.x, a.y + 0.03, a.z);
         E.set(a.pitch, a.heading, 0);
         M.compose(P, Q.setFromEuler(E), S1);
-        for (const k of ['paint', 'detail', 'head', 'tail']) if (I[k]) I[k].setMatrixAt(a.slot, M);
+        for (const m of I.meshes) m.setMatrixAt(a.slot, M);
         if (I.tail) I.tail.setColorAt(a.slot, c.setHex(a.brake ? 0xff3020 : nightGlow > 0.1 ? 0xa81810 : 0x5c0f0a));
       }
       for (const I of Object.values(inst)) {
-        for (const k of ['paint', 'detail', 'head', 'tail']) if (I[k]) { I[k].visible = I.n > 0; I[k].instanceMatrix.needsUpdate = true; }
+        for (const m of I.meshes) { m.visible = I.n > 0; m.instanceMatrix.needsUpdate = true; }
         if (I.tail) I.tail.instanceColor.needsUpdate = true;
       }
     },

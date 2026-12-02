@@ -408,10 +408,12 @@ window.addEventListener('keydown', (e) => {
 
   if (e.code === 'Escape') {
     if (toolMode === 3) { setTool(1); return; }
+    if (ui.isGarageOpen()) { ui.setGarageOpen(false); return; }
     if (ui.isRadioWheelOpen()) { ui.setRadioWheelOpen(false); return; }
     ui.openPause('map');
     return;
   }
+  if (e.code === 'KeyG') { ui.setGarageOpen(!ui.isGarageOpen()); return; }
   if (e.code === 'KeyM') { ui.openPause('map'); return; }
   if (e.code === 'KeyO') { ui.openPause('settings'); return; }
   if (e.code === 'KeyF') { toggleVehicleMode(); return; }

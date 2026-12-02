@@ -188,6 +188,7 @@
 
     <!-- Üst Sağ Hızlı Butonlar -->
     <div class="yt-top-actions">
+      <button class="yt-icon-btn" id="btn-garage" title="Garaj / Araç Seç (G)">🚗 Garaj (G)</button>
       <button class="yt-icon-btn" id="btn-tod" title="Gün / Hava Durumu (T)">☀ Gün Batımı</button>
       <button class="yt-icon-btn" id="btn-open-map" title="İstanbul Haritası (M)">🗺 Harita</button>
       <button class="yt-icon-btn" id="btn-open-settings" title="Ayarlar (O)">⚙ Ayarlar</button>
@@ -218,12 +219,42 @@
         <span class="yt-rpm"><i id="hud-rpm"></i></span>
       </div>
       <div class="yt-controls-strip">
-        <kbd>F</kbd> Her araca bin/in · <kbd>Q</kbd>/<kbd>N</kbd> Radyo · <kbd>V</kbd> Kamera · <kbd>T</kbd> Hava · <kbd>M</kbd> Harita · <kbd>3</kbd> Dürbün · <kbd>F2</kbd> Uç
+        <kbd>G</kbd> Garaj · <kbd>F</kbd> Her araca bin/in · <kbd>Q</kbd>/<kbd>N</kbd> Radyo · <kbd>V</kbd> Kamera · <kbd>T</kbd> Hava · <kbd>M</kbd> Harita · <kbd>3</kbd> Dürbün · <kbd>F2</kbd> Uç
       </div>
     </div>
   </div>
 
   <div id="fade"></div>
+
+  <!-- ==================== HIZLI GARAJ / ARAÇ SEÇİCİ (G) ==================== -->
+  <style>
+    #garage-modal{position:fixed;inset:0;z-index:1200;display:none;align-items:center;justify-content:center;background:rgba(6,10,16,.68);backdrop-filter:blur(10px)}
+    #garage-modal.open{display:flex}
+    .garage-card-wrap{width:min(920px,92vw);max-height:82vh;display:flex;flex-direction:column;background:rgba(14,19,28,.94);border:1px solid rgba(255,255,255,.14);border-radius:16px;padding:18px 20px;color:#f1f5f9;box-shadow:0 24px 60px rgba(0,0,0,.6)}
+    .garage-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:12px;padding-bottom:10px;border-bottom:1px solid rgba(255,255,255,.1)}
+    .garage-head h2{margin:0;font-size:18px;letter-spacing:.3px}
+    .garage-head small{color:#94a3b8;font-size:12px;margin-left:10px}
+    .garage-close{background:rgba(255,255,255,.08);border:1px solid rgba(255,255,255,.15);color:#fff;border-radius:8px;padding:6px 12px;cursor:pointer;font-weight:600}
+    .garage-close:hover{background:rgba(255,255,255,.18)}
+    #garage-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(168px,1fr));gap:10px;overflow-y:auto;padding-right:4px}
+    .g-item{display:flex;flex-direction:column;gap:4px;text-align:left;background:rgba(255,255,255,.05);border:1px solid rgba(255,255,255,.1);border-radius:10px;padding:10px 12px;color:#e2e8f0;cursor:pointer;transition:.14s}
+    .g-item:hover{background:rgba(255,255,255,.12);border-color:rgba(244,183,58,.65);transform:translateY(-1px)}
+    .g-item.active{background:rgba(244,183,58,.18);border-color:#f4b73a}
+    .g-row{display:flex;align-items:center;justify-content:space-between;gap:6px}
+    .g-dot{width:11px;height:11px;border-radius:50%;border:1px solid rgba(255,255,255,.4);flex:none}
+    .g-name{font-weight:700;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+    .g-meta{font-size:11px;color:#94a3b8;display:flex;justify-content:space-between}
+    .g-hq{font-size:10px;font-weight:700;color:#fbbf24;background:rgba(251,191,36,.15);padding:1px 5px;border-radius:4px}
+  </style>
+  <div id="garage-modal">
+    <div class="garage-card-wrap">
+      <div class="garage-head">
+        <div><h2>🚗 İstanbul Garajı <small>Anında araç değiştir (34 araç · Kapat: G veya ESC)</small></h2></div>
+        <button class="garage-close" id="btn-garage-close">✕ Kapat</button>
+      </div>
+      <div id="garage-grid"></div>
+    </div>
+  </div>
 
   <!-- ==================== RADYO ÇARKI (Q) ==================== -->
   <div id="radio-wheel">
