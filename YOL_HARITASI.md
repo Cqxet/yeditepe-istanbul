@@ -78,7 +78,7 @@ Bulgular:
   3. **Trafik ve yayalar:** 1,2–1,7 ms GPU, 1,6–3,2 ms CPU.
 - 60 FPS için bütçe 16,7 ms. Bağcılar dışında her nokta sınırın üstünde, ama payı dar (65–90 FPS üst sınır). Bağcılar yüksek ve orta ayarda 50 FPS'te kalıyor.
 
-### 0.6 Performans iyileştirme (0.5'in sonucuna göre) — devam ediyor
+### 0.6 Performans iyileştirme (0.5'in sonucuna göre) ✅ (yapıldı, `main`'e birleştirildi)
 - [x] Ölçüldü (`__yt.breakdown(nokta, {hide})`: kare içi her render çağrısının GPU süresi, istenen nesne grubunu gizleyerek):
   - Bağcılar'da 18,6 ms'nin 15,8 ms'si ana sahne geçişi (gölge dahil). Son işlem, bulut ve atmosfer toplam ~2,7 ms.
   - Çözünürlük 1080p → 720p (%56 daha az piksel) GPU'yu yalnızca %5–22 düşürüyor: piksel boyama darboğaz değil.
@@ -89,9 +89,22 @@ Bulgular:
   - Not: 125 m'lik parçalar denendi. Çizim çağrısı 9 → 188'e çıktı ve kazancı yedi. 250 m dengeli.
 - [x] Denendi, etkisiz, geri alındı: en dış halkada (500 m – 1,25 km) küçük eşyaları gizlemek. Çizim çağrısı değişmedi.
 - [x] Ölçüm güvenilirliği: aynı kodla iki ölçüm çoğu noktada < 0,5 ms farklı, ama ara sıra 2–3 ms sapma oluyor. 1 ms'lik kazançlar için en az iki ölçüm gerekli.
-- [ ] **Hâlâ hedefte değil:** Bağcılar yüksek/orta ~18 ms (≈55 FPS).
-- [ ] Sıradaki: "Orta" ayarı anlamlı yap. Gerçekten pahalı olan kalemleri azaltsın, son işlem efektlerini değil: park etmiş araba ve balkon mesafesi (3×3 karo → yakın çevre), gölge mesafesi (gölge kamerası 420 m → daha kısa), uzak şehir kutu yoğunluğu, trafik ve yaya yoğunluğu. "Yüksek" bugünkü görüntüyü korur.
-- [ ] Hedef: orta ayarda 1080p'de her test noktasında en az 16,7 ms altı (60 FPS), Bağcılar dahil. Her değişiklikten sonra `profile` + `shotAll` ile görüntü kaybı kontrolü.
+- [x] **"Orta" (ve "Düşük") ayar anlamlı yapıldı** (dal: `perf/orta-kalite-60fps`; **Yüksek** bugünkü görüntüyü koruyor):
+  - `src/world.js`: `world.setQuality(q)` + `updateDynamicLOD` eklendi. Orta ayarda balkonlar 280 m içinde görünür ve gölge düşürmez, park etmiş araçlar 480 m içindeki karolarda görünür, sokak lambaları 3×3 karoda (`dd <= 1`) kalır. Düşük ayarda balkon 160 m, park 300 m, meydan eşyası merkez karo.
+  - `src/main.js`: Orta ayarda gölge kamerası `420 m → 210 m`; trafik ve yaya yoğunluğu ölçeği yüksek `1.0`, orta `0.55`, düşük `0.35`.
+  - `src/farCity.js`: Uzak şehir kutuları yüklenirken hacme göre büyükten küçüğe sıralanır; `far.setQuality(q)` orta ayarda sektör yarıçapını `3 → 2` ve yoğunluğu `%45` yapar (silüeti tutan büyük binalar kalır, küçükler seyrelir), düşükte `%25`.
+- [x] **Doğrulama (1920×1080, 2 tur `profile`, `.shots/perf/orta06-1.json` & `orta06-2.json`):**
+  - **Orta ayar her noktada 16,7 ms (60 FPS) hedefinin çok altında (8,6–12,7 ms → 78–118 FPS):**
+    - Bağcılar: **17,8 → 12,7 ms** (56 → **78–79 FPS**, 14,0 → 10,7 M üçgen)
+    - Sultanahmet: **14,3 → 12,0 ms** (70 → **82–84 FPS**)
+    - Kadıköy sokak / gece: **14,9 → 12,1 / 12,0 ms** (67 → **81–85 FPS**)
+    - Levent: **14,4 → 11,1 ms** (70 → **90–91 FPS**)
+    - Galata Köprüsü / 15 Temmuz / Beykoz: **8,6 / 9,1 / 8,7 ms** (**110–118 FPS**)
+  - **Düşük ayar:** Bağcılar 12,7 → **8,0 ms (125 FPS)**, tüm noktalar 124–184 FPS.
+  - **Görsel karşılaştırma (`compare-shots.mjs`):**
+    - `balkon` vs `orta06-high`: 7 noktada %0,0–0,4 fark (Sultanahmet %1,3 — hareket eden tramvay). Yüksek ayar değişmedi.
+    - `orta06-high` vs `orta06-med`: %1,1–6,4 fark (`.shots/fark-orta06-high-orta06-med/`), uzak silüet ve yakın çevre bütünlüğü korunuyor.
+- [x] Kullanıcı onayıyla commit ve `main`'e birleştirme (dal: `perf/orta-kalite-60fps`).
 
 ### 0.6b Araç içi (birinci şahıs) kamera ✅ (kullanıcı isteği, yapıldı, commit edilmedi)
 - [x] Eski hâli: V ile "Sürücü / Birinci Şahıs" vardı ama kamera dış modelin kabuğunun içine giriyordu (kaput yok, ızgaranın arkası, havada direkler).

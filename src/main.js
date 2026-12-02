@@ -38,14 +38,17 @@ sun.shadow.radius = 1.6;
 scene.add(sun);
 
 let post = null;
+let world = null;
 function applyGraphicsSettings() {
   const hq = settings.quality;
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, hq === 'high' ? 1.5 : 1));
   renderer.shadowMap.enabled = settings.shadows && hq !== 'low';
   sun.castShadow = renderer.shadowMap.enabled;
+  sun.shadow.camera.far = hq === 'high' ? 420 : 210;
   sun.shadow.mapSize.setScalar(hq === 'high' ? 4096 : 2048);
   if (sun.shadow.map) { sun.shadow.map.dispose(); sun.shadow.map = null; }
   if (post) Object.assign(post.opts, hq === 'high' ? { ao: true, ssr: true, bloom: true, shafts: true, samples: 4 } : hq === 'medium' ? { ao: true, ssr: false, bloom: true, shafts: true, samples: 2 } : { ao: false, ssr: false, bloom: true, shafts: false, samples: 0 });
+  if (world) world.setQuality(hq);
   camera.fov = settings.fov;
   camera.updateProjectionMatrix();
 }
@@ -64,7 +67,8 @@ const env = createEnvironment(renderer, scene);
 post = createPost(renderer, env.atmo.sky, env.ocean);
 applyGraphicsSettings();
 const lampMap = createLampMap();
-const world = createWorld(scene, textures, env.waterMat, createTrees());
+world = createWorld(scene, textures, env.waterMat, createTrees());
+world.setQuality(settings.quality);
 const playerCar = createPlayerCar(scene, settings.vehicleStyle);
 const cockpit = createCockpit(playerCar);
 const playerChar = createPlayerCharacter(scene);
@@ -1074,10 +1078,11 @@ function frame(now) {
       ? { x: carState.x, y: carState.y, z: carState.z, heading: carState.heading, speed: carState.speed, L: playerCar.spec?.L || 4.4, W: playerCar.spec?.W || 1.9, car: true }
       : { x: footState.x, y: footState.y, z: footState.z, heading: footState.heading, speed: footState.speed, L: 0.6, W: 0.6, car: false };
     const parkedCar = { x: carState.x, y: carState.y, z: carState.z, heading: carState.heading, speed: 0, L: playerCar.spec?.L || 4.4, W: playerCar.spec?.W || 1.9 };
-    traffic.update(dt, active.x, active.z, settings.trafficDensity, nightGlow, mode === 'tram' || mode === 'freecam' ? parkedCar : you, cam, { trams, peds: cityLife.peds });
+    const qScale = settings.quality === 'high' ? 1 : settings.quality === 'medium' ? 0.55 : 0.35;
+    traffic.update(dt, active.x, active.z, settings.trafficDensity * qScale, nightGlow, mode === 'tram' || mode === 'freecam' ? parkedCar : you, cam, { trams, peds: cityLife.peds });
     const onRail = traffic.cars.filter((q) => q.active && Math.hypot(q.x - active.x, q.z - active.z) < 200);
     trams.update(dt, nightGlow, active.x, active.z, (you && mode !== 'tram' ? [you, parkedCar] : [parkedCar]).concat(onRail));
-    cityLife.update(dt, elapsed, active.x, active.y, active.z, settings.crowdDensity, nightGlow, you, cam);
+    cityLife.update(dt, elapsed, active.x, active.y, active.z, settings.crowdDensity * qScale, nightGlow, you, cam);
   }
 
   placeCar(dt);
