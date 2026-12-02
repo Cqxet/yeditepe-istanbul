@@ -160,7 +160,12 @@ RTX 3050 Laptop (4 GB VRAM) üzerinde 1080p Orta ayarda **≥ 60 FPS** hedefini 
 - [x] **1. şahıs kokpit (`src/cockpit.js`) & trafik boyası (`src/entities.js`):** taksilerde canlı TL sayan taksimetre, Polis'te Emniyet MDT/radar ekranı, Togg'da EV batarya/menzil göstergesi, İETT/Dolmuş'ta hat ekranı; 96 AI trafik aracında showroom metalik parlaklık iyileştirmesi.
 - [x] **Doğrulama:** 34/34 araç tarayıcıda gerçek RTX 3050 üzerinde yüklendi ve doğrulandı (**0 konsol/WebGL hatası**), 12 temsilci aracın ön/arka yakın plan kareleri (`.shots/aaa-filo-v3/`) incelendi, `npm run build` temiz geçti.
 
-### 0.9c AAA Görsel Paket 2 — 3D Bina Silüetleri & İstanbul Sokak Eşyası ⏳ (sırada, akılda tutuldu)
+### 0.9b Gerçek Sanatçı Yapımı 10 HQ PBR Araç Paketi (`public/models/hq/`) ✅ (yapıldı, `main`'e birleştirildi)
+- [x] `scripts/import-car-pack.py`: `generic_passenger_car_pack.glb` içindeki 10 yüksek kaliteli PBR araç (`sedan`, `hatchback`, `compact`, `coupe`, `sport`, `suv`, `offroad`, `pickup`, `minivan`, `wagon`) ayrı temiz `.glb` dosyalarına bölündü (25,5 MB → toplam 5,6 MB WebP), `y = 0` zemine ve `+Z` ileri eksenine oturtuldu, 4 bağımsız `Wheel_FL..RR` ekseni çıkarıldı ve `MetallicRoughness` haritasından piksel-kusursuz boya maskesi alfa kanalına işlendi.
+- [x] `src/hqVehicle.js`, `src/vehicleModels.js`, `src/entities.js`: 29 binek/SUV/spor/pickup/minivan/taksi/polis aracı gerçek PBR sanatçı modellerine bağlandı; panjur, krom, fotoğrafik far/stop optikleri ve AO gölgeleri bozulmadan clearcoat boya renklendirmesi + taksi tepeliği + animasyonlu polis çakar barı eklendi.
+- [x] Galata Köprüsü'nde 12 temsilci aracın ön/arka vitrin kareleri (`.shots/hq-pack-v1/`) doğrulandı (**0 konsol/WebGL hatası**, `npm run build` temiz).
+
+### 0.9c Gerçek 2K PBR Şehir, Asfalt, Cami & 3D Bina Silüetleri (Paket 2) ⏳ (sırada, akılda tutuldu)
 - [ ] **3D çatı & cephe kabartmaları:** çatı parapet duvarları, bacalar, klima dış üniteleri, uydu/TV antenleri, su depoları, tarihi cumbalı evlerde gerçek 3D cumba çıkmaları ve dükkan tenteleri.
 - [ ] **İstanbul sokak yoğunluğu:** kavşak trafik ışıkları, İETT otobüs durakları, çöp konteynerleri, kaldırım dubaları, park çalıları ve sahil/meydan detayları.
 - [ ] **Performans kuralı:** tüm yeni geometri karo içi birleştirilmiş (`merged`) / `InstancedMesh` olacak ve 1080p Orta ayarda ≥ 60 FPS korunacak.

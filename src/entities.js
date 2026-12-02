@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { createFerryKit, builder, capsule } from './ferries.js';
 import { CATALOG, streetGeo, specOf, loadFull, typeOf } from './vehicleModels.js';
 import { upgradeVehicleToAAA } from './aaaVehicle.js';
+import { upgradeHQVehicle } from './hqVehicle.js';
 
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 const angDiff = (a, b) => Math.atan2(Math.sin(a - b), Math.cos(a - b));
@@ -72,9 +73,10 @@ export function createPlayerCar(scene, style = 'taxi') {
     tailMat.color.setHex(0x8c1410); tailMat.roughness = 0.25; tailMat.metalness = 0; tailMat.needsUpdate = true;
     signMat.map = defaultSignTex; signMat.emissiveMap = null; signMat.emissive.setHex(0xffc845); signMat.needsUpdate = true;
     model = scene2;
+    const isHQ = Boolean(spec.hq);
     const pull = [];
     model.traverse((o) => {
-      if (o.isMesh) {
+      if (o.isMesh && !isHQ) {
         const cls = o.name.split('_').pop();
         o.material = MAT[cls] || detailMat;
         o.castShadow = cls !== 'glass';
@@ -99,8 +101,11 @@ export function createPlayerCar(scene, style = 'taxi') {
     chassis.add(model);
     model.visible = exterior;
     for (const w of wheels) w.pivot.visible = exterior;
-    // Tüm 34 araç için gerçekçi AAA yükseltmesi (marka panjuru, far/DRL, jant+kaliper, kaplama, 3D iç mekân)
-    aaa = upgradeVehicleToAAA({ type: t, root, chassis, model, wheels, doors, paintMat, glassMat, headMat, tailMat, signMat, spec });
+    if (isHQ) {
+      aaa = upgradeHQVehicle({ type: t, color, root, chassis, model, wheels, spec });
+    } else {
+      aaa = upgradeVehicleToAAA({ type: t, root, chassis, model, wheels, doors, paintMat, glassMat, headMat, tailMat, signMat, spec });
+    }
     aaa.setVisible(exterior);
     headLight.position.z = spec.L / 2;
     paintMat.color.setHex(color ?? spec.colors[0]);

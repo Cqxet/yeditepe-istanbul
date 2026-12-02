@@ -408,6 +408,43 @@ export function installShots(yt) {
             await frames(25);
             await save(tag, 'cockpit', 'png', await grab());
           } finally { restore(); }
+        } else if (cmd === 'hq') {
+          box.textContent = `RUNNING HQ 10-car pack showcase(${tag})...`;
+          const restore = fixSize();
+          const prevTraffic = yt.settings.trafficDensity;
+          try {
+            yt.freezePerf();
+            yt.settings.trafficDensity = 0;
+            const c = yt.carState, h = c.heading;
+            const fx = Math.sin(h), fz = Math.cos(h), rx = Math.cos(h), rz = -Math.sin(h);
+            c.x += rx * 2.4; c.z += rz * 2.4;
+            yt.playerCar.root.position.set(c.x, c.y, c.z);
+            yt.applyTOD(3);
+            const lookCar = (ox, oy, oz, tx = 0, ty = 0.72, tz = 0) => {
+              const cx = c.x + rx * ox + fx * oz, cy = c.y + oy, cz = c.z + rz * ox + fz * oz;
+              const lx = c.x + rx * tx + fx * tz, ly = c.y + ty, lz = c.z + rz * tx + fz * tz;
+              const dx = lx - cx, dz = lz - cz;
+              yt.fly(cx, cy, cz, Math.atan2(dx, dz), Math.atan2(ly - cy, Math.hypot(dx, dz)));
+            };
+            // Tüm 10 benzersiz HQ sanatçı modelini temsil eden araçları çek!
+            const showcase = ['taxi', 'bmw3', 'leon', 'clio', 'coupe', 'super', 'togg', 'range', 'ranger', 'siyahtaksi', 'octavia', 'polis'];
+            for (const t of showcase) {
+              box.textContent = `HQ SHOWCASE: ${t}...`;
+              await yt.playerCar.setVehicle(t);
+              yt.playerCar.updateVisuals(0, 0.28, false, false, 0.3, 0.12, 0);
+              const sp = yt.playerCar.spec;
+              const d = Math.max(3.4, sp.L * 0.78);
+              const camH = Math.max(1.30, sp.H * 0.90);
+              const tgtY = sp.H * 0.45;
+              lookCar(d * 0.72, camH, d * 0.95, 0, tgtY, sp.L * 0.04);
+              await frames(14);
+              await save(tag, `${t}-front`, 'png', await grab());
+              yt.playerCar.updateVisuals(0, 0, true, false, 0.3, 0.12, 0);
+              lookCar(-d * 0.70, camH, -d * 0.95, 0, tgtY, -sp.L * 0.04);
+              await frames(12);
+              await save(tag, `${t}-rear`, 'png', await grab());
+            }
+          } finally { yt.settings.trafficDensity = prevTraffic; restore(); }
         } else if (cmd === 'fleet') {
           box.textContent = `RUNNING fleet AAA showcase(${tag})...`;
           const restore = fixSize();

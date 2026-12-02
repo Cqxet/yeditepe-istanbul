@@ -9,38 +9,38 @@ const P = {
   yellow: [0xf2b01e],
 };
 
-// geo: model kimliği, w: trafikteki ağırlık, p: park ağırlığı, güç kW, kütle kg, azami hız km/h, çekiş tutuşu
+// geo: eski sokak/ticari model kimliği, hq: yüksek kaliteli sanatçı yapımı PBR GLB kimliği (public/models/hq/)
 export const CATALOG = {
-  taxi: { geo: 'egea', name: 'İstanbul Taksi', colors: P.yellow, w: 0.2, p: 0.03, kw: 85, kg: 1350, vmax: 180, grip: 0.86, sign: true },
-  leon: { geo: 'leon', name: 'Seat Leon', colors: [0xb3201f, 0x1d4f9c, 0xf0f0ee, 0x3b4047, 0x15171a, 0x2f7d8c], w: 0.07, p: 0.1, kw: 110, kg: 1340, vmax: 215, grip: 0.95 },
-  egea: { geo: 'egea', name: 'Fiat Egea', colors: P.common, w: 0.13, p: 0.17, kw: 70, kg: 1260, vmax: 185, grip: 0.86 },
-  clio: { geo: 'clio', name: 'Renault Clio', colors: P.common, w: 0.11, p: 0.17, kw: 67, kg: 1150, vmax: 180, grip: 0.86 },
-  corolla: { geo: 'corolla', name: 'Toyota Corolla', colors: P.common, w: 0.08, p: 0.11, kw: 97, kg: 1370, vmax: 190, grip: 0.88 },
-  passat: { geo: 'passat', name: 'VW Passat', colors: P.common, w: 0.07, p: 0.08, kw: 110, kg: 1480, vmax: 220, grip: 0.92 },
-  bmw3: { geo: 'bmw3', name: 'BMW 3 Serisi', colors: [0x15171a, 0xf0f0ee, 0x1f3f78, 0x6f7780], w: 0.04, p: 0.05, kw: 140, kg: 1500, vmax: 240, grip: 1.0, rwd: true },
-  duster: { geo: 'duster', name: 'Dacia Duster', colors: P.common, w: 0.05, p: 0.07, kw: 85, kg: 1300, vmax: 175, grip: 0.82 },
-  togg: { geo: 'togg', name: 'Togg T10X', colors: [0xf0f0ee, 0x30597e, 0x8e1c26, 0x3d4549, 0xc6bfb0], w: 0.04, p: 0.05, kw: 160, kg: 2100, vmax: 185, grip: 0.95, rwd: true, ev: true },
-  octavia: { geo: 'octavia', name: 'Skoda Octavia Combi', colors: P.common, w: 0.03, p: 0.05, kw: 110, kg: 1400, vmax: 215, grip: 0.9 },
-  doblo: { geo: 'doblo', name: 'Fiat Doblo', colors: [0xf0f0ee, 0xf0f0ee, 0xd8dadd, 0x1f3f78], w: 0.05, p: 0.07, kw: 77, kg: 1450, vmax: 165, grip: 0.8 },
-  ranger: { geo: 'ranger', name: 'Ford Ranger', colors: P.common, w: 0.02, p: 0.02, kw: 125, kg: 2100, vmax: 175, grip: 0.8, rwd: true },
-  turkuaz: { geo: 'corolla', name: 'Turkuaz Taksi', colors: [0x1f9ea8], w: 0.05, p: 0.01, kw: 97, kg: 1400, vmax: 185, grip: 0.87, sign: true },
-  siyahtaksi: { geo: 'vito', name: 'Siyah Taksi (Vito)', colors: [0x111214], w: 0.02, p: 0.01, kw: 120, kg: 2100, vmax: 190, grip: 0.82, rwd: true, sign: true },
-  golf: { geo: 'golf', name: 'VW Golf', colors: P.common, w: 0.06, p: 0.09, kw: 110, kg: 1310, vmax: 220, grip: 0.94 },
-  focus: { geo: 'focus', name: 'Ford Focus', colors: P.common, w: 0.05, p: 0.07, kw: 92, kg: 1320, vmax: 200, grip: 0.92 },
-  i20: { geo: 'i20', name: 'Hyundai i20', colors: P.common, w: 0.06, p: 0.09, kw: 74, kg: 1120, vmax: 185, grip: 0.86 },
-  megane: { geo: 'megane', name: 'Renault Megane', colors: P.common, w: 0.08, p: 0.1, kw: 85, kg: 1330, vmax: 190, grip: 0.88 },
-  civic: { geo: 'civic', name: 'Honda Civic', colors: P.common, w: 0.06, p: 0.07, kw: 95, kg: 1320, vmax: 205, grip: 0.92 },
-  mercedes: { geo: 'mercedes', name: 'Mercedes E Serisi', colors: [0x111214, 0x111214, 0xe9eaec, 0x5c636b], w: 0.04, p: 0.04, kw: 145, kg: 1720, vmax: 240, grip: 0.98, rwd: true },
-  qashqai: { geo: 'qashqai', name: 'Nissan Qashqai', colors: P.common, w: 0.05, p: 0.07, kw: 103, kg: 1420, vmax: 195, grip: 0.86 },
-  captur: { geo: 'captur', name: 'Renault Captur', colors: [0xd9822b, 0xf2f2f0, 0x21497a, 0x3b4047, 0x9c2823], w: 0.04, p: 0.06, kw: 74, kg: 1240, vmax: 175, grip: 0.84 },
-  tucson: { geo: 'tucson', name: 'Hyundai Tucson', colors: P.common, w: 0.05, p: 0.06, kw: 132, kg: 1600, vmax: 200, grip: 0.87 },
-  range: { geo: 'range', name: 'Range Rover', colors: [0x111214, 0xf2f2f0, 0x3a4a3f, 0x6f7780], w: 0.015, p: 0.02, kw: 260, kg: 2450, vmax: 225, grip: 0.9, rwd: true },
-  vito: { geo: 'vito', name: 'Mercedes Vito', colors: [0x111214, 0xf0f0ee, 0x6f7780], w: 0.03, p: 0.03, kw: 120, kg: 2100, vmax: 190, grip: 0.82, rwd: true },
-  polis: { geo: 'polis', name: 'Polis Aracı', colors: [0xf4f5f7], w: 0.02, p: 0.006, kw: 125, kg: 1500, vmax: 215, grip: 0.95 },
-  polissuv: { geo: 'polissuv', name: 'Polis SUV', colors: [0xf4f5f7], w: 0.01, p: 0.004, kw: 140, kg: 1900, vmax: 200, grip: 0.9 },
+  taxi: { geo: 'egea', hq: 'sedan', name: 'İstanbul Taksi', colors: P.yellow, w: 0.2, p: 0.03, kw: 85, kg: 1350, vmax: 180, grip: 0.86, sign: true },
+  leon: { geo: 'leon', hq: 'hatchback', name: 'Seat Leon', colors: [0xb3201f, 0x1d4f9c, 0xf0f0ee, 0x3b4047, 0x15171a, 0x2f7d8c], w: 0.07, p: 0.1, kw: 110, kg: 1340, vmax: 215, grip: 0.95 },
+  egea: { geo: 'egea', hq: 'sedan', name: 'Fiat Egea', colors: P.common, w: 0.13, p: 0.17, kw: 70, kg: 1260, vmax: 185, grip: 0.86 },
+  clio: { geo: 'clio', hq: 'compact', name: 'Renault Clio', colors: P.common, w: 0.11, p: 0.17, kw: 67, kg: 1150, vmax: 180, grip: 0.86 },
+  corolla: { geo: 'corolla', hq: 'sedan', name: 'Toyota Corolla', colors: P.common, w: 0.08, p: 0.11, kw: 97, kg: 1370, vmax: 190, grip: 0.88 },
+  passat: { geo: 'passat', hq: 'sedan', name: 'VW Passat', colors: P.common, w: 0.07, p: 0.08, kw: 110, kg: 1480, vmax: 220, grip: 0.92 },
+  bmw3: { geo: 'bmw3', hq: 'sedan', name: 'BMW 3 Serisi', colors: [0x15171a, 0xf0f0ee, 0x1f3f78, 0x6f7780], w: 0.04, p: 0.05, kw: 140, kg: 1500, vmax: 240, grip: 1.0, rwd: true },
+  duster: { geo: 'duster', hq: 'offroad', name: 'Dacia Duster', colors: P.common, w: 0.05, p: 0.07, kw: 85, kg: 1300, vmax: 175, grip: 0.82 },
+  togg: { geo: 'togg', hq: 'suv', name: 'Togg T10X', colors: [0x30597e, 0xf0f0ee, 0x8e1c26, 0x3d4549, 0xc6bfb0], w: 0.04, p: 0.05, kw: 160, kg: 2100, vmax: 185, grip: 0.95, rwd: true, ev: true },
+  octavia: { geo: 'octavia', hq: 'wagon', name: 'Skoda Octavia Combi', colors: P.common, w: 0.03, p: 0.05, kw: 110, kg: 1400, vmax: 215, grip: 0.9 },
+  doblo: { geo: 'doblo', hq: 'minivan', name: 'Fiat Doblo', colors: [0xf0f0ee, 0xf0f0ee, 0xd8dadd, 0x1f3f78], w: 0.05, p: 0.07, kw: 77, kg: 1450, vmax: 165, grip: 0.8 },
+  ranger: { geo: 'ranger', hq: 'pickup', name: 'Ford Ranger', colors: P.common, w: 0.02, p: 0.02, kw: 125, kg: 2100, vmax: 175, grip: 0.8, rwd: true },
+  turkuaz: { geo: 'corolla', hq: 'sedan', name: 'Turkuaz Taksi', colors: [0x1f9ea8], w: 0.05, p: 0.01, kw: 97, kg: 1400, vmax: 185, grip: 0.87, sign: true },
+  siyahtaksi: { geo: 'vito', hq: 'minivan', name: 'Siyah Taksi (Vito)', colors: [0x111214], w: 0.02, p: 0.01, kw: 120, kg: 2100, vmax: 190, grip: 0.82, rwd: true, sign: true },
+  golf: { geo: 'golf', hq: 'hatchback', name: 'VW Golf', colors: P.common, w: 0.06, p: 0.09, kw: 110, kg: 1310, vmax: 220, grip: 0.94 },
+  focus: { geo: 'focus', hq: 'hatchback', name: 'Ford Focus', colors: P.common, w: 0.05, p: 0.07, kw: 92, kg: 1320, vmax: 200, grip: 0.92 },
+  i20: { geo: 'i20', hq: 'compact', name: 'Hyundai i20', colors: P.common, w: 0.06, p: 0.09, kw: 74, kg: 1120, vmax: 185, grip: 0.86 },
+  megane: { geo: 'megane', hq: 'sedan', name: 'Renault Megane', colors: P.common, w: 0.08, p: 0.1, kw: 85, kg: 1330, vmax: 190, grip: 0.88 },
+  civic: { geo: 'civic', hq: 'sedan', name: 'Honda Civic', colors: P.common, w: 0.06, p: 0.07, kw: 95, kg: 1320, vmax: 205, grip: 0.92 },
+  mercedes: { geo: 'mercedes', hq: 'sedan', name: 'Mercedes E Serisi', colors: [0x111214, 0x111214, 0xe9eaec, 0x5c636b], w: 0.04, p: 0.04, kw: 145, kg: 1720, vmax: 240, grip: 0.98, rwd: true },
+  qashqai: { geo: 'qashqai', hq: 'suv', name: 'Nissan Qashqai', colors: P.common, w: 0.05, p: 0.07, kw: 103, kg: 1420, vmax: 195, grip: 0.86 },
+  captur: { geo: 'captur', hq: 'suv', name: 'Renault Captur', colors: [0xd9822b, 0xf2f2f0, 0x21497a, 0x3b4047, 0x9c2823], w: 0.04, p: 0.06, kw: 74, kg: 1240, vmax: 175, grip: 0.84 },
+  tucson: { geo: 'tucson', hq: 'suv', name: 'Hyundai Tucson', colors: P.common, w: 0.05, p: 0.06, kw: 132, kg: 1600, vmax: 200, grip: 0.87 },
+  range: { geo: 'range', hq: 'offroad', name: 'Range Rover', colors: [0x111214, 0xf2f2f0, 0x3a4a3f, 0x6f7780], w: 0.015, p: 0.02, kw: 260, kg: 2450, vmax: 225, grip: 0.9, rwd: true },
+  vito: { geo: 'vito', hq: 'minivan', name: 'Mercedes Vito', colors: [0x111214, 0xf0f0ee, 0x6f7780], w: 0.03, p: 0.03, kw: 120, kg: 2100, vmax: 190, grip: 0.82, rwd: true },
+  polis: { geo: 'polis', hq: 'sedan', name: 'Polis Aracı', colors: [0xf4f5f7], w: 0.02, p: 0.006, kw: 125, kg: 1500, vmax: 215, grip: 0.95 },
+  polissuv: { geo: 'polissuv', hq: 'suv', name: 'Polis SUV', colors: [0xf4f5f7], w: 0.01, p: 0.004, kw: 140, kg: 1900, vmax: 200, grip: 0.9 },
   ambulans: { geo: 'ambulans', name: 'Ambulans', colors: [0xf6f6f4], w: 0.012, p: 0.003, kw: 125, kg: 2900, vmax: 165, grip: 0.76, rwd: true },
-  super: { geo: 'super', name: 'Süper Spor', colors: [0xc01f24, 0xf2c21a, 0xe8742a, 0x1b1d21], w: 0.005, p: 0.004, kw: 450, kg: 1480, vmax: 325, grip: 1.2, rwd: true },
-  coupe: { geo: 'coupe', name: 'Spor Kupe', colors: [0xc01f24, 0x1b1d21, 0xe9c21c, 0x1f4e8c], w: 0.01, p: 0.01, kw: 220, kg: 1420, vmax: 270, grip: 1.1, rwd: true },
+  super: { geo: 'super', hq: 'sport', name: 'Süper Spor', colors: [0xc01f24, 0xf2c21a, 0xe8742a, 0x1b1d21], w: 0.005, p: 0.004, kw: 450, kg: 1480, vmax: 325, grip: 1.2, rwd: true },
+  coupe: { geo: 'coupe', hq: 'coupe', name: 'Spor Kupe', colors: [0x1f4e8c, 0xc01f24, 0x1b1d21, 0xe9c21c], w: 0.01, p: 0.01, kw: 220, kg: 1420, vmax: 270, grip: 1.1, rwd: true },
   transit: { geo: 'transit', name: 'Ford Transit', colors: [0xf0f0ee, 0xf0f0ee, 0xe0e2e5, 0x1f3f78], w: 0.04, p: 0.02, kw: 96, kg: 2300, vmax: 160, grip: 0.76, rwd: true },
   dolmus: { geo: 'transit', name: 'Sarı Dolmuş', colors: P.yellow, w: 0.04, p: 0, kw: 96, kg: 2600, vmax: 150, grip: 0.74, rwd: true },
   bus: { geo: 'bus', name: 'İETT Otobüsü', colors: [0xf2c11e, 0xd7263d, 0x2a6db0, 0x6b3f8e], w: 0.05, p: 0, kw: 220, kg: 12500, vmax: 100, grip: 0.62, rwd: true },
@@ -53,6 +53,7 @@ const base = `${import.meta.env.BASE_URL}models/`;
 const loader = new GLTFLoader();
 const load = (f) => loader.loadAsync(base + f);
 let specs = null;
+let hqSpecs = null;
 const street = {};       // geo -> { paint, body, head, tail }
 const fullCache = new Map();
 export const boatModels = [];
@@ -77,7 +78,10 @@ function plain(g) {
 }
 
 export async function loadVehicles() {
-  specs = await (await fetch(`${base}index.json`)).json();
+  [specs, hqSpecs] = await Promise.all([
+    fetch(`${base}index.json`).then((r) => r.json()),
+    fetch(`${base}hq/index.json`).then((r) => (r.ok ? r.json() : {})).catch(() => ({})),
+  ]);
   await Promise.all(Object.keys(specs).map(async (id) => {
     const g = await load(`${id}-lod.glb`);
     const part = {};
@@ -111,8 +115,9 @@ export async function loadVehicles() {
 export const geoKey = (type) => (CATALOG[type].sign ? `s:${type}` : CATALOG[type].geo);
 export const streetGeo = (type) => street[geoKey(type)];
 export function specOf(type) {
-  const t = typeOf(type), s = specs[CATALOG[t].geo];
-  return { ...s, ...CATALOG[t], type: t };
+  const t = typeOf(type), c = CATALOG[t];
+  const s = (c.hq && hqSpecs?.[c.hq]) ? hqSpecs[c.hq] : specs[c.geo];
+  return { ...s, ...c, type: t };
 }
 export const isLoaded = () => Boolean(specs);
 
@@ -124,9 +129,10 @@ export function pickType(rnd, key = 'p') {
   return 'egea';
 }
 
-// Oyuncu için ayrıntılı model
+// Oyuncu için ayrıntılı model (hq varsa gerçek PBR sanatçı GLB'si!)
 export async function loadFull(type) {
-  const id = CATALOG[typeOf(type)].geo;
-  if (!fullCache.has(id)) fullCache.set(id, load(`${id}.glb`));
-  return (await fullCache.get(id)).scene.clone(true);
+  const c = CATALOG[typeOf(type)];
+  const key = c.hq ? `hq/${c.hq}.glb` : `${c.geo}.glb`;
+  if (!fullCache.has(key)) fullCache.set(key, load(key));
+  return (await fullCache.get(key)).scene.clone(true);
 }
