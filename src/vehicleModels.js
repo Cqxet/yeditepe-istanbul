@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { createHQBodyMaterial } from './hqVehicle.js';
 
@@ -10,11 +11,14 @@ const P = {
   yellow: [0xf2b01e],
 };
 
-// geo: eski sokak/ticari model kimliği, hq: yüksek kaliteli sanatçı yapımı PBR GLB kimliği (public/models/hq/)
+// geo: eski sokak/ticari model kimliği, hq: oyuncu gerçek PBR GLB, thq: hafif trafik PBR GLB
 export const CATALOG = {
-  taxi: { geo: 'egea', hq: 'sedan', name: 'İstanbul Taksi', colors: P.yellow, w: 0.2, p: 0.03, kw: 85, kg: 1350, vmax: 180, grip: 0.86, sign: true },
-  leon: { geo: 'leon', hq: 'hatchback', name: 'Seat Leon', colors: [0xb3201f, 0x1d4f9c, 0xf0f0ee, 0x3b4047, 0x15171a, 0x2f7d8c], w: 0.07, p: 0.1, kw: 110, kg: 1340, vmax: 215, grip: 0.95 },
-  egea: { geo: 'egea', hq: 'sedan', name: 'Fiat Egea', colors: P.common, w: 0.13, p: 0.17, kw: 70, kg: 1260, vmax: 185, grip: 0.86 },
+  taxi: { geo: 'egea', hq: 'egea_real', thq: 'sedan', name: 'İstanbul Taksi (Fiat Egea)', colors: P.yellow, w: 0.2, p: 0.03, kw: 85, kg: 1350, vmax: 180, grip: 0.86, sign: true },
+  egea: { geo: 'egea', hq: 'egea_real', thq: 'sedan', name: 'Fiat Egea (Gerçek)', colors: P.common, w: 0.13, p: 0.17, kw: 70, kg: 1260, vmax: 185, grip: 0.86 },
+  leon: { geo: 'leon', hq: 'leon_real', thq: 'hatchback', name: 'Seat Leon FR (2022)', colors: [0xb3201f, 0x1d4f9c, 0xf0f0ee, 0x3b4047, 0x15171a, 0x2f7d8c], w: 0.07, p: 0.1, kw: 150, kg: 1460, vmax: 225, grip: 0.96 },
+  polo: { geo: 'golf', hq: 'polo_real', thq: 'compact', name: 'VW Polo Plus (2021)', colors: [0x1f5aa6, 0xf0f0ee, 0xb3201f, 0x17191d, 0xd8a21a], w: 0.05, p: 0.08, kw: 85, kg: 1180, vmax: 195, grip: 0.90 },
+  astra: { geo: 'focus', hq: 'astra_real', thq: 'hatchback', name: 'Opel Astra GTC', colors: [0xc41e24, 0xf0f0ee, 0x15171a, 0x1f4f8c, 0xd8b218], w: 0.04, p: 0.06, kw: 132, kg: 1390, vmax: 220, grip: 0.95 },
+  crafter: { geo: 'transit', hq: 'crafter_real', thq: 'minivan', name: 'VW Crafter', colors: [0xf2f2f0, 0x1f3f78, 0x2b3038, 0xb3201f], w: 0.03, p: 0.02, kw: 130, kg: 2500, vmax: 165, grip: 0.78, rwd: true },
   clio: { geo: 'clio', hq: 'compact', name: 'Renault Clio', colors: P.common, w: 0.11, p: 0.17, kw: 67, kg: 1150, vmax: 180, grip: 0.86 },
   corolla: { geo: 'corolla', hq: 'sedan', name: 'Toyota Corolla', colors: P.common, w: 0.08, p: 0.11, kw: 97, kg: 1370, vmax: 190, grip: 0.88 },
   passat: { geo: 'passat', hq: 'sedan', name: 'VW Passat', colors: P.common, w: 0.07, p: 0.08, kw: 110, kg: 1480, vmax: 220, grip: 0.92 },
@@ -37,13 +41,13 @@ export const CATALOG = {
   tucson: { geo: 'tucson', hq: 'suv', name: 'Hyundai Tucson', colors: P.common, w: 0.05, p: 0.06, kw: 132, kg: 1600, vmax: 200, grip: 0.87 },
   range: { geo: 'range', hq: 'offroad', name: 'Range Rover', colors: [0x111214, 0xf2f2f0, 0x3a4a3f, 0x6f7780], w: 0.015, p: 0.02, kw: 260, kg: 2450, vmax: 225, grip: 0.9, rwd: true },
   vito: { geo: 'vito', hq: 'minivan', name: 'Mercedes Vito', colors: [0x111214, 0xf0f0ee, 0x6f7780], w: 0.03, p: 0.03, kw: 120, kg: 2100, vmax: 190, grip: 0.82, rwd: true },
-  polis: { geo: 'polis', hq: 'sedan', name: 'Polis Aracı', colors: [0xf4f5f7], w: 0.02, p: 0.006, kw: 125, kg: 1500, vmax: 215, grip: 0.95 },
+  polis: { geo: 'polis', hq: 'egea_real', thq: 'sedan', name: 'Polis Aracı (Egea)', colors: [0xf4f5f7], w: 0.02, p: 0.006, kw: 125, kg: 1500, vmax: 215, grip: 0.95 },
   polissuv: { geo: 'polissuv', hq: 'suv', name: 'Polis SUV', colors: [0xf4f5f7], w: 0.01, p: 0.004, kw: 140, kg: 1900, vmax: 200, grip: 0.9 },
   ambulans: { geo: 'ambulans', name: 'Ambulans', colors: [0xf6f6f4], w: 0.012, p: 0.003, kw: 125, kg: 2900, vmax: 165, grip: 0.76, rwd: true },
   super: { geo: 'super', hq: 'sport', name: 'Süper Spor', colors: [0xc01f24, 0xf2c21a, 0xe8742a, 0x1b1d21], w: 0.005, p: 0.004, kw: 450, kg: 1480, vmax: 325, grip: 1.2, rwd: true },
   coupe: { geo: 'coupe', hq: 'coupe', name: 'Spor Kupe', colors: [0x1f4e8c, 0xc01f24, 0x1b1d21, 0xe9c21c], w: 0.01, p: 0.01, kw: 220, kg: 1420, vmax: 270, grip: 1.1, rwd: true },
-  transit: { geo: 'transit', name: 'Ford Transit', colors: [0xf0f0ee, 0xf0f0ee, 0xe0e2e5, 0x1f3f78], w: 0.04, p: 0.02, kw: 96, kg: 2300, vmax: 160, grip: 0.76, rwd: true },
-  dolmus: { geo: 'transit', name: 'Sarı Dolmuş', colors: P.yellow, w: 0.04, p: 0, kw: 96, kg: 2600, vmax: 150, grip: 0.74, rwd: true },
+  transit: { geo: 'transit', hq: 'crafter_real', thq: 'minivan', name: 'Ford Transit', colors: [0xf0f0ee, 0xf0f0ee, 0xe0e2e5, 0x1f3f78], w: 0.04, p: 0.02, kw: 96, kg: 2300, vmax: 160, grip: 0.76, rwd: true },
+  dolmus: { geo: 'transit', hq: 'crafter_real', thq: 'minivan', name: 'Sarı Dolmuş (Crafter)', colors: P.yellow, w: 0.04, p: 0, kw: 110, kg: 2600, vmax: 155, grip: 0.76, rwd: true },
   bus: { geo: 'bus', name: 'İETT Otobüsü', colors: [0xf2c11e, 0xd7263d, 0x2a6db0, 0x6b3f8e], w: 0.05, p: 0, kw: 220, kg: 12500, vmax: 100, grip: 0.62, rwd: true },
   truck: { geo: 'truck', name: 'Kamyonet', colors: [0xf0f0ee, 0x2b4d7c, 0xa8322a], w: 0.03, p: 0, kw: 130, kg: 6000, vmax: 120, grip: 0.66, rwd: true },
 };
@@ -52,6 +56,7 @@ export const typeOf = (t) => (CATALOG[t] ? t : LEGACY[t] || 'taxi');
 
 const base = `${import.meta.env.BASE_URL}models/`;
 const loader = new GLTFLoader();
+loader.setMeshoptDecoder(MeshoptDecoder);
 const load = (f) => loader.loadAsync(base + f);
 let specs = null;
 let hqSpecs = null;
@@ -110,7 +115,7 @@ export async function loadVehicles() {
     return q;
   };
   const sharedHQGlassMat = new THREE.MeshPhysicalMaterial({ color: 0x070d14, roughness: 0.04, metalness: 0.18, clearcoat: 1.0, transparent: true, opacity: 0.65, envMapIntensity: 1.9, side: THREE.DoubleSide });
-  await Promise.all(Object.keys(hqSpecs || {}).map(async (hqId) => {
+  await Promise.all(Object.entries(hqSpecs || {}).filter(([, v]) => !v.hero).map(async ([hqId]) => {
     try {
       const key = `hq/${hqId}.glb`;
       const p = load(key);
@@ -176,7 +181,7 @@ export async function loadVehicles() {
 }
 export const geoKey = (type) => (CATALOG[type].sign ? `s:${type}` : CATALOG[type].geo);
 export const streetGeo = (type) => street[geoKey(type)];
-export const hqStreetGeo = (type) => { const hq = CATALOG[type]?.hq; return hq ? hqStreet[hq] || null : null; };
+export const hqStreetGeo = (type) => { const c = CATALOG[type]; const id = c?.thq || c?.hq; return id ? hqStreet[id] || null : null; };
 export const setHQTrafficNight = (k) => { const v = 0.18 + k * 1.1; for (const m of hqOpticsMats) m.emissiveIntensity = v; };
 export function specOf(type) {
   const t = typeOf(type), c = CATALOG[t];
