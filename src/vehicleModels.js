@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { createHQBodyMaterial } from './hqVehicle.js';
 
 // GLB araç kataloğu: sokak sürümü (tek parça, instanced) + oyuncu sürümü (kapı/tekerlek ayrı)
 
@@ -55,6 +56,8 @@ const load = (f) => loader.loadAsync(base + f);
 let specs = null;
 let hqSpecs = null;
 const street = {};       // geo -> { paint, body, head, tail }
+const hqStreet = {};     // hqId -> { body, bodyMat, glass, glassMat, optics, opticsMat, wheel, wheelMat }
+const hqOpticsMats = [];
 const fullCache = new Map();
 export const boatModels = [];
 
@@ -99,6 +102,65 @@ export async function loadVehicles() {
     sign.deleteAttribute('uv');
     street[`s:${t}`] = { ...street[c.geo], head: mergeGeometries([flat(street[c.geo].head), sign], false) };
   }
+  // 10 gerçek yüksek kaliteli PBR sanatçı aracını sokak trafiği + anında oyuncu geçişi için paralel yükle
+  const normGeo = (g, mat4) => {
+    const q = g.index ? g.toNonIndexed() : g.clone();
+    if (mat4) q.applyMatrix4(mat4);
+    for (const k of Object.keys(q.attributes)) if (!['position', 'normal', 'uv'].includes(k)) q.deleteAttribute(k);
+    return q;
+  };
+  const sharedHQGlassMat = new THREE.MeshPhysicalMaterial({ color: 0x070d14, roughness: 0.04, metalness: 0.18, clearcoat: 1.0, transparent: true, opacity: 0.65, envMapIntensity: 1.9, side: THREE.DoubleSide });
+  await Promise.all(Object.keys(hqSpecs || {}).map(async (hqId) => {
+    try {
+      const key = `hq/${hqId}.glb`;
+      const p = load(key);
+      fullCache.set(key, p);
+      const gltf = await p;
+      gltf.scene.updateMatrixWorld(true);
+      const bodyGeos = [], glassGeos = [], opticsGeos = [], wheelGeos = [];
+      let origBodyMat = null, origOpticsMat = null, origWheelMat = null;
+      gltf.scene.traverse((o) => {
+        if (!o.isMesh || !o.geometry) return;
+        const mn = (o.material?.name || o.name || '').toLowerCase();
+        const g = normGeo(o.geometry, o.matrixWorld);
+        if (mn.includes('body')) { bodyGeos.push(g); origBodyMat ||= o.material; }
+        else if (mn.includes('glass')) { glassGeos.push(g); }
+        else if (mn.includes('optics')) { opticsGeos.push(g); origOpticsMat ||= o.material; }
+        else { wheelGeos.push(g); origWheelMat ||= o.material; }
+      });
+      const opticsMat = new THREE.MeshStandardMaterial({
+        map: origOpticsMat?.map || null,
+        emissive: new THREE.Color(0xffffff),
+        emissiveMap: origOpticsMat?.map || null,
+        emissiveIntensity: 0.25,
+        roughness: 0.08,
+        metalness: 0.2,
+        side: THREE.DoubleSide,
+      });
+      if (opticsMat.map) { opticsMat.map.anisotropy = 4; opticsMat.map.colorSpace = THREE.SRGBColorSpace; }
+      hqOpticsMats.push(opticsMat);
+      const wheelMat = new THREE.MeshStandardMaterial({
+        map: origWheelMat?.map || null,
+        roughnessMap: origWheelMat?.roughnessMap || null,
+        metalnessMap: origWheelMat?.metalnessMap || null,
+        roughness: 0.85,
+        metalness: 0.8,
+        envMapIntensity: 1.4,
+      });
+      if (wheelMat.map) { wheelMat.map.anisotropy = 4; wheelMat.map.colorSpace = THREE.SRGBColorSpace; }
+      hqStreet[hqId] = {
+        body: bodyGeos.length ? mergeGeometries(bodyGeos, false) : null,
+        bodyMat: origBodyMat ? createHQBodyMaterial(origBodyMat, 0xffffff, true) : null,
+        glass: glassGeos.length ? mergeGeometries(glassGeos, false) : null,
+        glassMat: sharedHQGlassMat,
+        optics: opticsGeos.length ? mergeGeometries(opticsGeos, false) : null,
+        opticsMat,
+        wheel: wheelGeos.length ? mergeGeometries(wheelGeos, false) : null,
+        wheelMat,
+      };
+    } catch (e) { console.warn('hq araç yüklenemedi', hqId, e); }
+  }));
+
   for (const f of ['sailYacht-a', 'sailYacht-b', 'motorYacht-a', 'fishingBoat-a']) {
     try {
       const g = await load(`${f}.glb`);
@@ -114,6 +176,8 @@ export async function loadVehicles() {
 }
 export const geoKey = (type) => (CATALOG[type].sign ? `s:${type}` : CATALOG[type].geo);
 export const streetGeo = (type) => street[geoKey(type)];
+export const hqStreetGeo = (type) => { const hq = CATALOG[type]?.hq; return hq ? hqStreet[hq] || null : null; };
+export const setHQTrafficNight = (k) => { const v = 0.18 + k * 1.1; for (const m of hqOpticsMats) m.emissiveIntensity = v; };
 export function specOf(type) {
   const t = typeOf(type), c = CATALOG[t];
   const s = (c.hq && hqSpecs?.[c.hq]) ? hqSpecs[c.hq] : specs[c.geo];

@@ -1,5 +1,6 @@
 import { RADIO_STATIONS, NEIGHBORHOODS, saveSettings } from './config.js';
 import { LANDMARKS, FAST_TRAVEL_SPOTS } from './landmarks.js';
+import { CATALOG } from './vehicleModels.js';
 
 const POI_COLORS = {
   tram: '#38bdf8',
@@ -41,6 +42,49 @@ export function createUI({ settings, audio, onSettingsChange, onFastTravel, onTo
   const wheelCenterTitle = document.getElementById('wheel-center-title');
   const wheelCenterSub = document.getElementById('wheel-center-sub');
   const wheelButtons = [];
+
+  // Hızlı Garaj / Araç Seçici (G)
+  const garageModal = document.getElementById('garage-modal');
+  const garageGrid = document.getElementById('garage-grid');
+  const garageBtn = document.getElementById('btn-garage');
+  const garageCloseBtn = document.getElementById('btn-garage-close');
+  const garageCards = new Map();
+
+  function buildGarageGrid() {
+    if (!garageGrid) return;
+    garageGrid.innerHTML = '';
+    garageCards.clear();
+    // Önce HQ PBR araçlar, ardından ticari/özel araçlar
+    const entries = Object.entries(CATALOG).sort((a, b) => (b[1].hq ? 1 : 0) - (a[1].hq ? 1 : 0));
+    for (const [key, v] of entries) {
+      const btn = document.createElement('button');
+      btn.className = 'g-item' + (settings.vehicleStyle === key ? ' active' : '');
+      const colHex = '#' + (v.colors?.[0] ?? 0xf2b01e).toString(16).padStart(6, '0');
+      btn.innerHTML = `<div class="g-row"><span class="g-name">${v.name}</span><span class="g-dot" style="background:${colHex}"></span></div><div class="g-meta"><span>${v.vmax} km/h · ${v.kw} kW</span>${v.hq ? '<span class="g-hq">HQ PBR</span>' : ''}</div>`;
+      btn.addEventListener('click', () => {
+        settings.vehicleStyle = key;
+        saveSettings(settings);
+        const sel = document.getElementById('s-vehicle');
+        if (sel) sel.value = key;
+        for (const [k, el] of garageCards) el.classList.toggle('active', k === key);
+        onSettingsChange('vehicleStyle', key);
+        setGarageOpen(false);
+      });
+      garageGrid.appendChild(btn);
+      garageCards.set(key, btn);
+    }
+  }
+  function setGarageOpen(open) {
+    if (!garageModal) return;
+    if (open) {
+      for (const [k, el] of garageCards) el.classList.toggle('active', k === settings.vehicleStyle);
+    }
+    garageModal.classList.toggle('open', open);
+  }
+  buildGarageGrid();
+  if (garageBtn) garageBtn.addEventListener('click', () => setGarageOpen(true));
+  if (garageCloseBtn) garageCloseBtn.addEventListener('click', () => setGarageOpen(false));
+  if (garageModal) garageModal.addEventListener('click', (e) => { if (e.target === garageModal) setGarageOpen(false); });
 
   // Duraklatma / Harita / Ayarlar
   const pauseMenu = document.getElementById('pause-menu');
@@ -657,6 +701,8 @@ export function createUI({ settings, audio, onSettingsChange, onFastTravel, onTo
     showRadioBanner,
     setRadioWheelOpen,
     isRadioWheelOpen: () => wheelOverlay.classList.contains('open'),
+    setGarageOpen,
+    isGarageOpen: () => Boolean(garageModal && garageModal.classList.contains('open')),
     showToast,
     setPrompt,
     openPause,
