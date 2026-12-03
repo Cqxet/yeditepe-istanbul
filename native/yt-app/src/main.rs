@@ -963,7 +963,7 @@ impl App {
                                         }
                                     });
                                 });
-                                ui.small(format!("GitHub Deposu: https://github.com/{} (Private)", GITHUB_REPO));
+                                ui.small(format!("Surum Deposu: https://github.com/{} (Herkese Acik · Token Gerektirmez)", GITHUB_REPO));
                                 ui.add_space(6.0);
                                 if ui.checkbox(&mut s_edit.auto_update, "Otomatik Guncelleme Kontrolu (Her acilista surekli acik)").changed() {
                                     settings_dirty = true;
@@ -971,22 +971,6 @@ impl App {
                                         trigger_check = true;
                                     }
                                 }
-                                ui.add_space(4.0);
-                                ui.label(egui::RichText::new("GitHub Erisim Anahtari (Private Repo Token)").strong().color(gold));
-                                ui.horizontal(|ui| {
-                                    let te = egui::TextEdit::singleline(&mut s_edit.github_token)
-                                        .password(true)
-                                        .desired_width(330.0)
-                                        .hint_text("github_pat_... veya ghp_... (Contents: Read)");
-                                    if ui.add(te).changed() {
-                                        settings_dirty = true;
-                                    }
-                                    if ui.add_enabled(!update_checking && !downloading, egui::Button::new("Kaydet & Baglan")).clicked() {
-                                        settings_dirty = true;
-                                        trigger_check = true;
-                                    }
-                                });
-                                ui.small("Not: Token yalnizca yerel yt-settings.json dosyasina kaydedilir, GitHub'a gonderilmez.");
                                 ui.add_space(4.0);
                                 ui.label(egui::RichText::new(&update_status).color(if latest_newer.is_some() { gold } else { muted }));
                                 if downloading {

@@ -2,8 +2,11 @@ use serde::Deserialize;
 use std::io::{Read, Write};
 use std::sync::mpsc::Sender;
 
-pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
-pub const GITHUB_REPO: &str = "Cqxet/yeditepe-istanbul";
+pub const APP_VERSION: &str = match option_env!("YT_APP_VERSION") {
+    Some(v) => v,
+    None => env!("CARGO_PKG_VERSION"),
+};
+pub const GITHUB_REPO: &str = "Cqxet/yeditepe-istanbul-releases";
 
 #[derive(Clone, Debug)]
 pub struct ReleaseInfo {
@@ -55,9 +58,21 @@ pub fn normalize_ver(tag: &str) -> Vec<u32> {
     main.split('.').map(|p| p.parse::<u32>().unwrap_or(0)).collect()
 }
 
+fn parse_build_num(tag: &str) -> u32 {
+    tag.split("-build.")
+        .nth(1)
+        .and_then(|s| s.parse::<u32>().ok())
+        .unwrap_or(0)
+}
+
 pub fn is_newer_version(remote_tag: &str, local_ver: &str) -> bool {
-    let r = normalize_ver(remote_tag);
-    let l = normalize_ver(local_ver);
+    let rc = remote_tag.trim().trim_start_matches('v').trim_start_matches('V');
+    let lc = local_ver.trim().trim_start_matches('v').trim_start_matches('V');
+    if rc == lc {
+        return false;
+    }
+    let r = normalize_ver(rc);
+    let l = normalize_ver(lc);
     let n = r.len().max(l.len());
     for i in 0..n {
         let rv = *r.get(i).unwrap_or(&0);
@@ -66,10 +81,7 @@ pub fn is_newer_version(remote_tag: &str, local_ver: &str) -> bool {
             return rv > lv;
         }
     }
-    if remote_tag.contains("-build.") && !local_ver.contains("-build.") {
-        return true;
-    }
-    false
+    parse_build_num(rc) > parse_build_num(lc)
 }
 
 pub fn check_releases_async(token: Option<String>, tx: Sender<UpdateMsg>) {
@@ -118,14 +130,14 @@ pub fn check_releases_async(token: Option<String>, tx: Sender<UpdateMsg>) {
                 Err(e) => UpdateMsg::Checked(Err(format!("Surum verisi okunamadi: {}", e))),
             },
             Err(ureq::Error::Status(404, _)) => {
-                if has_token {
-                    UpdateMsg::Checked(Err("Depo veya surum bulunamadi (Token 'Contents: Read' iznini kontrol et)".into()))
-                } else {
-                    UpdateMsg::Checked(Err("Ozel (Private) depo — Ayarlar > Surumler'den GitHub Token gir".into()))
-                }
+                let _ = has_token;
+                UpdateMsg::Checked(Err("Surum deposuna ulasilamadi (henuz surum yayinlanmamis olabilir)".into()))
             }
-            Err(ureq::Error::Status(401 | 403, _)) => {
-                UpdateMsg::Checked(Err("GitHub Token gecersiz veya yetkisiz (Contents: Read izni gerekli)".into()))
+            Err(ureq::Error::Status(403, _)) => {
+                UpdateMsg::Checked(Err("GitHub API istek limiti doldu, biraz sonra tekrar dene".into()))
+            }
+            Err(ureq::Error::Status(401, _)) => {
+                UpdateMsg::Checked(Err("GitHub kimlik dogrulama hatasi".into()))
             }
             Err(e) => UpdateMsg::Checked(Err(format!("Ag hatasi: {}", e))),
         };

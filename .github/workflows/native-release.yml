@@ -21,18 +21,6 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install Rust stable
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Cache Cargo registry & build artifacts
-        uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: native
-
-      - name: Build yt-app (Release)
-        working-directory: native
-        run: cargo build --release -p yt-app
-
       - name: Determine release version tag
         id: ver
         shell: pwsh
@@ -44,8 +32,24 @@ jobs:
           } else {
             $tag = "v$pkgVer-build.$env:GITHUB_RUN_NUMBER"
           }
+          $clean = $tag.TrimStart('v', 'V')
           "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "clean=$clean" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
           "pkgVer=$pkgVer" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo registry & build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: native
+
+      - name: Build yt-app (Release)
+        working-directory: native
+        env:
+          YT_APP_VERSION: ${{ steps.ver.outputs.clean }}
+        run: cargo build --release -p yt-app
 
       - name: Stage release files
         shell: pwsh
@@ -53,16 +57,29 @@ jobs:
           New-Item -ItemType Directory -Force release-stage | Out-Null
           Copy-Item native/target/release/yt-app.exe release-stage/yt-app.exe
 
-      - name: Publish GitHub Release (for In-App Auto-Updater)
+      - name: Upload Windows binary artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: yt-app-windows-${{ steps.ver.outputs.tag }}
+          path: release-stage/yt-app.exe
+
+      - name: Publish to Public Releases Repo (Cqxet/yeditepe-istanbul-releases)
+        if: ${{ secrets.RELEASES_TOKEN != '' }}
         uses: softprops/action-gh-release@v2
         with:
+          repository: Cqxet/yeditepe-istanbul-releases
+          token: ${{ secrets.RELEASES_TOKEN }}
           tag_name: ${{ steps.ver.outputs.tag }}
           name: Yedi Tepe Native ${{ steps.ver.outputs.tag }}
           body: |
             ## Yedi Tepe Istanbul — Native Rust + wgpu (${{ steps.ver.outputs.tag }})
             - Otomatik derlenmis Windows x64 surumu (`yt-app.exe`)
-            - Uygulama ici **Ayarlar -> Surumler & Guncelleme** sekmesinden tek tikla guncellenebilir.
-            - Commit: `${{ github.sha }}`
+            - Uygulama ici **Ayarlar -> Surumler & Guncelleme** sekmesinden token gerektirmeden tek tikla guncellenebilir.
           files: |
             release-stage/yt-app.exe
-          generate_release_notes: true
+
+      - name: Notice if RELEASES_TOKEN secret is not yet configured
+        if: ${{ secrets.RELEASES_TOKEN == '' }}
+        shell: pwsh
+        run: |
+          Write-Host "::warning::RELEASES_TOKEN secret is not set in Cqxet/yeditepe-istanbul. Add a Fine-Grained PAT scoped ONLY to Cqxet/yeditepe-istanbul-releases (Contents: Read & Write) as Actions Secret RELEASES_TOKEN to enable automatic public release publishing."
