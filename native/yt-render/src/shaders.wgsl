@@ -924,10 +924,16 @@ struct CarOut {
 
 @vertex
 fn vs_car(v: CarVertIn, inst: CarInstIn) -> CarOut {
+    // Apply road-slope pitch (stored in inst.paint.w) around local X, then heading yaw around Y
+    let sp = sin(inst.paint.w);
+    let cp = cos(inst.paint.w);
+    let pp = vec3<f32>(v.pos.x, v.pos.y * cp + v.pos.z * sp, -v.pos.y * sp + v.pos.z * cp);
+    let pn = vec3<f32>(v.normal.x, v.normal.y * cp + v.normal.z * sp, -v.normal.y * sp + v.normal.z * cp);
+
     let s = sin(inst.pos_yaw.w);
     let c = cos(inst.pos_yaw.w);
-    let rp = vec3<f32>(v.pos.x * c + v.pos.z * s, v.pos.y, -v.pos.x * s + v.pos.z * c) + inst.pos_yaw.xyz;
-    let rn = vec3<f32>(v.normal.x * c + v.normal.z * s, v.normal.y, -v.normal.x * s + v.normal.z * c);
+    let rp = vec3<f32>(pp.x * c + pp.z * s, pp.y, -pp.x * s + pp.z * c) + inst.pos_yaw.xyz;
+    let rn = vec3<f32>(pn.x * c + pn.z * s, pn.y, -pn.x * s + pn.z * c);
     var o: CarOut;
     o.clip = U.view_proj * vec4<f32>(rp, 1.0);
     o.wpos = rp;

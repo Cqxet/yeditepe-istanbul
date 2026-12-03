@@ -1,8 +1,10 @@
+mod player;
 mod settings;
 mod updater;
 
 use anyhow::Result;
 use glam::Vec3;
+use player::{CAR_CATALOG, GARAGE_COLORS, PlayerMode, PlayerState};
 use rayon::prelude::*;
 use serde::Serialize;
 use settings::AppSettings;
@@ -22,7 +24,7 @@ use yt_data::{
     TileIndex, load_far_sector, standard_shots, to_xz,
 };
 use yt_render::{Camera, FrameStats, Quality, Renderer, TOD_PRESETS};
-use yt_world::{BuiltTile, CarSpawn, FarBlockInstance, build_far_sector_instances, build_far_terrain, build_tile};
+use yt_world::{BuiltTile, CarSpawn, FarBlockInstance, TrafficSim, build_far_sector_instances, build_far_terrain, build_tile};
 
 #[derive(Serialize)]
 struct BenchEntry {
@@ -155,6 +157,11 @@ fn run_shot_all(tag: &str, quality: Quality, width: u32, height: u32) -> Result<
 
     let mut heights: HashMap<(i32, i32), Vec<f32>> = HashMap::new();
     let mut loaded_keys: HashSet<(i32, i32)> = HashSet::new();
+    let mut traffic = TrafficSim::new(match quality {
+        Quality::High => 180,
+        Quality::Medium => 120,
+        Quality::Low => 80,
+    });
     let mut bench = Vec::new();
 
     let bench_tex = device.create_texture(&wgpu::TextureDescriptor {
@@ -181,6 +188,7 @@ fn run_shot_all(tag: &str, quality: Quality, width: u32, height: u32) -> Result<
         for &k in &loaded_keys.clone() {
             if !keep.contains(&k) {
                 renderer.remove_tile(k.0, k.1);
+                traffic.remove_tile(k.0, k.1);
                 loaded_keys.remove(&k);
                 heights.remove(&k);
             }
@@ -198,6 +206,7 @@ fn run_shot_all(tag: &str, quality: Quality, width: u32, height: u32) -> Result<
         for t in built {
             let key = (t.tx, t.tz);
             renderer.upload_tile(&device, &t);
+            traffic.add_tile(t.tx, t.tz, &t.road_segs);
             heights.insert(key, t.heights);
             loaded_keys.insert(key);
         }
@@ -223,18 +232,23 @@ fn run_shot_all(tag: &str, quality: Quality, width: u32, height: u32) -> Result<
 
         let cam = resolve_shot_pose(s, &heights);
         renderer.set_tod(&queue, s.tod);
+        for _ in 0..45 {
+            traffic.update(0.05, cam.pos, None);
+        }
 
         for _ in 0..5 {
+            traffic.update(0.016, cam.pos, None);
             let mut enc = device.create_command_encoder(&Default::default());
-            renderer.render_to_view(&device, &queue, &mut enc, &bench_view, &cam, 1000.0, &[]);
+            renderer.render_to_view(&device, &queue, &mut enc, &bench_view, &cam, 1000.0, traffic.spawns());
             queue.submit(Some(enc.finish()));
             device.poll(wgpu::Maintain::Wait);
         }
         let mut times_ms = Vec::with_capacity(20);
         for _ in 0..20 {
             let t0 = Instant::now();
+            traffic.update(0.016, cam.pos, None);
             let mut enc = device.create_command_encoder(&Default::default());
-            renderer.render_to_view(&device, &queue, &mut enc, &bench_view, &cam, 1000.0, &[]);
+            renderer.render_to_view(&device, &queue, &mut enc, &bench_view, &cam, 1000.0, traffic.spawns());
             queue.submit(Some(enc.finish()));
             device.poll(wgpu::Maintain::Wait);
             times_ms.push(t0.elapsed().as_secs_f64() * 1000.0);
@@ -244,7 +258,7 @@ fn run_shot_all(tag: &str, quality: Quality, width: u32, height: u32) -> Result<
         let fps = 1000.0 / median_ms.max(0.01);
 
         let png_path = out_dir.join(format!("{}.png", s.name));
-        let stats = renderer.capture_png(&device, &queue, &cam, 1000.0, &[], &png_path)?;
+        let stats = renderer.capture_png(&device, &queue, &cam, 1000.0, traffic.spawns(), &png_path)?;
         println!(
             "  {:16} | {:5.2} ms ({:5.1} FPS) | {:3} draws | {:6.2}M tris | {:2} tiles | {:3} cars",
             s.name,
@@ -319,12 +333,15 @@ struct App {
 
     screen: AppScreen,
     settings_open: bool,
+    garage_open: bool,
     settings_tab: SettingsTab,
     should_exit: bool,
 
     camera: Camera,
+    player: PlayerState,
+    pending_road_snap: Option<(f32, f32)>,
     keys: HashSet<KeyCode>,
-    rmb_down: bool,
+    drag_look: bool,
     last_frame: Instant,
     start_time: Instant,
     fps_smooth: f32,
@@ -338,7 +355,8 @@ struct App {
     loaded_tiles: HashSet<(i32, i32)>,
     heights: HashMap<(i32, i32), Vec<f32>>,
     inflight_secs: HashSet<(i32, i32)>,
-    hero_cars: Vec<CarSpawn>,
+    traffic: TrafficSim,
+    render_cars: Vec<CarSpawn>,
     status_msg: String,
 
     // GitHub Auto-Updater state
@@ -358,6 +376,11 @@ impl App {
         let (tx_res, rx_res) = mpsc::channel();
         let (tx_upd, rx_upd) = mpsc::channel();
         let update_checking = settings.auto_update;
+        let traffic_cap = match settings.quality_enum() {
+            Quality::High => 180,
+            Quality::Medium => 120,
+            Quality::Low => 80,
+        };
         if settings.auto_update {
             check_releases_async(settings.effective_github_token(), tx_upd.clone());
         }
@@ -377,10 +400,13 @@ impl App {
             gpu: None,
             screen: AppScreen::MainMenu,
             settings_open: false,
+            garage_open: false,
             settings_tab: SettingsTab::Graphics,
             should_exit: false,
+            player: PlayerState::new(),
+            pending_road_snap: None,
             keys: HashSet::new(),
-            rmb_down: false,
+            drag_look: false,
             last_frame: Instant::now(),
             start_time: Instant::now(),
             fps_smooth: 60.0,
@@ -392,8 +418,9 @@ impl App {
             loaded_tiles: HashSet::new(),
             heights: HashMap::new(),
             inflight_secs: HashSet::new(),
-            hero_cars: Vec::new(),
-            status_msg: "Esc: Menu · Sag Tik+Fare: Bak · WASD: Uc · T: Saat · F11: Tam Ekran".into(),
+            traffic: TrafficSim::new(traffic_cap),
+            render_cars: Vec::with_capacity(200),
+            status_msg: "WASD: Sur/Yuru · F: Araca Bin/In · C: Kamera · G: Garaj · V: Serbest Uc · Esc: Menu".into(),
             tx_upd,
             rx_upd,
             releases: Vec::new(),
@@ -425,6 +452,11 @@ impl App {
 
     fn sync_settings_to_gpu(&mut self) {
         self.camera.fov_y_deg = self.settings.fov;
+        self.traffic.set_target_cars(match self.settings.quality_enum() {
+            Quality::High => 180,
+            Quality::Medium => 120,
+            Quality::Low => 80,
+        });
         let Some(gpu) = &mut self.gpu else { return; };
         gpu.renderer.quality = self.settings.quality_enum();
         gpu.renderer.options = self.settings.to_render_options();
@@ -511,6 +543,7 @@ impl App {
                     let key = (t.tx, t.tz);
                     self.inflight_tiles.remove(&key);
                     gpu.renderer.upload_tile(&gpu.device, &t);
+                    self.traffic.add_tile(t.tx, t.tz, &t.road_segs);
                     self.heights.insert(key, t.heights);
                     self.loaded_tiles.insert(key);
                     uploaded += 1;
@@ -535,6 +568,7 @@ impl App {
             .collect();
         for (tx, tz) in to_drop {
             gpu.renderer.remove_tile(tx, tz);
+            self.traffic.remove_tile(tx, tz);
             self.loaded_tiles.remove(&(tx, tz));
             self.heights.remove(&(tx, tz));
         }
@@ -610,27 +644,22 @@ impl App {
         if self.screen != AppScreen::Playing {
             return;
         }
-
-        let boost = if self.keys.contains(&KeyCode::ShiftLeft) || self.keys.contains(&KeyCode::ShiftRight) {
-            self.settings.fly_speed * 3.4
-        } else if self.keys.contains(&KeyCode::ControlLeft) {
-            self.settings.fly_speed * 0.3
-        } else {
-            self.settings.fly_speed
-        };
-        let mut mv = Vec3::ZERO;
-        let fwd = self.camera.forward();
-        let right = self.camera.right();
-        if self.keys.contains(&KeyCode::KeyW) { mv += fwd; }
-        if self.keys.contains(&KeyCode::KeyS) { mv -= fwd; }
-        if self.keys.contains(&KeyCode::KeyD) { mv += right; }
-        if self.keys.contains(&KeyCode::KeyA) { mv -= right; }
-        if self.keys.contains(&KeyCode::Space) || self.keys.contains(&KeyCode::KeyE) { mv += Vec3::Y; }
-        if self.keys.contains(&KeyCode::KeyQ) { mv -= Vec3::Y; }
-        if mv.length_squared() > 0.0 {
-            self.camera.pos += mv.normalize() * boost * dt;
-            self.camera.pos.y = self.camera.pos.y.max(2.0);
+        if let Some((sx, sz)) = self.pending_road_snap {
+            if self.player.place_on_nearest_road(sx, sz, &self.heights, &self.traffic) {
+                self.pending_road_snap = None;
+            } else {
+                // Keep camera at teleport target while destination tiles stream in
+                return;
+            }
         }
+        self.player.update(
+            dt,
+            &self.keys,
+            self.settings.fly_speed,
+            &self.heights,
+            &self.traffic,
+            &mut self.camera,
+        );
     }
 
     fn render_frame(&mut self, event_loop: &ActiveEventLoop) {
@@ -651,6 +680,22 @@ impl App {
 
         self.update_controls(dt, elapsed);
         self.pump_streaming();
+        if self.screen != AppScreen::Paused {
+            let obs = if self.screen == AppScreen::Playing {
+                self.player.obstacle_pos()
+            } else {
+                None
+            };
+            self.traffic.update(dt, self.camera.pos, obs);
+        }
+
+        self.render_cars.clear();
+        self.render_cars.extend_from_slice(self.traffic.spawns());
+        if self.screen != AppScreen::MainMenu {
+            if let Some(pc) = self.player.visible_car_spawn() {
+                self.render_cars.push(pc);
+            }
+        }
 
         let Some(gpu) = &mut self.gpu else { return; };
 
@@ -672,7 +717,7 @@ impl App {
             &view,
             &self.camera,
             elapsed,
-            &self.hero_cars,
+            &self.render_cars,
         );
 
         // ---- UI Actions captured from egui ----
@@ -686,6 +731,10 @@ impl App {
         let mut start_play = false;
         let mut go_main_menu = false;
         let mut quit_app = false;
+        let mut do_enter_exit = false;
+        let mut do_next_cam = false;
+        let mut do_toggle_freecam = false;
+        let mut pick_garage: Option<(u32, usize)> = None;
 
         let fps = self.fps_smooth;
         let ms = self.frame_ms_smooth;
@@ -695,9 +744,18 @@ impl App {
 
         let screen = self.screen;
         let mut settings_open = self.settings_open;
+        let mut garage_open = self.garage_open;
         let mut settings_tab = self.settings_tab;
         let mut s_edit = self.settings.clone();
         let status_msg = self.status_msg.clone();
+        let p_mode = self.player.mode;
+        let p_cam_lbl = self.player.drive_cam.label();
+        let p_car_name = self.player.spec().name;
+        let p_car_kind = self.player.car.kind;
+        let p_color_idx = self.player.car.color_idx;
+        let p_kmh = self.player.speed_kmh();
+        let p_gear = self.player.gear_label();
+        let p_prompt = self.player.nearby_car_prompt.clone();
         let releases = self.releases.clone();
         let update_checking = self.update_checking;
         let update_status = self.update_status.clone();
@@ -940,18 +998,21 @@ impl App {
                             SettingsTab::Controls => {
                                 ui.label(egui::RichText::new("Kamera & Hareket").strong().color(gold));
                                 if ui.add(egui::Slider::new(&mut s_edit.mouse_sens, 0.3..=2.5).text("Fare Hassasiyeti")).changed() { settings_dirty = true; }
-                                if ui.add(egui::Slider::new(&mut s_edit.fly_speed, 20.0..=180.0).text("Ucus Hizi (m/s)")).changed() { settings_dirty = true; }
+                                if ui.add(egui::Slider::new(&mut s_edit.fly_speed, 20.0..=180.0).text("Serbest Ucus Hizi (m/s)")).changed() { settings_dirty = true; }
                                 if ui.checkbox(&mut s_edit.invert_y, "Y Eksenini Ters Cevir").changed() { settings_dirty = true; }
                                 if ui.checkbox(&mut s_edit.show_hud_stats, "Oyun Ici FPS / Telemetri Panelini Goster").changed() { settings_dirty = true; }
                                 ui.add_space(10.0);
-                                ui.label(egui::RichText::new("Tus Rehberi").strong().color(gold));
-                                ui.label("• Sag Tik + Fare: Etrafa bak");
-                                ui.label("• W / A / S / D: Ileri / Geri / Yana uc");
-                                ui.label("• Space / E: Yuksel   ·   Q: Alcal");
-                                ui.label("• Shift: Hizlan   ·   Ctrl: Yavasla");
+                                ui.label(egui::RichText::new("Arac Surusu & Yaya Kontrolleri").strong().color(gold));
+                                ui.label("• W / A / S / D (veya Ok Tuslari): Sur / Yuru");
+                                ui.label("• F: Aractan In / Yakindaki Herhangi Bir Araca Bin (Trafik dahil!)");
+                                ui.label("• C: Surus Kamerasi (3. Sahis Takip / 1. Sahis Kokpit / Genis)");
+                                ui.label("• G: Hizli Garaj (10 HQ PBR Arac + Istanbul Renkleri)");
+                                ui.label("• Space: El Freni (Aracta)  ·  Zipla (Yaya)");
+                                ui.label("• Shift: Turbo / Nitro (Aracta)  ·  Kos (Yaya)");
+                                ui.label("• V: Serbest Ucus Kamerasi Ac / Kapat");
+                                ui.label("• Sol veya Sag Tik + Fare: Etrafa bak");
                                 ui.label("• T: Gunun saatini / hava durumunu degistir");
-                                ui.label("• F1 / F2 / F3: Yuksek / Orta / Dusuk kalite");
-                                ui.label("• F11: Tam Ekran   ·   F12: Ekran Goruntusu");
+                                ui.label("• F1 / F2 / F3: Yuksek / Orta / Dusuk kalite  ·  F11: Tam Ekran");
                                 ui.label("• Esc: Duraklat / Ayarlar / Ana Menu");
                             }
                             SettingsTab::Versions => {
@@ -1046,6 +1107,20 @@ impl App {
                             if ui.small_button("Saat [T]").clicked() {
                                 next_tod = true;
                             }
+                            let mode_btn = match p_mode {
+                                PlayerMode::Driving => "In [F]",
+                                PlayerMode::Walking => "Bin [F]",
+                                PlayerMode::FreeCam => "Yaya [F]",
+                            };
+                            if ui.small_button(mode_btn).clicked() {
+                                do_enter_exit = true;
+                            }
+                            if ui.small_button("Garaj [G]").clicked() {
+                                garage_open = !garage_open;
+                            }
+                            if ui.small_button(if p_mode == PlayerMode::FreeCam { "Yere In [V]" } else { "Uc [V]" }).clicked() {
+                                do_toggle_freecam = true;
+                            }
                             if ui.small_button("Ayarlar [Esc]").clicked() {
                                 settings_open = true;
                             }
@@ -1069,6 +1144,134 @@ impl App {
                             }
                         });
                         ui.small(&status_msg);
+                    });
+            }
+
+            // ======================== 5. QUICK GARAGE MODAL [G] ========================
+            if screen == AppScreen::Playing && garage_open {
+                egui::Window::new("Istanbul Hizli Garaj [G]")
+                    .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+                    .collapsible(false)
+                    .resizable(false)
+                    .fixed_size([460.0, 390.0])
+                    .show(ctx, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(egui::RichText::new("Renk Sec").strong().color(gold));
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if ui.button("Kapat").clicked() {
+                                    garage_open = false;
+                                }
+                            });
+                        });
+                        ui.horizontal_wrapped(|ui| {
+                            for (ci, (cname, hex)) in GARAGE_COLORS.iter().enumerate() {
+                                let r = ((hex >> 16) & 0xff) as u8;
+                                let g = ((hex >> 8) & 0xff) as u8;
+                                let b = (hex & 0xff) as u8;
+                                let btn = egui::Button::new(
+                                    egui::RichText::new(*cname).small().color(if r as u16 + g as u16 + b as u16 > 420 {
+                                        egui::Color32::from_rgb(16, 18, 22)
+                                    } else {
+                                        egui::Color32::WHITE
+                                    }),
+                                )
+                                .fill(egui::Color32::from_rgb(r, g, b))
+                                .stroke(if ci == p_color_idx {
+                                    egui::Stroke::new(2.0_f32, gold)
+                                } else {
+                                    egui::Stroke::new(1.0_f32, egui::Color32::from_gray(70))
+                                });
+                                if ui.add(btn).clicked() {
+                                    pick_garage = Some((p_car_kind, ci));
+                                }
+                            }
+                        });
+                        ui.add_space(10.0);
+                        ui.separator();
+                        ui.label(egui::RichText::new("HQ PBR Arac Modelleri (Tikla & Sur)").strong().color(gold));
+                        ui.add_space(4.0);
+                        egui::ScrollArea::vertical().show(ui, |ui| {
+                            for spec in &CAR_CATALOG {
+                                let selected = spec.kind == p_car_kind;
+                                ui.horizontal(|ui| {
+                                    let btn = egui::Button::new(
+                                        egui::RichText::new(format!(
+                                            "{}  —  Max {:.0} km/h",
+                                            spec.name,
+                                            spec.vmax_ms * 3.6
+                                        ))
+                                        .strong(),
+                                    )
+                                    .min_size(egui::vec2(425.0, 30.0))
+                                    .fill(if selected {
+                                        egui::Color32::from_rgba_unmultiplied(228, 168, 62, 160)
+                                    } else {
+                                        egui::Color32::from_rgba_unmultiplied(30, 36, 48, 220)
+                                    });
+                                    if ui.add(btn).clicked() {
+                                        pick_garage = Some((spec.kind, p_color_idx));
+                                        garage_open = false;
+                                    }
+                                });
+                            }
+                        });
+                    });
+            }
+
+            // ======================== 6. INTERACTION PROMPT & SPEEDOMETER ========================
+            if screen == AppScreen::Playing {
+                if let Some(ref prompt) = p_prompt {
+                    egui::Area::new(egui::Id::new("board_prompt"))
+                        .anchor(egui::Align2::CENTER_BOTTOM, [0.0, -76.0])
+                        .show(ctx, |ui| {
+                            egui::Frame::window(ui.style())
+                                .fill(egui::Color32::from_rgba_unmultiplied(18, 22, 32, 235))
+                                .stroke(egui::Stroke::new(1.5_f32, gold))
+                                .inner_margin(egui::Margin::symmetric(18, 10))
+                                .show(ui, |ui| {
+                                    ui.label(egui::RichText::new(prompt).size(16.0).strong().color(gold));
+                                });
+                        });
+                }
+
+                egui::Area::new(egui::Id::new("drive_hud"))
+                    .anchor(egui::Align2::RIGHT_BOTTOM, [-16.0, -16.0])
+                    .show(ctx, |ui| {
+                        egui::Frame::window(ui.style())
+                            .inner_margin(egui::Margin::symmetric(16, 12))
+                            .show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.label(egui::RichText::new(p_mode.label()).strong().color(gold));
+                                    if p_mode == PlayerMode::Driving {
+                                        ui.label(egui::RichText::new("·").color(muted));
+                                        if ui.small_button(format!("{} [C]", p_cam_lbl)).clicked() {
+                                            do_next_cam = true;
+                                        }
+                                    }
+                                });
+                                match p_mode {
+                                    PlayerMode::Driving => {
+                                        ui.horizontal(|ui| {
+                                            ui.label(egui::RichText::new(format!("{:3.0}", p_kmh)).size(34.0).strong().color(egui::Color32::WHITE));
+                                            ui.vertical(|ui| {
+                                                ui.add_space(6.0);
+                                                ui.label(egui::RichText::new("km/h").small().color(muted));
+                                                ui.label(egui::RichText::new(format!("Vites: {}", p_gear)).small().color(gold));
+                                            });
+                                        });
+                                        ui.small(p_car_name);
+                                        ui.small(egui::RichText::new("WASD: Sur · Space: El Freni · Shift: Nitro · F: In · G: Garaj").color(muted));
+                                    }
+                                    PlayerMode::Walking => {
+                                        ui.small(egui::RichText::new("WASD: Yuru · Shift: Kos · Space: Zipla").color(egui::Color32::WHITE));
+                                        ui.small(egui::RichText::new("F: Araca Bin · G: Arac Cagir · V: Serbest Uc").color(muted));
+                                    }
+                                    PlayerMode::FreeCam => {
+                                        ui.small(egui::RichText::new("WASD + Space/Q: Uc · Shift: Hizlan").color(egui::Color32::WHITE));
+                                        ui.small(egui::RichText::new("F: Yaya In · G: Arac Cagir · V: Suruse Don").color(muted));
+                                    }
+                                }
+                            });
                     });
             }
         });
@@ -1107,22 +1310,45 @@ impl App {
 
         // Apply UI state mutations
         self.settings_open = settings_open;
+        self.garage_open = garage_open;
         self.settings_tab = settings_tab;
         if settings_dirty {
             self.settings = s_edit;
             self.sync_settings_to_gpu();
         }
         if start_play {
+            let from_menu = self.screen == AppScreen::MainMenu;
             self.screen = AppScreen::Playing;
             self.settings_open = false;
+            self.garage_open = false;
+            if from_menu && self.player.needs_initial_spawn {
+                if !self.player.place_on_nearest_road(-325.0, -1260.0, &self.heights, &self.traffic) {
+                    self.pending_road_snap = Some((-325.0, -1260.0));
+                }
+            }
         }
         if go_main_menu {
             self.screen = AppScreen::MainMenu;
             self.settings_open = false;
+            self.garage_open = false;
+            self.drag_look = false;
         }
         if quit_app {
             event_loop.exit();
             return;
+        }
+        if do_enter_exit {
+            self.status_msg = self.player.toggle_enter_exit(&self.heights, &mut self.traffic, &self.camera);
+        }
+        if do_next_cam {
+            self.player.drive_cam = self.player.drive_cam.next();
+            self.status_msg = format!("Kamera: {}", self.player.drive_cam.label());
+        }
+        if do_toggle_freecam {
+            self.status_msg = self.player.toggle_freecam(&self.heights, &self.traffic, &mut self.camera);
+        }
+        if let Some((kind, ci)) = pick_garage {
+            self.status_msg = self.player.select_garage_car(kind, ci, &self.heights, &self.traffic, &self.camera);
         }
         if next_tod {
             self.settings.tod_idx = (self.settings.tod_idx + 1) % TOD_PRESETS.len();
@@ -1135,12 +1361,15 @@ impl App {
             self.camera.fov_y_deg = self.settings.fov;
             self.settings.tod_idx = s.tod;
             self.sync_settings_to_gpu();
+            if self.player.mode != PlayerMode::FreeCam {
+                self.pending_road_snap = Some((self.camera.pos.x, self.camera.pos.z));
+            }
             self.status_msg = format!("Isinlandi: {}", s.name);
         }
         if take_shot {
             let path = self.root.shots_dir.join("native-live/capture.png");
             if let Some(gpu) = &mut self.gpu {
-                if gpu.renderer.capture_png(&gpu.device, &gpu.queue, &self.camera, elapsed, &self.hero_cars, &path).is_ok() {
+                if gpu.renderer.capture_png(&gpu.device, &gpu.queue, &self.camera, elapsed, &self.render_cars, &path).is_ok() {
                     self.status_msg = format!("Kaydedildi: {:?}", path);
                 }
             }
@@ -1276,50 +1505,71 @@ impl ApplicationHandler for App {
                     }
                 }
             }
-            WindowEvent::MouseInput { state, button: MouseButton::Right, .. } => {
-                self.rmb_down = state == ElementState::Pressed;
+            WindowEvent::MouseInput { state, button: MouseButton::Right | MouseButton::Left, .. } => {
+                self.drag_look = state == ElementState::Pressed;
             }
             WindowEvent::KeyboardInput { event, .. } => {
                 if let PhysicalKey::Code(code) = event.physical_key {
                     match event.state {
                         ElementState::Pressed => {
                             self.keys.insert(code);
-                            match code {
-                                KeyCode::Escape => {
-                                    if self.settings_open {
-                                        self.settings_open = false;
-                                    } else if self.screen == AppScreen::Playing {
-                                        self.screen = AppScreen::Paused;
-                                    } else if self.screen == AppScreen::Paused {
-                                        self.screen = AppScreen::Playing;
+                            if !event.repeat {
+                                match code {
+                                    KeyCode::Escape => {
+                                        if self.garage_open {
+                                            self.garage_open = false;
+                                        } else if self.settings_open {
+                                            self.settings_open = false;
+                                        } else if self.screen == AppScreen::Playing {
+                                            self.screen = AppScreen::Paused;
+                                            self.drag_look = false;
+                                        } else if self.screen == AppScreen::Paused {
+                                            self.screen = AppScreen::Playing;
+                                        }
                                     }
+                                    KeyCode::KeyF if self.screen == AppScreen::Playing && !self.settings_open => {
+                                        self.status_msg = self.player.toggle_enter_exit(&self.heights, &mut self.traffic, &self.camera);
+                                    }
+                                    KeyCode::KeyC if self.screen == AppScreen::Playing && !self.settings_open && self.player.mode == PlayerMode::Driving => {
+                                        self.player.drive_cam = self.player.drive_cam.next();
+                                        self.status_msg = format!("Kamera: {}", self.player.drive_cam.label());
+                                    }
+                                    KeyCode::KeyG if self.screen == AppScreen::Playing && !self.settings_open => {
+                                        self.garage_open = !self.garage_open;
+                                        if self.garage_open {
+                                            self.drag_look = false;
+                                        }
+                                    }
+                                    KeyCode::KeyV if self.screen == AppScreen::Playing && !self.settings_open => {
+                                        self.status_msg = self.player.toggle_freecam(&self.heights, &self.traffic, &mut self.camera);
+                                    }
+                                    KeyCode::KeyT if self.screen == AppScreen::Playing => {
+                                        self.settings.tod_idx = (self.settings.tod_idx + 1) % TOD_PRESETS.len();
+                                        self.sync_settings_to_gpu();
+                                        self.status_msg = format!("Atmosfer: {}", TOD_PRESETS[self.settings.tod_idx].name);
+                                    }
+                                    KeyCode::F1 => {
+                                        self.settings.apply_preset(Quality::High);
+                                        self.sync_settings_to_gpu();
+                                    }
+                                    KeyCode::F2 => {
+                                        self.settings.apply_preset(Quality::Medium);
+                                        self.sync_settings_to_gpu();
+                                    }
+                                    KeyCode::F3 => {
+                                        self.settings.apply_preset(Quality::Low);
+                                        self.sync_settings_to_gpu();
+                                    }
+                                    KeyCode::F11 => {
+                                        self.settings.fullscreen = !self.settings.fullscreen;
+                                        self.sync_settings_to_gpu();
+                                    }
+                                    KeyCode::KeyH if self.screen == AppScreen::Playing => {
+                                        self.settings.show_hud_stats = !self.settings.show_hud_stats;
+                                        self.settings.save();
+                                    }
+                                    _ => {}
                                 }
-                                KeyCode::KeyT if self.screen == AppScreen::Playing => {
-                                    self.settings.tod_idx = (self.settings.tod_idx + 1) % TOD_PRESETS.len();
-                                    self.sync_settings_to_gpu();
-                                    self.status_msg = format!("Atmosfer: {}", TOD_PRESETS[self.settings.tod_idx].name);
-                                }
-                                KeyCode::F1 => {
-                                    self.settings.apply_preset(Quality::High);
-                                    self.sync_settings_to_gpu();
-                                }
-                                KeyCode::F2 => {
-                                    self.settings.apply_preset(Quality::Medium);
-                                    self.sync_settings_to_gpu();
-                                }
-                                KeyCode::F3 => {
-                                    self.settings.apply_preset(Quality::Low);
-                                    self.sync_settings_to_gpu();
-                                }
-                                KeyCode::F11 => {
-                                    self.settings.fullscreen = !self.settings.fullscreen;
-                                    self.sync_settings_to_gpu();
-                                }
-                                KeyCode::KeyH if self.screen == AppScreen::Playing => {
-                                    self.settings.show_hud_stats = !self.settings.show_hud_stats;
-                                    self.settings.save();
-                                }
-                                _ => {}
                             }
                         }
                         ElementState::Released => {
@@ -1339,15 +1589,18 @@ impl ApplicationHandler for App {
     }
 
     fn device_event(&mut self, _event_loop: &ActiveEventLoop, _id: winit::event::DeviceId, event: DeviceEvent) {
-        if self.screen != AppScreen::Playing || self.settings_open {
+        if self.screen != AppScreen::Playing || self.settings_open || self.garage_open {
             return;
         }
         if let DeviceEvent::MouseMotion { delta: (dx, dy) } = event {
-            if self.rmb_down {
-                let sens = 0.003 * self.settings.mouse_sens;
-                let inv = if self.settings.invert_y { -1.0 } else { 1.0 };
-                self.camera.yaw -= dx as f32 * sens;
-                self.camera.pitch = (self.camera.pitch - dy as f32 * sens * inv).clamp(-1.45, 1.45);
+            if self.drag_look {
+                self.player.on_mouse_drag(
+                    dx as f32,
+                    dy as f32,
+                    self.settings.mouse_sens,
+                    self.settings.invert_y,
+                    &mut self.camera,
+                );
             }
         }
     }

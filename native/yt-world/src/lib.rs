@@ -1,5 +1,8 @@
 pub mod landmarks;
 pub mod mosques;
+pub mod traffic;
+
+pub use traffic::TrafficSim;
 
 use anyhow::Result;
 use bytemuck::{Pod, Zeroable};
@@ -62,6 +65,22 @@ pub struct CarSpawn {
     pub heading: f32,
     pub color: [f32; 3],
     pub kind: u32, // 0..9 HQ car model index
+    pub pitch: f32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Pod, Zeroable)]
+pub struct RoadSeg {
+    pub a: [f32; 3],
+    pub b: [f32; 3],
+    pub left_a: [f32; 2],
+    pub left_b: [f32; 2],
+    pub grad_a: [f32; 2],
+    pub grad_b: [f32; 2],
+    pub width: f32,
+    pub len: f32,
+    pub flags: u32, // bits 0..3 = kind (0..2), bit 4 = oneway, bit 5 = bridge
+    pub _pad: u32,
 }
 
 #[derive(Clone, Debug)]
@@ -76,21 +95,23 @@ pub struct BuiltTile {
     pub facade_verts: Vec<FacadeVertex>,
     pub facade_indices: Vec<u32>,
     pub cars: Vec<CarSpawn>,
+    pub road_segs: Vec<RoadSeg>,
 }
 
-const CACHE_MAGIC: u32 = 0x5954_4234; // "YTB4"
+const CACHE_MAGIC: u32 = 0x5954_4235; // "YTB5"
 
 impl BuiltTile {
     pub fn save_cache(&self, cache_dir: &Path) -> Result<()> {
         fs::create_dir_all(cache_dir)?;
         let path = cache_dir.join(format!("{}_{}.ytb", self.tx, self.tz));
         let mut out = Vec::with_capacity(
-            64 + self.heights.len() * 4
+            68 + self.heights.len() * 4
                 + self.world_verts.len() * std::mem::size_of::<WorldVertex>()
                 + self.world_indices.len() * 4
                 + self.facade_verts.len() * std::mem::size_of::<FacadeVertex>()
                 + self.facade_indices.len() * 4
-                + self.cars.len() * std::mem::size_of::<CarSpawn>(),
+                + self.cars.len() * std::mem::size_of::<CarSpawn>()
+                + self.road_segs.len() * std::mem::size_of::<RoadSeg>(),
         );
         out.extend_from_slice(&CACHE_MAGIC.to_le_bytes());
         out.extend_from_slice(&self.tx.to_le_bytes());
@@ -103,6 +124,7 @@ impl BuiltTile {
         out.extend_from_slice(&(self.facade_verts.len() as u32).to_le_bytes());
         out.extend_from_slice(&(self.facade_indices.len() as u32).to_le_bytes());
         out.extend_from_slice(&(self.cars.len() as u32).to_le_bytes());
+        out.extend_from_slice(&(self.road_segs.len() as u32).to_le_bytes());
 
         out.extend_from_slice(bytemuck::cast_slice(&self.heights));
         out.extend_from_slice(bytemuck::cast_slice(&self.world_verts));
@@ -110,6 +132,7 @@ impl BuiltTile {
         out.extend_from_slice(bytemuck::cast_slice(&self.facade_verts));
         out.extend_from_slice(bytemuck::cast_slice(&self.facade_indices));
         out.extend_from_slice(bytemuck::cast_slice(&self.cars));
+        out.extend_from_slice(bytemuck::cast_slice(&self.road_segs));
         fs::write(path, out)?;
         Ok(())
     }
@@ -117,7 +140,7 @@ impl BuiltTile {
     pub fn load_cache(cache_dir: &Path, tx: i32, tz: i32) -> Option<Self> {
         let path = cache_dir.join(format!("{}_{}.ytb", tx, tz));
         let bytes = fs::read(path).ok()?;
-        if bytes.len() < 60 {
+        if bytes.len() < 64 {
             return None;
         }
         let mut off = 0usize;
@@ -141,6 +164,7 @@ impl BuiltTile {
         let n_fv = read_u32(&mut off)? as usize;
         let n_fi = read_u32(&mut off)? as usize;
         let n_c = read_u32(&mut off)? as usize;
+        let n_r = read_u32(&mut off)? as usize;
 
         fn take_vec<T: Pod>(bytes: &[u8], off: &mut usize, count: usize) -> Option<Vec<T>> {
             let sz = count.checked_mul(std::mem::size_of::<T>())?;
@@ -162,6 +186,7 @@ impl BuiltTile {
             facade_verts: take_vec(&bytes, &mut off, n_fv)?,
             facade_indices: take_vec(&bytes, &mut off, n_fi)?,
             cars: take_vec(&bytes, &mut off, n_c)?,
+            road_segs: take_vec(&bytes, &mut off, n_r)?,
         })
     }
 
@@ -482,6 +507,7 @@ pub fn build_tile(d: &DecodedTile) -> BuiltTile {
     let mut wb = MeshBuf::new();
     let mut fb = FacadeBuf::new();
     let mut cars = Vec::new();
+    let mut road_segs = Vec::new();
 
     let c_urb2 = srgb_hex(0x8f8c80);
     let c_rock = srgb_hex(0x9a917f);
@@ -792,20 +818,45 @@ pub fn build_tile(d: &DecodedTile) -> BuiltTile {
                 }
             }
 
-            // Spawn real HQ PBR cars along roads & bridges (cumulative spacing so curved OSM segments spawn cleanly!)
-            if r.k <= 2 && r.w >= 4.4 && seg_l >= 2.5 && car_run >= 22.0 && cars.len() < 64 {
+            // Record drivable road segments for live AI traffic simulation
+            if r.k <= 2 && r.w >= 4.0 && seg_l >= 1.2 {
+                let mut rflags = (r.k as u32) & 0x0f;
+                if r.ow != 0 {
+                    rflags |= 0x10;
+                }
+                if r.br != 0 {
+                    rflags |= 0x20;
+                }
+                road_segs.push(RoadSeg {
+                    a: [pts[i][0], pts[i][1] + lift, pts[i][2]],
+                    b: [pts[i + 1][0], pts[i + 1][1] + lift, pts[i + 1][2]],
+                    left_a: left[i],
+                    left_b: left[i + 1],
+                    grad_a: gr[i],
+                    grad_b: gr[i + 1],
+                    width: r.w,
+                    len: seg_l,
+                    flags: rflags,
+                    _pad: 0,
+                });
+            }
+
+            // Spawn sparse parked cars ONLY at the curb of neighborhood streets (never on bridges or highways — those have live traffic!)
+            if r.k == 2 && r.br == 0 && r.w >= 5.2 && seg_l >= 4.0 && car_run >= 55.0 && cars.len() < 14 {
                 car_run = 0.0;
                 let rnd = s_rand(pts[i][0] * 0.37, pts[i][2] * 0.53);
-                if rnd > 0.32 {
-                    let t = 0.3 + 0.4 * s_rand(pts[i][2], pts[i][0]);
-                    let dir = if r.ow == 0 && rnd > 0.65 { -1.0_f32 } else { 1.0_f32 };
-                    let lane_off = -dir * (hw - 1.5).clamp(1.1, hw * 0.65);
-                    let p0 = at(i, lane_off, lift);
-                    let p1 = at(i + 1, lane_off, lift);
+                if rnd > 0.52 {
+                    let t = 0.35 + 0.3 * s_rand(pts[i][2], pts[i][0]);
+                    let dir = if r.ow == 0 && rnd > 0.76 { -1.0_f32 } else { 1.0_f32 };
+                    let curb_off = -dir * (hw - 1.1).max(1.2);
+                    let p0 = at(i, curb_off, lift);
+                    let p1 = at(i + 1, curb_off, lift);
                     let pos = mix3(p0, p1, t);
                     let dx = (pts[i + 1][0] - pts[i][0]) * dir;
+                    let dy = (pts[i + 1][1] - pts[i][1]) * dir;
                     let dz = (pts[i + 1][2] - pts[i][2]) * dir;
                     let heading = dx.atan2(dz);
+                    let pitch = dy.atan2(dx.hypot(dz).max(1e-4)).clamp(-0.3, 0.3);
                     let ci = (s_rand(pos[0], pos[2]) * CAR_COLORS.len() as f32) as usize % CAR_COLORS.len();
                     let kind = (s_rand(pos[2] + 3.0, pos[0]) * 10.0) as u32 % 10;
                     cars.push(CarSpawn {
@@ -813,6 +864,7 @@ pub fn build_tile(d: &DecodedTile) -> BuiltTile {
                         heading,
                         color: srgb_hex(CAR_COLORS[ci]),
                         kind,
+                        pitch,
                     });
                 }
             }
@@ -1215,6 +1267,7 @@ pub fn build_tile(d: &DecodedTile) -> BuiltTile {
         facade_verts: fb.verts,
         facade_indices: fb.indices,
         cars,
+        road_segs,
     }
 }
 

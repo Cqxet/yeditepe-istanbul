@@ -1340,7 +1340,7 @@ impl Renderer {
                             let idx = (c.kind as usize) % self.car_models.len();
                             car_buckets[idx].push(CarInstance {
                                 pos_yaw: [c.pos[0], c.pos[1], c.pos[2], c.heading],
-                                paint: [c.color[0], c.color[1], c.color[2], 1.0],
+                                paint: [c.color[0], c.color[1], c.color[2], c.pitch],
                             });
                         }
                     }
@@ -1352,7 +1352,7 @@ impl Renderer {
                 let idx = (c.kind as usize) % self.car_models.len();
                 car_buckets[idx].push(CarInstance {
                     pos_yaw: [c.pos[0], c.pos[1], c.pos[2], c.heading],
-                    paint: [c.color[0], c.color[1], c.color[2], 1.0],
+                    paint: [c.color[0], c.color[1], c.color[2], c.pitch],
                 });
             }
         }
