@@ -1,0 +1,25 @@
+[package]
+name = "yt-app"
+version = "0.1.0"
+edition = "2024"
+license.workspace = true
+description = "Yedi Tepe Istanbul native desktop application (winit + wgpu + egui + automated before/after shot bench)"
+
+[dependencies]
+anyhow = "1.0"
+egui = "0.31"
+egui-wgpu = "0.31"
+egui-winit = "0.31"
+eo-look = { path = "../eo-look" }
+eo-sky = { path = "../eo-sky" }
+glam = "0.29"
+pollster = "0.4"
+rayon = "1.10"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+ureq = { version = "2", features = ["json"] }
+wgpu = "24"
+winit = "0.30"
+yt-data = { path = "../yt-data" }
+yt-render = { path = "../yt-render" }
+yt-world = { path = "../yt-world" }
