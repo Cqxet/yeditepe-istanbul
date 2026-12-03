@@ -21,21 +21,49 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Determine release version tag
+      - name: Determine next semantic version (+0.0.1 per push)
         id: ver
         shell: pwsh
         run: |
           $toml = Get-Content native/yt-app/Cargo.toml -Raw
-          if ($toml -match 'version\s*=\s*"([^"]+)"') { $pkgVer = $Matches[1] } else { $pkgVer = "0.1.0" }
+          if ($toml -match 'version\s*=\s*"(\d+)\.(\d+)\.(\d+)"') {
+            $cMaj = [int]$Matches[1]; $cMin = [int]$Matches[2]; $cPat = [int]$Matches[3]
+          } else {
+            $cMaj = 0; $cMin = 1; $cPat = 0
+          }
+
           if ($env:GITHUB_REF -like "refs/tags/v*") {
             $tag = $env:GITHUB_REF_NAME
+            $clean = $tag.TrimStart('v', 'V')
           } else {
-            $tag = "v$pkgVer-build.$env:GITHUB_RUN_NUMBER"
+            $rMaj = 0; $rMin = 0; $rPat = -1
+            try {
+              $rels = Invoke-RestMethod -Uri "https://api.github.com/repos/Cqxet/yeditepe-istanbul-releases/releases?per_page=30" -Headers @{"User-Agent"="YediTepe-CI"}
+              foreach ($r in $rels) {
+                if ($r.tag_name -match '^v?(\d+)\.(\d+)\.(\d+)$') {
+                  $maj = [int]$Matches[1]; $min = [int]$Matches[2]; $pat = [int]$Matches[3]
+                  if (($maj -gt $rMaj) -or ($maj -eq $rMaj -and $min -gt $rMin) -or ($maj -eq $rMaj -and $min -eq $rMin -and $pat -gt $rPat)) {
+                    $rMaj = $maj; $rMin = $min; $rPat = $pat
+                  }
+                }
+              }
+            } catch {
+              Write-Host "Could not query existing releases, falling back to Cargo.toml version"
+            }
+
+            if ($rPat -lt 0) {
+              $clean = "$cMaj.$cMin.$cPat"
+            } elseif (($cMaj -gt $rMaj) -or ($cMaj -eq $rMaj -and $cMin -gt $rMin) -or ($cMaj -eq $rMaj -and $cMin -eq $rMin -and $cPat -gt $rPat)) {
+              $clean = "$cMaj.$cMin.$cPat"
+            } else {
+              $nextPat = $rPat + 1
+              $clean = "$rMaj.$rMin.$nextPat"
+            }
+            $tag = "v$clean"
           }
-          $clean = $tag.TrimStart('v', 'V')
+          Write-Host "Selected release version: $tag"
           "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
           "clean=$clean" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
-          "pkgVer=$pkgVer" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
 
       - name: Install Rust stable
         uses: dtolnay/rust-toolchain@stable

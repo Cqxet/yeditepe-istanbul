@@ -1,6 +1,6 @@
 [package]
 name = "yt-app"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 license.workspace = true
 description = "Yedi Tepe Istanbul native desktop application (winit + wgpu + egui + automated before/after shot bench)"
