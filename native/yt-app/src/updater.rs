@@ -12,7 +12,9 @@ pub struct ReleaseInfo {
     pub published_at: String,
     pub body: String,
     pub html_url: String,
+    /// Public browser URL (or API asset URL for private repos with Bearer token)
     pub exe_url: Option<String>,
+    pub exe_api_url: Option<String>,
     pub exe_size: u64,
     pub prerelease: bool,
 }
@@ -27,6 +29,7 @@ pub enum UpdateMsg {
 #[derive(Deserialize)]
 struct GhAsset {
     name: String,
+    url: String,
     browser_download_url: String,
     size: u64,
 }
@@ -63,22 +66,24 @@ pub fn is_newer_version(remote_tag: &str, local_ver: &str) -> bool {
             return rv > lv;
         }
     }
-    // If semver matches but remote has a higher `-build.N` suffix than local (which has none), treat as newer
     if remote_tag.contains("-build.") && !local_ver.contains("-build.") {
         return true;
     }
     false
 }
 
-pub fn check_releases_async(tx: Sender<UpdateMsg>) {
+pub fn check_releases_async(token: Option<String>, tx: Sender<UpdateMsg>) {
     std::thread::spawn(move || {
         let url = format!("https://api.github.com/repos/{}/releases?per_page=20", GITHUB_REPO);
-        let res = ureq::get(&url)
+        let has_token = token.as_deref().is_some_and(|t| !t.is_empty());
+        let mut req = ureq::get(&url)
             .set("User-Agent", &format!("YediTepe-Istanbul-Native/{}", APP_VERSION))
-            .set("Accept", "application/vnd.github+json")
-            .call();
+            .set("Accept", "application/vnd.github+json");
+        if let Some(ref tok) = token {
+            req = req.set("Authorization", &format!("Bearer {}", tok));
+        }
 
-        let msg = match res {
+        let msg = match req.call() {
             Ok(resp) => match resp.into_json::<Vec<GhRelease>>() {
                 Ok(list) => {
                     let releases: Vec<ReleaseInfo> = list
@@ -102,6 +107,7 @@ pub fn check_releases_async(tx: Sender<UpdateMsg>) {
                                 body: r.body.unwrap_or_default(),
                                 html_url: r.html_url,
                                 exe_url: exe_asset.map(|a| a.browser_download_url.clone()),
+                                exe_api_url: exe_asset.map(|a| a.url.clone()),
                                 exe_size: exe_asset.map(|a| a.size).unwrap_or(0),
                                 prerelease: r.prerelease,
                             }
@@ -109,16 +115,33 @@ pub fn check_releases_async(tx: Sender<UpdateMsg>) {
                         .collect();
                     UpdateMsg::Checked(Ok(releases))
                 }
-                Err(e) => UpdateMsg::Checked(Err(format!("JSON okunamadi: {}", e))),
+                Err(e) => UpdateMsg::Checked(Err(format!("Surum verisi okunamadi: {}", e))),
             },
-            Err(e) => UpdateMsg::Checked(Err(format!("GitHub baglanti hatasi: {}", e))),
+            Err(ureq::Error::Status(404, _)) => {
+                if has_token {
+                    UpdateMsg::Checked(Err("Depo veya surum bulunamadi (Token 'Contents: Read' iznini kontrol et)".into()))
+                } else {
+                    UpdateMsg::Checked(Err("Ozel (Private) depo — Ayarlar > Surumler'den GitHub Token gir".into()))
+                }
+            }
+            Err(ureq::Error::Status(401 | 403, _)) => {
+                UpdateMsg::Checked(Err("GitHub Token gecersiz veya yetkisiz (Contents: Read izni gerekli)".into()))
+            }
+            Err(e) => UpdateMsg::Checked(Err(format!("Ag hatasi: {}", e))),
         };
         let _ = tx.send(msg);
     });
 }
 
-/// Download target release `.exe` beside current executable and launch a safe Windows self-swap script.
-pub fn download_and_install_async(url: String, tag: String, total_hint: u64, tx: Sender<UpdateMsg>) {
+/// Download target release `.exe` (supports Private repos via GitHub Asset API + Bearer token) and self-swap on Windows.
+pub fn download_and_install_async(
+    public_url: String,
+    api_url: Option<String>,
+    token: Option<String>,
+    tag: String,
+    total_hint: u64,
+    tx: Sender<UpdateMsg>,
+) {
     std::thread::spawn(move || {
         let exe_path = match std::env::current_exe() {
             Ok(p) => p,
@@ -130,14 +153,48 @@ pub fn download_and_install_async(url: String, tag: String, total_hint: u64, tx:
         let new_path = exe_path.with_extension("exe.new");
         let _ = tx.send(UpdateMsg::DownloadProgress(0.02, format!("{} indiriliyor...", tag)));
 
-        let resp = match ureq::get(&url)
-            .set("User-Agent", &format!("YediTepe-Istanbul-Native/{}", APP_VERSION))
-            .call()
-        {
-            Ok(r) => r,
-            Err(e) => {
-                let _ = tx.send(UpdateMsg::DownloadFinished(Err(format!("Indirme hatasi: {}", e))));
-                return;
+        // Private repos require GitHub's asset API endpoint with Accept: application/octet-stream + Bearer token.
+        // GitHub responds with a 302 redirect to a signed CDN URL; follow it WITHOUT the Authorization header
+        // so the CDN doesn't reject dual authentication.
+        let ua = format!("YediTepe-Istanbul-Native/{}", APP_VERSION);
+        let use_api = token.is_some() && api_url.is_some();
+        let resp = if use_api {
+            let no_redir = ureq::AgentBuilder::new().redirects(0).build();
+            let mut req = no_redir
+                .get(&api_url.unwrap())
+                .set("User-Agent", &ua)
+                .set("Accept", "application/octet-stream");
+            if let Some(ref tok) = token {
+                req = req.set("Authorization", &format!("Bearer {}", tok));
+            }
+            match req.call() {
+                Ok(r) if (300..400).contains(&r.status()) => {
+                    if let Some(loc) = r.header("Location") {
+                        match ureq::get(loc).set("User-Agent", &ua).call() {
+                            Ok(r2) => r2,
+                            Err(e) => {
+                                let _ = tx.send(UpdateMsg::DownloadFinished(Err(format!("Indirme hatasi: {}", e))));
+                                return;
+                            }
+                        }
+                    } else {
+                        let _ = tx.send(UpdateMsg::DownloadFinished(Err("Yonlendirme adresi alinamadi".into())));
+                        return;
+                    }
+                }
+                Ok(r) => r,
+                Err(e) => {
+                    let _ = tx.send(UpdateMsg::DownloadFinished(Err(format!("Indirme hatasi: {}", e))));
+                    return;
+                }
+            }
+        } else {
+            match ureq::get(&public_url).set("User-Agent", &ua).call() {
+                Ok(r) => r,
+                Err(e) => {
+                    let _ = tx.send(UpdateMsg::DownloadFinished(Err(format!("Indirme hatasi: {}", e))));
+                    return;
+                }
             }
         };
 
@@ -184,7 +241,6 @@ pub fn download_and_install_async(url: String, tag: String, total_hint: u64, tx:
         }
         drop(file);
 
-        // Windows self-updater script: waits for current process to exit, swaps exe, relaunches.
         let bat_path = exe_path.with_file_name("yt_apply_update.bat");
         let bat_body = format!(
             "@echo off\r\n\

@@ -22,6 +22,7 @@ pub struct AppSettings {
     pub fly_speed: f32,
     pub auto_update: bool,
     pub show_hud_stats: bool,
+    pub github_token: String,
 }
 
 impl Default for AppSettings {
@@ -44,11 +45,23 @@ impl Default for AppSettings {
             fly_speed: 65.0,
             auto_update: true,
             show_hud_stats: true,
+            github_token: String::new(),
         }
     }
 }
 
 impl AppSettings {
+    pub fn effective_github_token(&self) -> Option<String> {
+        let t = self.github_token.trim();
+        if !t.is_empty() {
+            return Some(t.to_string());
+        }
+        std::env::var("YT_GITHUB_TOKEN")
+            .or_else(|_| std::env::var("GITHUB_TOKEN"))
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+    }
     pub fn quality_enum(&self) -> Quality {
         match self.quality.as_str() {
             "medium" => Quality::Medium,

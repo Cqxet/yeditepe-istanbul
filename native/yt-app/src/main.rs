@@ -359,7 +359,7 @@ impl App {
         let (tx_upd, rx_upd) = mpsc::channel();
         let update_checking = settings.auto_update;
         if settings.auto_update {
-            check_releases_async(tx_upd.clone());
+            check_releases_async(settings.effective_github_token(), tx_upd.clone());
         }
 
         Self {
@@ -682,7 +682,7 @@ impl App {
         let mut next_tod = false;
         let mut take_shot = false;
         let mut trigger_check = false;
-        let mut trigger_install: Option<(String, String, u64)> = None;
+        let mut trigger_install: Option<(String, Option<String>, String, u64)> = None;
         let mut start_play = false;
         let mut go_main_menu = false;
         let mut quit_app = false;
@@ -749,7 +749,7 @@ impl App {
                                                     .add_enabled(!downloading, egui::Button::new("Simdi Indir & Guncelle"))
                                                     .clicked()
                                                 {
-                                                    trigger_install = Some((url.clone(), rel.tag_name.clone(), rel.exe_size));
+                                                    trigger_install = Some((url.clone(), rel.exe_api_url.clone(), rel.tag_name.clone(), rel.exe_size));
                                                 }
                                             }
                                         } else {
@@ -963,7 +963,7 @@ impl App {
                                         }
                                     });
                                 });
-                                ui.small(format!("GitHub Deposu: https://github.com/{}", GITHUB_REPO));
+                                ui.small(format!("GitHub Deposu: https://github.com/{} (Private)", GITHUB_REPO));
                                 ui.add_space(6.0);
                                 if ui.checkbox(&mut s_edit.auto_update, "Otomatik Guncelleme Kontrolu (Her acilista surekli acik)").changed() {
                                     settings_dirty = true;
@@ -971,6 +971,23 @@ impl App {
                                         trigger_check = true;
                                     }
                                 }
+                                ui.add_space(4.0);
+                                ui.label(egui::RichText::new("GitHub Erisim Anahtari (Private Repo Token)").strong().color(gold));
+                                ui.horizontal(|ui| {
+                                    let te = egui::TextEdit::singleline(&mut s_edit.github_token)
+                                        .password(true)
+                                        .desired_width(330.0)
+                                        .hint_text("github_pat_... veya ghp_... (Contents: Read)");
+                                    if ui.add(te).changed() {
+                                        settings_dirty = true;
+                                    }
+                                    if ui.add_enabled(!update_checking && !downloading, egui::Button::new("Kaydet & Baglan")).clicked() {
+                                        settings_dirty = true;
+                                        trigger_check = true;
+                                    }
+                                });
+                                ui.small("Not: Token yalnizca yerel yt-settings.json dosyasina kaydedilir, GitHub'a gonderilmez.");
+                                ui.add_space(4.0);
                                 ui.label(egui::RichText::new(&update_status).color(if latest_newer.is_some() { gold } else { muted }));
                                 if downloading {
                                     ui.add(egui::ProgressBar::new(download_pct).show_percentage());
@@ -1011,7 +1028,7 @@ impl App {
                                                             "Bu Surume Gec"
                                                         };
                                                         if ui.add_enabled(!downloading && !is_cur, egui::Button::new(lbl)).clicked() {
-                                                            trigger_install = Some((url.clone(), rel.tag_name.clone(), rel.exe_size));
+                                                            trigger_install = Some((url.clone(), rel.exe_api_url.clone(), rel.tag_name.clone(), rel.exe_size));
                                                         }
                                                     }
                                                     ui.hyperlink_to("GitHub", &rel.html_url);
@@ -1147,12 +1164,12 @@ impl App {
         if trigger_check {
             self.update_checking = true;
             self.update_status = "GitHub surumleri kontrol ediliyor...".into();
-            check_releases_async(self.tx_upd.clone());
+            check_releases_async(self.settings.effective_github_token(), self.tx_upd.clone());
         }
-        if let Some((url, tag, sz)) = trigger_install {
+        if let Some((url, api_url, tag, sz)) = trigger_install {
             self.downloading = true;
             self.download_pct = 0.01;
-            download_and_install_async(url, tag, sz, self.tx_upd.clone());
+            download_and_install_async(url, api_url, self.settings.effective_github_token(), tag, sz, self.tx_upd.clone());
         }
     }
 }
