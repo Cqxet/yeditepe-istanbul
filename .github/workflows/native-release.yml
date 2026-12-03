@@ -63,8 +63,20 @@ jobs:
           name: yt-app-windows-${{ steps.ver.outputs.tag }}
           path: release-stage/yt-app.exe
 
+      - name: Check RELEASES_TOKEN availability
+        id: tok
+        shell: pwsh
+        env:
+          TOK: ${{ secrets.RELEASES_TOKEN }}
+        run: |
+          if ($env:TOK) {
+            "has_token=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          } else {
+            "has_token=false" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          }
+
       - name: Publish to Public Releases Repo (Cqxet/yeditepe-istanbul-releases)
-        if: ${{ secrets.RELEASES_TOKEN != '' }}
+        if: steps.tok.outputs.has_token == 'true'
         uses: softprops/action-gh-release@v2
         with:
           repository: Cqxet/yeditepe-istanbul-releases
@@ -79,7 +91,7 @@ jobs:
             release-stage/yt-app.exe
 
       - name: Notice if RELEASES_TOKEN secret is not yet configured
-        if: ${{ secrets.RELEASES_TOKEN == '' }}
+        if: steps.tok.outputs.has_token != 'true'
         shell: pwsh
         run: |
-          Write-Host "::warning::RELEASES_TOKEN secret is not set in Cqxet/yeditepe-istanbul. Add a Fine-Grained PAT scoped ONLY to Cqxet/yeditepe-istanbul-releases (Contents: Read & Write) as Actions Secret RELEASES_TOKEN to enable automatic public release publishing."
+          Write-Host "::warning::RELEASES_TOKEN secret is not set in Cqxet/yeditepe-istanbul."
