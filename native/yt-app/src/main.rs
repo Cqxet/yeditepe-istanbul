@@ -1,3 +1,4 @@
+mod bootstrap;
 mod player;
 mod settings;
 mod updater;
@@ -1625,7 +1626,13 @@ fn main() -> Result<()> {
         return run_shot_all(tag, quality, w, h);
     }
 
-    let root = AssetRoot::discover()?;
+    let root = match AssetRoot::discover() {
+        Ok(r) => r,
+        Err(_) => {
+            bootstrap::run_first_time_setup()?;
+            return Ok(());
+        }
+    };
     let index = TileIndex::load(&root)?;
     let event_loop = EventLoop::new()?;
     event_loop.set_control_flow(ControlFlow::Poll);

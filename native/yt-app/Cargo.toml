@@ -1,6 +1,6 @@
 [package]
 name = "yt-app"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2024"
 license.workspace = true
 description = "Yedi Tepe Istanbul native desktop application (winit + wgpu + egui + automated before/after shot bench)"
@@ -20,6 +20,7 @@ serde_json = "1.0"
 ureq = { version = "2", features = ["json"] }
 wgpu = "24"
 winit = "0.30"
+zip = { version = "2", default-features = false, features = ["deflate"] }
 yt-data = { path = "../yt-data" }
 yt-render = { path = "../yt-render" }
 yt-world = { path = "../yt-world" }

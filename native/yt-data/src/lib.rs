@@ -127,25 +127,61 @@ pub struct AssetRoot {
 }
 
 impl AssetRoot {
-    pub fn discover() -> Result<Self> {
-        let cwd = std::env::current_dir()?;
-        let candidates = [
-            cwd.clone(),
-            cwd.join(".."),
-            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../.."),
-        ];
-        for c in candidates {
-            let pub_dir = c.join("public");
-            if pub_dir.join("tiles/index.json").exists() {
-                let root = c.canonicalize().unwrap_or(c);
-                return Ok(Self {
-                    public_dir: root.join("public"),
-                    cache_dir: root.join("native/cache"),
-                    shots_dir: root.join(".shots"),
-                });
+    pub fn from_root(root: PathBuf) -> Self {
+        let root = root.canonicalize().unwrap_or(root);
+        let cache_dir = if root.join("native").is_dir() {
+            root.join("native/cache")
+        } else {
+            root.join("yt-cache")
+        };
+        Self {
+            public_dir: root.join("public"),
+            cache_dir,
+            shots_dir: root.join(".shots"),
+        }
+    }
+
+    pub fn standalone_install_root() -> PathBuf {
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(dir) = exe.parent() {
+                return dir.to_path_buf();
             }
         }
-        anyhow::bail!("Could not find public/tiles/index.json from {:?}", cwd);
+        std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
+    }
+
+    pub fn discover() -> Result<Self> {
+        let mut candidates: Vec<PathBuf> = Vec::new();
+        if let Ok(exe) = std::env::current_exe() {
+            let mut cur = exe.parent();
+            for _ in 0..5 {
+                if let Some(dir) = cur {
+                    candidates.push(dir.to_path_buf());
+                    cur = dir.parent();
+                } else {
+                    break;
+                }
+            }
+        }
+        if let Ok(cwd) = std::env::current_dir() {
+            let mut cur: Option<&Path> = Some(cwd.as_path());
+            for _ in 0..4 {
+                if let Some(dir) = cur {
+                    candidates.push(dir.to_path_buf());
+                    cur = dir.parent();
+                } else {
+                    break;
+                }
+            }
+        }
+        candidates.push(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../.."));
+
+        for c in candidates {
+            if c.join("public/tiles/index.json").exists() {
+                return Ok(Self::from_root(c));
+            }
+        }
+        anyhow::bail!("Could not find public/tiles/index.json")
     }
 
     pub fn tiles_dir(&self) -> PathBuf {

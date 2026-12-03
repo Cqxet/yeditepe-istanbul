@@ -7,6 +7,8 @@ pub const APP_VERSION: &str = match option_env!("YT_APP_VERSION") {
     None => env!("CARGO_PKG_VERSION"),
 };
 pub const GITHUB_REPO: &str = "Cqxet/yeditepe-istanbul-releases";
+pub const ASSETS_ZIP_URL: &str =
+    "https://github.com/Cqxet/yeditepe-istanbul-releases/releases/download/assets-v1/istanbul-data.zip";
 
 #[derive(Clone, Debug)]
 pub struct ReleaseInfo {
@@ -100,7 +102,7 @@ pub fn check_releases_async(token: Option<String>, tx: Sender<UpdateMsg>) {
                 Ok(list) => {
                     let releases: Vec<ReleaseInfo> = list
                         .into_iter()
-                        .filter(|r| !r.draft)
+                        .filter(|r| !r.draft && !r.tag_name.to_lowercase().starts_with("assets-"))
                         .map(|r| {
                             let exe_asset = r
                                 .assets
