@@ -3,6 +3,7 @@ use std::collections::{HashMap, HashSet};
 use winit::keyboard::KeyCode;
 use yt_data::TILE_SIZE;
 use yt_render::Camera;
+use yt_world::collision::CollisionWorld;
 use yt_world::{CarSpawn, TrafficSim, srgb_hex};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -119,6 +120,10 @@ pub struct PlayerState {
     pub cam_smooth_init: bool,
     pub needs_initial_spawn: bool,
     pub nearby_car_prompt: Option<String>,
+    pub last_throttle: f32,
+    pub last_braking: bool,
+    pub last_handbrake: bool,
+    pub last_walk_speed: f32,
 }
 
 impl PlayerState {
@@ -149,6 +154,10 @@ impl PlayerState {
             cam_smooth_init: false,
             needs_initial_spawn: true,
             nearby_car_prompt: None,
+            last_throttle: 0.0,
+            last_braking: false,
+            last_handbrake: false,
+            last_walk_speed: 0.0,
         }
     }
 
@@ -435,6 +444,7 @@ impl PlayerState {
     }
 
     /// Main per-frame update while Playing.
+    #[allow(clippy::too_many_arguments)]
     pub fn update(
         &mut self,
         dt: f32,
@@ -442,9 +452,14 @@ impl PlayerState {
         fly_speed: f32,
         heights: &HashMap<(i32, i32), Vec<f32>>,
         traffic: &TrafficSim,
+        collision: &CollisionWorld,
         camera: &mut Camera,
     ) {
         let dt = dt.clamp(0.0005, 0.05);
+        self.last_throttle = 0.0;
+        self.last_braking = false;
+        self.last_handbrake = false;
+        self.last_walk_speed = 0.0;
 
         // Initial automatic road spawn as soon as the first tiles load
         if self.needs_initial_spawn && traffic.has_roads() {
@@ -468,8 +483,8 @@ impl PlayerState {
         }
 
         match self.mode {
-            PlayerMode::Driving => self.update_driving(dt, keys, heights, traffic, camera),
-            PlayerMode::Walking => self.update_walking(dt, keys, heights, traffic, camera),
+            PlayerMode::Driving => self.update_driving(dt, keys, heights, traffic, collision, camera),
+            PlayerMode::Walking => self.update_walking(dt, keys, heights, traffic, collision, camera),
             PlayerMode::FreeCam => self.update_freecam(dt, keys, fly_speed, camera),
         }
     }
@@ -480,6 +495,7 @@ impl PlayerState {
         keys: &HashSet<KeyCode>,
         heights: &HashMap<(i32, i32), Vec<f32>>,
         traffic: &TrafficSim,
+        collision: &CollisionWorld,
         camera: &mut Camera,
     ) {
         let spec = self.spec();
@@ -489,6 +505,10 @@ impl PlayerState {
         let right_k = keys.contains(&KeyCode::KeyD) || keys.contains(&KeyCode::ArrowRight);
         let handbrake = keys.contains(&KeyCode::Space);
         let boost = keys.contains(&KeyCode::ShiftLeft) || keys.contains(&KeyCode::ShiftRight);
+
+        self.last_throttle = if throttle { if boost { 1.0 } else { 0.85 } } else if brake_rev && self.car.speed < -0.2 { 0.5 } else { 0.0 };
+        self.last_braking = brake_rev && self.car.speed > 0.5;
+        self.last_handbrake = handbrake;
 
         let vmax = if boost { spec.vmax_ms * 1.25 } else { spec.vmax_ms };
         let accel = if boost { spec.accel * 1.45 } else { spec.accel };
@@ -557,6 +577,21 @@ impl PlayerState {
                     self.car.speed *= 0.65;
                 }
             }
+        }
+
+        // Real 2D polygon building collision (OBB + smooth wall slide, respects bridge height!)
+        let vel = fwd * self.car.speed;
+        let contact = collision.resolve_vehicle_with_velocity(
+            Vec3::new(next_x, self.car.pos.y, next_z),
+            self.car.heading,
+            0.95,
+            2.20,
+            vel,
+        );
+        if contact.impact > 0.0 || contact.normal != Vec3::ZERO {
+            next_x = contact.pos.x;
+            next_z = contact.pos.z;
+            self.car.speed = contact.velocity.dot(fwd);
         }
 
         let (surf_y, is_water) = Self::sample_surface(next_x, next_z, self.car.pos.y, heights, traffic);
@@ -632,6 +667,7 @@ impl PlayerState {
         keys: &HashSet<KeyCode>,
         heights: &HashMap<(i32, i32), Vec<f32>>,
         traffic: &TrafficSim,
+        collision: &CollisionWorld,
         camera: &mut Camera,
     ) {
         // Optional arrow-key turning for keyboard-only convenience
@@ -653,12 +689,16 @@ impl PlayerState {
 
         if mv.length_squared() > 0.0 {
             let step = mv.normalize() * walk_spd * dt;
-            let nx = self.walk_pos.x + step.x;
-            let nz = self.walk_pos.z + step.z;
-            let (_, is_water) = Self::sample_surface(nx, nz, self.walk_pos.y, heights, traffic);
+            let desired = Vec3::new(self.walk_pos.x + step.x, self.walk_pos.y, self.walk_pos.z + step.z);
+            let (slid, _, _) = collision.resolve_circle(desired, 0.48);
+            let (_, is_water) = Self::sample_surface(slid.x, slid.z, self.walk_pos.y, heights, traffic);
             if !is_water {
-                self.walk_pos.x = nx;
-                self.walk_pos.z = nz;
+                let moved = (slid.x - self.walk_pos.x).hypot(slid.z - self.walk_pos.z) / dt.max(1e-4);
+                self.walk_pos.x = slid.x;
+                self.walk_pos.z = slid.z;
+                if self.on_ground {
+                    self.last_walk_speed = moved;
+                }
             }
         }
 

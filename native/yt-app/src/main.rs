@@ -20,11 +20,14 @@ use winit::event::{DeviceEvent, ElementState, MouseButton, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{Fullscreen, Window, WindowId};
+use yt_audio::{AudioEngine, AudioFrame};
 use yt_data::{
     AssetRoot, DecodedTile, FAR_SECTOR_SIZE, FarTerrainData, ShotPoseSpec, ShotSpec, TILE_SIZE,
     TileIndex, load_far_sector, standard_shots, to_xz,
 };
 use yt_render::{Camera, FrameStats, Quality, Renderer, TOD_PRESETS};
+use yt_world::collision::CollisionWorld;
+use yt_world::transit::TransitSim;
 use yt_world::{BuiltTile, CarSpawn, FarBlockInstance, TrafficSim, build_far_sector_instances, build_far_terrain, build_tile};
 
 #[derive(Serialize)]
@@ -163,6 +166,10 @@ fn run_shot_all(tag: &str, quality: Quality, width: u32, height: u32) -> Result<
         Quality::Medium => 120,
         Quality::Low => 80,
     });
+    let mut transit = TransitSim::load(&root.public_dir);
+    for step in 0..40 {
+        transit.update(0.25, 1000.0 + step as f32 * 0.25);
+    }
     let mut bench = Vec::new();
 
     let bench_tex = device.create_texture(&wgpu::TextureDescriptor {
@@ -239,8 +246,9 @@ fn run_shot_all(tag: &str, quality: Quality, width: u32, height: u32) -> Result<
 
         for _ in 0..5 {
             traffic.update(0.016, cam.pos, None);
+            transit.update(0.016, 1010.0);
             let mut enc = device.create_command_encoder(&Default::default());
-            renderer.render_to_view(&device, &queue, &mut enc, &bench_view, &cam, 1000.0, traffic.spawns());
+            renderer.render_to_view(&device, &queue, &mut enc, &bench_view, &cam, 1000.0, traffic.spawns(), transit.instances());
             queue.submit(Some(enc.finish()));
             device.poll(wgpu::Maintain::Wait);
         }
@@ -248,8 +256,9 @@ fn run_shot_all(tag: &str, quality: Quality, width: u32, height: u32) -> Result<
         for _ in 0..20 {
             let t0 = Instant::now();
             traffic.update(0.016, cam.pos, None);
+            transit.update(0.016, 1010.0);
             let mut enc = device.create_command_encoder(&Default::default());
-            renderer.render_to_view(&device, &queue, &mut enc, &bench_view, &cam, 1000.0, traffic.spawns());
+            renderer.render_to_view(&device, &queue, &mut enc, &bench_view, &cam, 1000.0, traffic.spawns(), transit.instances());
             queue.submit(Some(enc.finish()));
             device.poll(wgpu::Maintain::Wait);
             times_ms.push(t0.elapsed().as_secs_f64() * 1000.0);
@@ -259,7 +268,7 @@ fn run_shot_all(tag: &str, quality: Quality, width: u32, height: u32) -> Result<
         let fps = 1000.0 / median_ms.max(0.01);
 
         let png_path = out_dir.join(format!("{}.png", s.name));
-        let stats = renderer.capture_png(&device, &queue, &cam, 1000.0, traffic.spawns(), &png_path)?;
+        let stats = renderer.capture_png(&device, &queue, &cam, 1000.0, traffic.spawns(), transit.instances(), &png_path)?;
         println!(
             "  {:16} | {:5.2} ms ({:5.1} FPS) | {:3} draws | {:6.2}M tris | {:2} tiles | {:3} cars",
             s.name,
@@ -357,6 +366,9 @@ struct App {
     heights: HashMap<(i32, i32), Vec<f32>>,
     inflight_secs: HashSet<(i32, i32)>,
     traffic: TrafficSim,
+    collision: CollisionWorld,
+    transit: TransitSim,
+    audio: Option<AudioEngine>,
     render_cars: Vec<CarSpawn>,
     status_msg: String,
 
@@ -382,6 +394,12 @@ impl App {
             Quality::Medium => 120,
             Quality::Low => 80,
         };
+        let transit = TransitSim::load(&root.public_dir);
+        let audio = AudioEngine::new();
+        if let Some(ref a) = audio {
+            a.set_master_volume(settings.master_volume);
+            a.set_muted(settings.muted);
+        }
         if settings.auto_update {
             check_releases_async(settings.effective_github_token(), tx_upd.clone());
         }
@@ -420,8 +438,11 @@ impl App {
             heights: HashMap::new(),
             inflight_secs: HashSet::new(),
             traffic: TrafficSim::new(traffic_cap),
+            collision: CollisionWorld::new(),
+            transit,
+            audio,
             render_cars: Vec::with_capacity(200),
-            status_msg: "WASD: Sur/Yuru · F: Araca Bin/In · C: Kamera · G: Garaj · V: Serbest Uc · Esc: Menu".into(),
+            status_msg: "WASD: Sur/Yuru · F: Bin/In · H: Korna · C: Kamera · G: Garaj · V: Uc · Esc: Menu".into(),
             tx_upd,
             rx_upd,
             releases: Vec::new(),
@@ -453,6 +474,10 @@ impl App {
 
     fn sync_settings_to_gpu(&mut self) {
         self.camera.fov_y_deg = self.settings.fov;
+        if let Some(ref a) = self.audio {
+            a.set_master_volume(self.settings.master_volume);
+            a.set_muted(self.settings.muted);
+        }
         self.traffic.set_target_cars(match self.settings.quality_enum() {
             Quality::High => 180,
             Quality::Medium => 120,
@@ -545,6 +570,7 @@ impl App {
                     self.inflight_tiles.remove(&key);
                     gpu.renderer.upload_tile(&gpu.device, &t);
                     self.traffic.add_tile(t.tx, t.tz, &t.road_segs);
+                    self.collision.add_tile(t.tx, t.tz, &t.collision_edges);
                     self.heights.insert(key, t.heights);
                     self.loaded_tiles.insert(key);
                     uploaded += 1;
@@ -570,6 +596,7 @@ impl App {
         for (tx, tz) in to_drop {
             gpu.renderer.remove_tile(tx, tz);
             self.traffic.remove_tile(tx, tz);
+            self.collision.remove_tile(tx, tz);
             self.loaded_tiles.remove(&(tx, tz));
             self.heights.remove(&(tx, tz));
         }
@@ -659,6 +686,7 @@ impl App {
             self.settings.fly_speed,
             &self.heights,
             &self.traffic,
+            &self.collision,
             &mut self.camera,
         );
     }
@@ -688,6 +716,28 @@ impl App {
                 None
             };
             self.traffic.update(dt, self.camera.pos, obs);
+            self.transit.update(dt, elapsed);
+        }
+
+        if let Some(ref audio) = self.audio {
+            let ty = PlayerState::sample_terrain(self.camera.pos.x, self.camera.pos.z, &self.heights).unwrap_or(15.0);
+            let near_water = (1.0 - (ty.max(0.0) / 14.0)).clamp(0.0, 1.0);
+            let playing = self.screen == AppScreen::Playing && !self.settings_open && !self.garage_open;
+            audio.update_state(AudioFrame {
+                in_car: playing && self.player.mode == PlayerMode::Driving,
+                speed_ms: self.player.car.speed.abs(),
+                throttle: self.player.last_throttle,
+                braking: self.player.last_braking,
+                handbrake: self.player.last_handbrake,
+                steer_abs: self.player.car.steer.abs(),
+                walking_speed: if playing && self.player.mode == PlayerMode::Walking {
+                    self.player.last_walk_speed
+                } else {
+                    0.0
+                },
+                near_water_01: near_water,
+                paused: self.screen == AppScreen::Paused || self.settings_open,
+            });
         }
 
         self.render_cars.clear();
@@ -719,6 +769,7 @@ impl App {
             &self.camera,
             elapsed,
             &self.render_cars,
+            self.transit.instances(),
         );
 
         // ---- UI Actions captured from egui ----
@@ -755,7 +806,16 @@ impl App {
         let p_car_kind = self.player.car.kind;
         let p_color_idx = self.player.car.color_idx;
         let p_kmh = self.player.speed_kmh();
-        let p_gear = self.player.gear_label();
+        let p_rpm = self.audio.as_ref().map(|a| a.engine_rpm()).unwrap_or(850.0);
+        let p_gear = if self.player.car.speed < -0.4 {
+            "R".to_string()
+        } else if self.player.car.speed.abs() < 0.4 {
+            "N".to_string()
+        } else if let Some(ref a) = self.audio {
+            format!("D{}", a.gear())
+        } else {
+            self.player.gear_label().to_string()
+        };
         let p_prompt = self.player.nearby_car_prompt.clone();
         let releases = self.releases.clone();
         let update_checking = self.update_checking;
@@ -997,15 +1057,20 @@ impl App {
                                 });
                             }
                             SettingsTab::Controls => {
+                                ui.label(egui::RichText::new("Ses & Atmosfer").strong().color(gold));
+                                if ui.add(egui::Slider::new(&mut s_edit.master_volume, 0.0..=1.5).text("Ana Ses Seviyesi")).changed() { settings_dirty = true; }
+                                if ui.checkbox(&mut s_edit.muted, "Tum Sesleri Kapat (Sessiz)").changed() { settings_dirty = true; }
+                                ui.add_space(8.0);
                                 ui.label(egui::RichText::new("Kamera & Hareket").strong().color(gold));
                                 if ui.add(egui::Slider::new(&mut s_edit.mouse_sens, 0.3..=2.5).text("Fare Hassasiyeti")).changed() { settings_dirty = true; }
                                 if ui.add(egui::Slider::new(&mut s_edit.fly_speed, 20.0..=180.0).text("Serbest Ucus Hizi (m/s)")).changed() { settings_dirty = true; }
                                 if ui.checkbox(&mut s_edit.invert_y, "Y Eksenini Ters Cevir").changed() { settings_dirty = true; }
-                                if ui.checkbox(&mut s_edit.show_hud_stats, "Oyun Ici FPS / Telemetri Panelini Goster").changed() { settings_dirty = true; }
-                                ui.add_space(10.0);
+                                if ui.checkbox(&mut s_edit.show_hud_stats, "Oyun Ici FPS / Telemetri Panelini Goster (F9)").changed() { settings_dirty = true; }
+                                ui.add_space(8.0);
                                 ui.label(egui::RichText::new("Arac Surusu & Yaya Kontrolleri").strong().color(gold));
                                 ui.label("• W / A / S / D (veya Ok Tuslari): Sur / Yuru");
                                 ui.label("• F: Aractan In / Yakindaki Herhangi Bir Araca Bin (Trafik dahil!)");
+                                ui.label("• H: Korna Cal (Istanbul Cift Tonlu Korna)");
                                 ui.label("• C: Surus Kamerasi (3. Sahis Takip / 1. Sahis Kokpit / Genis)");
                                 ui.label("• G: Hizli Garaj (10 HQ PBR Arac + Istanbul Renkleri)");
                                 ui.label("• Space: El Freni (Aracta)  ·  Zipla (Yaya)");
@@ -1257,11 +1322,11 @@ impl App {
                                             ui.vertical(|ui| {
                                                 ui.add_space(6.0);
                                                 ui.label(egui::RichText::new("km/h").small().color(muted));
-                                                ui.label(egui::RichText::new(format!("Vites: {}", p_gear)).small().color(gold));
+                                                ui.label(egui::RichText::new(format!("{} · {:.0} RPM", p_gear, p_rpm)).small().color(gold));
                                             });
                                         });
                                         ui.small(p_car_name);
-                                        ui.small(egui::RichText::new("WASD: Sur · Space: El Freni · Shift: Nitro · F: In · G: Garaj").color(muted));
+                                        ui.small(egui::RichText::new("WASD: Sur · Space: El Freni · H: Korna · F: In · G: Garaj").color(muted));
                                     }
                                     PlayerMode::Walking => {
                                         ui.small(egui::RichText::new("WASD: Yuru · Shift: Kos · Space: Zipla").color(egui::Color32::WHITE));
@@ -1339,7 +1404,13 @@ impl App {
             return;
         }
         if do_enter_exit {
+            let prev = self.player.mode;
             self.status_msg = self.player.toggle_enter_exit(&self.heights, &mut self.traffic, &self.camera);
+            if self.player.mode != prev {
+                if let Some(ref a) = self.audio {
+                    a.trigger_door_sfx();
+                }
+            }
         }
         if do_next_cam {
             self.player.drive_cam = self.player.drive_cam.next();
@@ -1370,7 +1441,7 @@ impl App {
         if take_shot {
             let path = self.root.shots_dir.join("native-live/capture.png");
             if let Some(gpu) = &mut self.gpu {
-                if gpu.renderer.capture_png(&gpu.device, &gpu.queue, &self.camera, elapsed, &self.render_cars, &path).is_ok() {
+                if gpu.renderer.capture_png(&gpu.device, &gpu.queue, &self.camera, elapsed, &self.render_cars, self.transit.instances(), &path).is_ok() {
                     self.status_msg = format!("Kaydedildi: {:?}", path);
                 }
             }
@@ -1529,7 +1600,18 @@ impl ApplicationHandler for App {
                                         }
                                     }
                                     KeyCode::KeyF if self.screen == AppScreen::Playing && !self.settings_open => {
+                                        let prev = self.player.mode;
                                         self.status_msg = self.player.toggle_enter_exit(&self.heights, &mut self.traffic, &self.camera);
+                                        if self.player.mode != prev {
+                                            if let Some(ref a) = self.audio {
+                                                a.trigger_door_sfx();
+                                            }
+                                        }
+                                    }
+                                    KeyCode::KeyH if self.screen == AppScreen::Playing && !self.settings_open && !self.garage_open => {
+                                        if let Some(ref a) = self.audio {
+                                            a.trigger_horn();
+                                        }
                                     }
                                     KeyCode::KeyC if self.screen == AppScreen::Playing && !self.settings_open && self.player.mode == PlayerMode::Driving => {
                                         self.player.drive_cam = self.player.drive_cam.next();
@@ -1565,7 +1647,7 @@ impl ApplicationHandler for App {
                                         self.settings.fullscreen = !self.settings.fullscreen;
                                         self.sync_settings_to_gpu();
                                     }
-                                    KeyCode::KeyH if self.screen == AppScreen::Playing => {
+                                    KeyCode::F9 if self.screen == AppScreen::Playing => {
                                         self.settings.show_hud_stats = !self.settings.show_hud_stats;
                                         self.settings.save();
                                     }

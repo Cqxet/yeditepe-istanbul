@@ -8,6 +8,5 @@ description = "Yedi Tepe Istanbul: tile JSON, far.bin, farb/, GLB asset paths an
 [dependencies]
 anyhow = "1.0"
 base64 = "0.22"
-bytemuck = { version = "1.22", features = ["derive"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"

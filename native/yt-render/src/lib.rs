@@ -8,7 +8,25 @@ use glam::{Mat4, Vec3, Vec4};
 use std::collections::HashMap;
 use std::path::Path;
 use wgpu::util::DeviceExt;
+use yt_world::transit::{TRANSIT_MESH_KINDS, TransitInstance, build_transit_mesh};
 use yt_world::{BuiltTile, FacadeVertex, FarBlockInstance, WorldVertex};
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Pod, Zeroable)]
+struct TransitGpuInst {
+    m0: [f32; 4],
+    m1: [f32; 4],
+    m2: [f32; 4],
+    m3: [f32; 4],
+}
+
+struct GpuTransitMesh {
+    vbuf: wgpu::Buffer,
+    ibuf: wgpu::Buffer,
+    index_count: u32,
+    inst_buf: wgpu::Buffer,
+    inst_cap: usize,
+}
 
 const HDR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
@@ -376,6 +394,7 @@ pub struct Renderer {
     far_block_pipe: wgpu::RenderPipeline,
     water_pipe: wgpu::RenderPipeline,
     car_pipe: wgpu::RenderPipeline,
+    transit_pipe: wgpu::RenderPipeline,
 
     gtao_pipe: wgpu::RenderPipeline,
     ao_blur_pipe: wgpu::RenderPipeline,
@@ -395,6 +414,7 @@ pub struct Renderer {
     car_models: Vec<GpuCarModel>,
     car_inst_bufs: Vec<wgpu::Buffer>,
     car_inst_caps: Vec<usize>,
+    transit_meshes: HashMap<u8, GpuTransitMesh>,
     look: LookFrame,
 }
 
@@ -744,8 +764,37 @@ impl Renderer {
         let far_terrain_pipe = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("far-terrain-pipe"),
             layout: Some(&base_pl),
-            vertex: wgpu::VertexState { module: &shader, entry_point: Some("vs_world"), buffers: &[world_vbl], compilation_options: Default::default() },
+            vertex: wgpu::VertexState { module: &shader, entry_point: Some("vs_world"), buffers: &[world_vbl.clone()], compilation_options: Default::default() },
             fragment: Some(wgpu::FragmentState { module: &shader, entry_point: Some("fs_far_terrain"), targets: &hdr_target, compilation_options: Default::default() }),
+            primitive: wgpu::PrimitiveState { cull_mode: None, ..Default::default() },
+            depth_stencil: depth_state.clone(),
+            multisample: Default::default(),
+            multiview: None,
+            cache: None,
+        });
+
+        let transit_pipe = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("transit-pipe"),
+            layout: Some(&base_pl),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_transit"),
+                buffers: &[
+                    world_vbl,
+                    wgpu::VertexBufferLayout {
+                        array_stride: std::mem::size_of::<TransitGpuInst>() as u64,
+                        step_mode: wgpu::VertexStepMode::Instance,
+                        attributes: &[
+                            wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x4, offset: 0, shader_location: 6 },
+                            wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x4, offset: 16, shader_location: 7 },
+                            wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x4, offset: 32, shader_location: 8 },
+                            wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x4, offset: 48, shader_location: 9 },
+                        ],
+                    },
+                ],
+                compilation_options: Default::default(),
+            },
+            fragment: Some(wgpu::FragmentState { module: &shader, entry_point: Some("fs_world"), targets: &hdr_target, compilation_options: Default::default() }),
             primitive: wgpu::PrimitiveState { cull_mode: None, ..Default::default() },
             depth_stencil: depth_state.clone(),
             multisample: Default::default(),
@@ -891,6 +940,41 @@ impl Renderer {
             .collect();
         let car_inst_caps = vec![64; car_models.len()];
 
+        let mut transit_meshes = HashMap::with_capacity(TRANSIT_MESH_KINDS.len());
+        for &kind in &TRANSIT_MESH_KINDS {
+            let (tv, ti) = build_transit_mesh(kind);
+            if ti.is_empty() {
+                continue;
+            }
+            let vbuf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("transit-v"),
+                contents: bytemuck::cast_slice(&tv),
+                usage: wgpu::BufferUsages::VERTEX,
+            });
+            let ibuf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("transit-i"),
+                contents: bytemuck::cast_slice(&ti),
+                usage: wgpu::BufferUsages::INDEX,
+            });
+            let init_cap = 32usize;
+            let inst_buf = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("transit-inst"),
+                size: (init_cap * std::mem::size_of::<TransitGpuInst>()) as u64,
+                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            transit_meshes.insert(
+                kind,
+                GpuTransitMesh {
+                    vbuf,
+                    ibuf,
+                    index_count: ti.len() as u32,
+                    inst_buf,
+                    inst_cap: init_cap,
+                },
+            );
+        }
+
         let look = LookFrame::new(TOD_PRESETS[0].hour);
 
         let mut r = Self {
@@ -925,6 +1009,7 @@ impl Renderer {
             far_block_pipe,
             water_pipe,
             car_pipe,
+            transit_pipe,
             gtao_pipe,
             ao_blur_pipe,
             comp_pipe,
@@ -941,6 +1026,7 @@ impl Renderer {
             car_models,
             car_inst_bufs,
             car_inst_caps,
+            transit_meshes,
             look,
         };
         r.set_tod(queue, 0);
@@ -1211,6 +1297,7 @@ impl Renderer {
         rp.draw(0..3, 0..1);
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn render_to_view(
         &mut self,
         device: &wgpu::Device,
@@ -1220,6 +1307,7 @@ impl Renderer {
         camera: &Camera,
         time: f32,
         extra_cars: &[yt_world::CarSpawn],
+        transit: &[TransitInstance],
     ) -> FrameStats {
         if self.mask_dirty {
             queue.write_texture(
@@ -1373,6 +1461,42 @@ impl Renderer {
             queue.write_buffer(&self.car_inst_bufs[i], 0, bytemuck::cast_slice(list));
         }
 
+        let mut transit_buckets: HashMap<u8, Vec<TransitGpuInst>> = HashMap::new();
+        let transit_max_d2 = match self.quality {
+            Quality::High => 4500.0_f32.powi(2),
+            Quality::Medium => 3000.0_f32.powi(2),
+            Quality::Low => 1800.0_f32.powi(2),
+        };
+        for ti in transit {
+            let dx = ti.pos[0] - camera.pos.x;
+            let dz = ti.pos[2] - camera.pos.z;
+            if dx * dx + dz * dz > transit_max_d2 {
+                continue;
+            }
+            let cols = ti.model_matrix().to_cols_array_2d();
+            transit_buckets.entry(ti.kind).or_default().push(TransitGpuInst {
+                m0: cols[0],
+                m1: cols[1],
+                m2: cols[2],
+                m3: cols[3],
+            });
+        }
+        for (&kind, list) in &transit_buckets {
+            if let Some(gm) = self.transit_meshes.get_mut(&kind) {
+                if list.len() > gm.inst_cap {
+                    let new_cap = list.len().next_power_of_two();
+                    gm.inst_buf = device.create_buffer(&wgpu::BufferDescriptor {
+                        label: Some("transit-inst"),
+                        size: (new_cap * std::mem::size_of::<TransitGpuInst>()) as u64,
+                        usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                        mapped_at_creation: false,
+                    });
+                    gm.inst_cap = new_cap;
+                }
+                queue.write_buffer(&gm.inst_buf, 0, bytemuck::cast_slice(list));
+            }
+        }
+
         let mut stats = FrameStats {
             draw_calls: 0,
             triangles: 0,
@@ -1520,6 +1644,22 @@ impl Renderer {
                 }
             }
 
+            if !transit_buckets.is_empty() {
+                rp.set_pipeline(&self.transit_pipe);
+                for (&kind, list) in &transit_buckets {
+                    let count = list.len() as u32;
+                    if count == 0 { continue; }
+                    if let Some(gm) = self.transit_meshes.get(&kind) {
+                        rp.set_vertex_buffer(0, gm.vbuf.slice(..));
+                        rp.set_vertex_buffer(1, gm.inst_buf.slice(..));
+                        rp.set_index_buffer(gm.ibuf.slice(..), wgpu::IndexFormat::Uint32);
+                        rp.draw_indexed(0..gm.index_count, 0, 0..count);
+                        stats.draw_calls += 1;
+                        stats.triangles += (gm.index_count / 3) as u64 * count as u64;
+                    }
+                }
+            }
+
             rp.set_pipeline(&self.water_pipe);
             rp.draw(0..6, 0..1);
             stats.draw_calls += 1;
@@ -1561,6 +1701,7 @@ impl Renderer {
         stats
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn capture_png(
         &mut self,
         device: &wgpu::Device,
@@ -1568,6 +1709,7 @@ impl Renderer {
         camera: &Camera,
         time: f32,
         extra_cars: &[yt_world::CarSpawn],
+        transit: &[TransitInstance],
         out_path: &Path,
     ) -> Result<FrameStats> {
         let w = self.width;
@@ -1585,7 +1727,7 @@ impl Renderer {
         let out_view = out_tex.create_view(&wgpu::TextureViewDescriptor::default());
 
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("shot-enc") });
-        let stats = self.render_to_view(device, queue, &mut encoder, &out_view, camera, time, extra_cars);
+        let stats = self.render_to_view(device, queue, &mut encoder, &out_view, camera, time, extra_cars, transit);
 
         let unpadded = w * 4;
         let align = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;

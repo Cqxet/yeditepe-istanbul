@@ -22,6 +22,8 @@ pub struct AppSettings {
     pub fly_speed: f32,
     pub auto_update: bool,
     pub show_hud_stats: bool,
+    pub master_volume: f32,
+    pub muted: bool,
 }
 
 impl Default for AppSettings {
@@ -44,6 +46,8 @@ impl Default for AppSettings {
             fly_speed: 65.0,
             auto_update: true,
             show_hud_stats: true,
+            master_volume: 0.75,
+            muted: false,
         }
     }
 }

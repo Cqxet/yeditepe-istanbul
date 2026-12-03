@@ -10,5 +10,6 @@ anyhow = "1.0"
 bytemuck = { version = "1.22", features = ["derive"] }
 earcutr = "0.5"
 glam = { version = "0.29", features = ["bytemuck"] }
-rayon = "1.10"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
 yt-data = { path = "../yt-data" }

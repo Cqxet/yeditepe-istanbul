@@ -1,8 +1,12 @@
+pub mod collision;
 pub mod landmarks;
 pub mod mosques;
 pub mod traffic;
+pub mod transit;
 
+pub use collision::{CollisionEdge, CollisionWorld, VehicleContact};
 pub use traffic::TrafficSim;
+pub use transit::{TransitInstance, TransitSim, build_ferry_mesh, build_tram_mesh};
 
 use anyhow::Result;
 use bytemuck::{Pod, Zeroable};
@@ -96,22 +100,25 @@ pub struct BuiltTile {
     pub facade_indices: Vec<u32>,
     pub cars: Vec<CarSpawn>,
     pub road_segs: Vec<RoadSeg>,
+    /// Real building footprint edges (outer + courtyard rings, city walls) for [`CollisionWorld`].
+    pub collision_edges: Vec<CollisionEdge>,
 }
 
-const CACHE_MAGIC: u32 = 0x5954_4235; // "YTB5"
+const CACHE_MAGIC: u32 = 0x5954_4236; // "YTB6"
 
 impl BuiltTile {
     pub fn save_cache(&self, cache_dir: &Path) -> Result<()> {
         fs::create_dir_all(cache_dir)?;
         let path = cache_dir.join(format!("{}_{}.ytb", self.tx, self.tz));
         let mut out = Vec::with_capacity(
-            68 + self.heights.len() * 4
+            72 + self.heights.len() * 4
                 + self.world_verts.len() * std::mem::size_of::<WorldVertex>()
                 + self.world_indices.len() * 4
                 + self.facade_verts.len() * std::mem::size_of::<FacadeVertex>()
                 + self.facade_indices.len() * 4
                 + self.cars.len() * std::mem::size_of::<CarSpawn>()
-                + self.road_segs.len() * std::mem::size_of::<RoadSeg>(),
+                + self.road_segs.len() * std::mem::size_of::<RoadSeg>()
+                + self.collision_edges.len() * std::mem::size_of::<CollisionEdge>(),
         );
         out.extend_from_slice(&CACHE_MAGIC.to_le_bytes());
         out.extend_from_slice(&self.tx.to_le_bytes());
@@ -125,6 +132,7 @@ impl BuiltTile {
         out.extend_from_slice(&(self.facade_indices.len() as u32).to_le_bytes());
         out.extend_from_slice(&(self.cars.len() as u32).to_le_bytes());
         out.extend_from_slice(&(self.road_segs.len() as u32).to_le_bytes());
+        out.extend_from_slice(&(self.collision_edges.len() as u32).to_le_bytes());
 
         out.extend_from_slice(bytemuck::cast_slice(&self.heights));
         out.extend_from_slice(bytemuck::cast_slice(&self.world_verts));
@@ -133,6 +141,7 @@ impl BuiltTile {
         out.extend_from_slice(bytemuck::cast_slice(&self.facade_indices));
         out.extend_from_slice(bytemuck::cast_slice(&self.cars));
         out.extend_from_slice(bytemuck::cast_slice(&self.road_segs));
+        out.extend_from_slice(bytemuck::cast_slice(&self.collision_edges));
         fs::write(path, out)?;
         Ok(())
     }
@@ -165,6 +174,7 @@ impl BuiltTile {
         let n_fi = read_u32(&mut off)? as usize;
         let n_c = read_u32(&mut off)? as usize;
         let n_r = read_u32(&mut off)? as usize;
+        let n_e = read_u32(&mut off)? as usize;
 
         fn take_vec<T: Pod>(bytes: &[u8], off: &mut usize, count: usize) -> Option<Vec<T>> {
             let sz = count.checked_mul(std::mem::size_of::<T>())?;
@@ -187,6 +197,7 @@ impl BuiltTile {
             facade_indices: take_vec(&bytes, &mut off, n_fi)?,
             cars: take_vec(&bytes, &mut off, n_c)?,
             road_segs: take_vec(&bytes, &mut off, n_r)?,
+            collision_edges: take_vec(&bytes, &mut off, n_e)?,
         })
     }
 
@@ -508,6 +519,7 @@ pub fn build_tile(d: &DecodedTile) -> BuiltTile {
     let mut fb = FacadeBuf::new();
     let mut cars = Vec::new();
     let mut road_segs = Vec::new();
+    let mut collision_edges: Vec<CollisionEdge> = Vec::new();
 
     let c_urb2 = srgb_hex(0x8f8c80);
     let c_rock = srgb_hex(0x9a917f);
@@ -994,6 +1006,7 @@ pub fn build_tile(d: &DecodedTile) -> BuiltTile {
         let g = d.sample_height((ax + bx) * 0.5, (az + bz) * 0.5);
         let hh = 8.0;
         wb.box_oriented((ax + bx) * 0.5, (az + bz) * 0.5, ux, uz, l * 0.5, 1.3, g - 2.0, g + hh, c_stone, c_stone, MAT_WALL);
+        collision::edges_from_box((ax + bx) * 0.5, (az + bz) * 0.5, ux, uz, l * 0.5, 1.3, g - 2.0, g + hh, &mut collision_edges);
     }
 
     // ---- 5. Buildings (9 Istanbul Architectural Styles + 3D Balconies + Roofs + Parapets) ----
@@ -1039,6 +1052,8 @@ pub fn build_tile(d: &DecodedTile) -> BuiltTile {
         let h = b.h as f32 / 10.0;
         let top = y + h;
         b_max_y = b_max_y.max(top + 4.0);
+        // Real footprint for collision (foundation skirt reaches y - 5 on slopes).
+        collision::edges_from_ring(&p, y - 5.0, top, false, &mut collision_edges);
 
         let r = s_rand(p[0], p[1]);
         let r2 = s_rand(p[1], p[0] + 3.3);
@@ -1154,6 +1169,7 @@ pub fn build_tile(d: &DecodedTile) -> BuiltTile {
                 q = t;
             }
             wall_ring(&q, false);
+            collision::edges_from_ring(&q, y - 5.0, top, true, &mut collision_edges);
             holes.push(q);
         }
 
@@ -1268,6 +1284,7 @@ pub fn build_tile(d: &DecodedTile) -> BuiltTile {
         facade_indices: fb.indices,
         cars,
         road_segs,
+        collision_edges,
     }
 }
 

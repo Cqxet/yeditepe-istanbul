@@ -1,0 +1,9 @@
+[package]
+name = "yt-audio"
+version = "0.1.0"
+edition = "2024"
+license.workspace = true
+description = "Yedi Tepe Istanbul: lock-free real-time procedural audio engine (engine, tyres, horn, doors, footsteps, Bosphorus ambience) on cpal"
+
+[dependencies]
+cpal = "0.15"

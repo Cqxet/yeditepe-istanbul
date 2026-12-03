@@ -9,11 +9,9 @@ description = "Yedi Tepe Istanbul: wgpu HDR renderer with eo-look/eo-sky lightin
 anyhow = "1.0"
 bytemuck = { version = "1.22", features = ["derive"] }
 eo-look = { path = "../eo-look" }
-eo-sky = { path = "../eo-sky" }
 glam = { version = "0.29", features = ["bytemuck"] }
 gltf = { version = "1.4", default-features = false, features = ["utils", "names"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
-pollster = "0.4"
 wgpu = "24"
 yt-data = { path = "../yt-data" }
 yt-world = { path = "../yt-world" }

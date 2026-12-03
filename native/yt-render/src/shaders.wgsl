@@ -277,6 +277,30 @@ fn vs_world(v: WorldIn) -> WorldOut {
     return o;
 }
 
+struct TransitInstIn {
+    @location(6) m0: vec4<f32>,
+    @location(7) m1: vec4<f32>,
+    @location(8) m2: vec4<f32>,
+    @location(9) m3: vec4<f32>,
+};
+
+@vertex
+fn vs_transit(v: WorldIn, inst: TransitInstIn) -> WorldOut {
+    let model = mat4x4<f32>(inst.m0, inst.m1, inst.m2, inst.m3);
+    let wp = (model * vec4<f32>(v.pos, 1.0)).xyz;
+    let rot3 = mat3x3<f32>(inst.m0.xyz, inst.m1.xyz, inst.m2.xyz);
+    let wn = normalize(rot3 * v.normal);
+    var o: WorldOut;
+    o.clip = U.view_proj * vec4<f32>(wp, 1.0);
+    o.wpos = wp;
+    o.normal = wn;
+    o.uv = v.uv;
+    o.color = v.color;
+    o.mat_id = v.mat_id;
+    o.extra = v.extra;
+    return o;
+}
+
 @fragment
 fn fs_world(in: WorldOut) -> @location(0) vec4<f32> {
     var col = in.color;
@@ -375,17 +399,36 @@ fn fs_world(in: WorldOut) -> @location(0) vec4<f32> {
         let jt = max(smoothstep(0.45, 0.495, be.x), smoothstep(0.43, 0.495, be.y)) * pk;
         col *= (0.78 + 0.36 * gf(mp * 0.14)) * (0.90 + 0.20 * gf(mp * 1.4)) * (1.0 - 0.28 * jt);
         rough = 0.82;
-    } else if (in.mat_id == 10u) {
+    }
+    var emis = vec3<f32>(0.0);
+    if (in.mat_id == 10u) {
         col *= 0.80 + 0.38 * gf(in.wpos.xz * 0.4 + vec2<f32>(in.wpos.y));
         rough = 0.92;
     } else if (in.mat_id == 11u) {
         // Metallic bridge steel, mosque lead domes, balcony railings
         rough = 0.32;
         metal = 0.62;
+    } else if (in.mat_id == 12u) {
+        // Painted ferry hull / tram / Marmaray bodywork
+        rough = 0.28;
+        metal = 0.14;
+    } else if (in.mat_id == 13u) {
+        // Transit glazing, cabin windows & headlights (warm glow at dusk/night)
+        rough = 0.06;
+        metal = 0.62;
+        let night_k = smoothstep(0.05, 0.85, U.sun_dir.w);
+        if (in.extra > 0.5) {
+            emis = vec3<f32>(1.0, 0.78, 0.42) * (0.12 + night_k * 2.2);
+        } else {
+            let luma = dot(col, vec3<f32>(0.299, 0.587, 0.114));
+            if (luma > 0.25) {
+                emis = col * (0.45 + night_k * 2.8);
+            }
+        }
     }
 
     let sh = sample_shadow(in.wpos, nrm, in.clip.xy);
-    let lit = shade_pbr(in.wpos, nrm, col, rough, metal, vec3<f32>(0.0), sh);
+    let lit = shade_pbr(in.wpos, nrm, col, rough, metal, emis, sh);
     return vec4<f32>(lit, out_a);
 }
 
