@@ -1,0 +1,68 @@
+name: Native Windows Release & Auto-Update
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'native/**'
+      - '.github/workflows/native-release.yml'
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo registry & build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: native
+
+      - name: Build yt-app (Release)
+        working-directory: native
+        run: cargo build --release -p yt-app
+
+      - name: Determine release version tag
+        id: ver
+        shell: pwsh
+        run: |
+          $toml = Get-Content native/yt-app/Cargo.toml -Raw
+          if ($toml -match 'version\s*=\s*"([^"]+)"') { $pkgVer = $Matches[1] } else { $pkgVer = "0.1.0" }
+          if ($env:GITHUB_REF -like "refs/tags/v*") {
+            $tag = $env:GITHUB_REF_NAME
+          } else {
+            $tag = "v$pkgVer-build.$env:GITHUB_RUN_NUMBER"
+          }
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "pkgVer=$pkgVer" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+      - name: Stage release files
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force release-stage | Out-Null
+          Copy-Item native/target/release/yt-app.exe release-stage/yt-app.exe
+
+      - name: Publish GitHub Release (for In-App Auto-Updater)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.ver.outputs.tag }}
+          name: Yedi Tepe Native ${{ steps.ver.outputs.tag }}
+          body: |
+            ## Yedi Tepe Istanbul — Native Rust + wgpu (${{ steps.ver.outputs.tag }})
+            - Otomatik derlenmis Windows x64 surumu (`yt-app.exe`)
+            - Uygulama ici **Ayarlar -> Surumler & Guncelleme** sekmesinden tek tikla guncellenebilir.
+            - Commit: `${{ github.sha }}`
+          files: |
+            release-stage/yt-app.exe
+          generate_release_notes: true
