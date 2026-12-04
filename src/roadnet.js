@@ -168,6 +168,10 @@ export function connectLanes(inn, outs) {
   return res;
 }
 
+// Katılma: aynı düğümde aynı yola giren başka kollar varken giriş şeridi i hangi çıkış şeridine bağlanır.
+// before: soldaki girişlerin toplam şeridi, N: bu giriş, M: çıkış. Sağdan katılan bağlantı sağ şeritlere açılır.
+export function mergeLane(i, before, N, M) { const st = Math.max(0, Math.min(before, M - N)); return Math.max(0, Math.min(M - 1, st + i)); }
+
 // Kavşak bağlayıcısı: giriş noktası/yönü ile çıkış noktası/yönü arası kübik Bezier; u 0…1
 export function connector(a, ta, b, tb, u, out) {
   const d = Math.hypot(b[0] - a[0], b[2] - a[2]), dot = ta[0] * tb[0] + ta[1] * tb[1];

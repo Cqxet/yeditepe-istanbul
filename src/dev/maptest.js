@@ -562,6 +562,6 @@ export function installMapTest(yt) {
     return res;
   }
 
-  Object.assign(T, { tubes, branches, bridges, tunnels, walls, scan, scanRegion, all, drive, route, save });
+  Object.assign(T, { tubes, branches, bridges, tunnels, walls, scan, scanRegion, all, drive, route, save, session, ensureLoaded });
   yt.mapTest = T;
 }
