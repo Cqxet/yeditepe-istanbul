@@ -369,10 +369,28 @@ export function createWorld(scene, textures, waterMat, treeKit) {
           pn.push(mixA(nor, 0, 3), mixA(nor, 1, 3), mixA(nor, 2, 3)); pc.push(mixA(col, 0, 3), mixA(col, 1, 3), mixA(col, 2, 3));
         }
         if (!anyCut) { pp.length = pn.length = pc.length = base * 3; pu.length = base * 2; pa.length = base; idx.push(a, e, b, b, e, f); continue; }
+        const gone = (sa, sb) => { const q = sb * S1 + sa; return ks[q] || ks[q + 1] || ks[q + S1] || ks[q + S1 + 1]; };
         for (let sb = 0; sb < SUB; sb++) for (let sa = 0; sa < SUB; sa++) {
           const q = sb * S1 + sa;
-          if (ks[q] || ks[q + 1] || ks[q + S1] || ks[q + S1 + 1]) continue;
           const A = base + q, B = A + 1, E = A + S1, F = E + 1;
+          if (gone(sa, sb)) {
+            // atılan parçanın yerine yarma yolunun altında taban ve duran araziye kadar yan yüz: duvarla arazi arasında
+            // kalan aralıktan (çatal, refüj) deniz görünmesin
+            let y = Infinity;
+            for (const v of [A, B, E, F]) { const g = cut.floor(pp[v * 3], pp[v * 3 + 2]); if (g !== null) y = Math.min(y, g, pp[v * 3 + 1] - 0.05); }
+            if (y === Infinity) continue;
+            const o = pp.length / 3;
+            for (const v of [A, B, E, F]) { pp.push(pp[v * 3], y, pp[v * 3 + 2]); pn.push(0, 1, 0); pc.push(pc[v * 3], pc[v * 3 + 1], pc[v * 3 + 2]); pu.push(pu[v * 2], pu[v * 2 + 1]); pa.push(pa[v]); }
+            pi.push(o, o + 2, o + 1, o + 1, o + 2, o + 3);
+            for (const [u, v, na, nb] of [[A, B, sa, sb - 1], [F, E, sa, sb + 1], [E, A, sa - 1, sb], [B, F, sa + 1, sb]]) { // içeri bakan kenarlar
+              if (ks[u - base] || ks[v - base] || (na >= 0 && na < SUB && nb >= 0 && nb < SUB && gone(na, nb))) continue;
+              if (cut.inside(pp[u * 3], pp[u * 3 + 2]) || cut.inside(pp[v * 3], pp[v * 3 + 2])) continue;
+              const w = pp.length / 3;
+              for (const [m, low] of [[u, 0], [v, 0], [u, 1], [v, 1]]) { pp.push(pp[m * 3], low ? y : pp[m * 3 + 1], pp[m * 3 + 2]); pn.push(0, 1, 0); pc.push(pc[m * 3], pc[m * 3 + 1], pc[m * 3 + 2]); pu.push(pu[m * 2], pu[m * 2 + 1]); pa.push(pa[m]); }
+              pi.push(w, w + 2, w + 1, w + 1, w + 2, w + 3);
+            }
+            continue;
+          }
           pi.push(A, E, B, B, E, F); // arazi üçgenleriyle aynı köşegen: yüzey birebir örtüşür
         }
         continue;
@@ -579,6 +597,19 @@ export function createWorld(scene, textures, waterMat, treeKit) {
     const sk = (x, z) => localH(d, x, z);
     const ap = { p: [], n: [], c: [], u: [], a: [], i: [] }; // rampa duvarı arkasındaki arazi şeridi
 
+    // nokta, kotu yakın başka bir alçaltılmış yolun (kaldırımı dahil) içinde mi
+    const low = d.roads.filter((r) => r.dep && !r.tn);
+    const inOtherLane = (self, x, z, y) => {
+      for (const r of low) if (r !== self) for (let i = 0, P = r.P; i < P.length / 3 - 1; i++) {
+        const ex = x - P[i * 3], ez = z - P[i * 3 + 2];
+        if (Math.abs(ex) > 40 || Math.abs(ez) > 40) continue;
+        const dx = P[i * 3 + 3] - P[i * 3], dz = P[i * 3 + 5] - P[i * 3 + 2], l = Math.hypot(dx, dz) || 1, t0 = (ex * dx + ez * dz) / (l * l), t = clamp(t0, 0, 1);
+        if ((t0 < -0.5 / l && i === 0) || (t0 > 1 + 0.5 / l && i === P.length / 3 - 2)) continue; // yolun ucundan öte (ara köşelerde virajın dışı dahil)
+        const o = ex * dz - ez * dx, walk = r.k >= 1 && r.k <= 2 && r.f[i] & (o > 0 ? 1 : 2);
+        if (Math.hypot(ex - dx * t, ez - dz * t) < r.w / 2 + (walk ? SIDEWALK_W : 0) - 0.1 && Math.abs(P[i * 3 + 1] + (P[i * 3 + 4] - P[i * 3 + 1]) * t - y) < 1.5) return true;
+      }
+      return false;
+    };
     let rc = 0;
     for (const r of d.roads) {
       if ((++rc & 3) === 0 && over()) yield;
@@ -669,10 +700,20 @@ export function createWorld(scene, textures, waterMat, treeKit) {
             if (r.dep && (r.dep[i] > 0.02 || r.dep[i + 1] > 0.02) && (t0 - e0[1] > 0.12 || t1 - e1[1] > 0.12)) {
               const w0 = Math.max(t0 + 0.35, e0[1] + 0.5), w1 = Math.max(t1 + 0.35, e1[1] + 0.5);
               const o0 = at(i, sg * (edge + 0.35)), o1 = at(i + 1, sg * (edge + 0.35));
-              str.quad([e0[0], e0[1] - 0.3, e0[2]], [e1[0], e1[1] - 0.3, e1[2]], [e1[0], w1, e1[2]], [e0[0], w0, e0[2]], cConc);
-              str.quad([e0[0], w0, e0[2]], [e1[0], w1, e1[2]], [o1[0], w1, o1[2]], [o0[0], w0, o0[2]], cConcD);
-              str.quad([o0[0], w0, o0[2]], [o1[0], w1, o1[2]], [o1[0], sk(o1[0], o1[2]) - 0.2, o1[2]], [o0[0], sk(o0[0], o0[2]) - 0.2, o0[2]], cConcD);
-              apronStrip(d, ap, at(i, sg * (edge + 0.3)), at(i + 1, sg * (edge + 0.3)), at(i + 1, sg * (edge + 4.8)), at(i, sg * (edge + 4.8)), rampAt(P[i * 3], P[i * 3 + 2], 3)?.r);
+              const b0 = [e0[0], e0[1] - 0.3, e0[2]], b1 = [e1[0], e1[1] - 0.3, e1[2]], c0 = [e0[0], w0, e0[2]], c1 = [e1[0], w1, e1[2]], g0 = [o0[0], w0, o0[2]], g1 = [o1[0], w1, o1[2]];
+              const s0 = [o0[0], sk(o0[0], o0[2]) - 0.2, o0[2]], s1 = [o1[0], sk(o1[0], o1[2]) - 0.2, o1[2]];
+              // çatal: aynı ağza inen öteki kolun şeridine giren duvar parçası çizilmez
+              const K = Math.max(1, Math.ceil(segL)), open = [];
+              for (let q = 0; q < K; q++) { const m = mix(e0, e1, (q + 0.5) / K); open.push(!inOtherLane(r, m[0], m[2], e0[1] + (e1[1] - e0[1]) * (q + 0.5) / K)); }
+              for (let q = 0; q < K;) {
+                if (!open[q]) { q++; continue; }
+                let z = q + 1;
+                while (z < K && open[z]) z++;
+                const u = q / K, v = z / K, qd = (a0, a1, d1, d0, c) => str.quad(mix(a0, a1, u), mix(a0, a1, v), mix(d0, d1, v), mix(d0, d1, u), c);
+                qd(b0, b1, c1, c0, cConc); qd(c0, c1, g1, g0, cConcD); qd(g0, g1, s1, s0, cConcD);
+                q = z;
+              }
+              if (open.includes(true)) apronStrip(d, ap, at(i, sg * (edge + 0.3)), at(i + 1, sg * (edge + 0.3)), at(i + 1, sg * (edge + 4.8)), at(i, sg * (edge + 4.8)), rampAt(P[i * 3], P[i * 3 + 2], 3)?.r);
               continue;
             }
             // banket: kaldırımsız asfalt yolun kenarında araziye yayılan toprak/çakıl şeridi (dış kenarı düzensiz)
@@ -802,11 +843,19 @@ export function createWorld(scene, textures, waterMat, treeKit) {
   // a→b yol kenarı, c/e dış kenar; boyunca 3 dilim, arazinin 3 cm altında (kesilmemiş arazi parçası üstte kalır)
   const _tc = [0, 0, 0], _tn = [0, 0, 0], _tp = [0];
   function apronStrip(d, ap, A, B, Cc, Dd, own) {
-    const base = ap.p.length / 3, K = 3, inCut = [];
-    for (let q = 0; q <= K; q++) for (const [p0, p1] of [[A, Dd], [B, Cc]]) {
-      const t = q / K, x = p0[0] + (p1[0] - p0[0]) * t, z = p0[2] + (p1[2] - p0[2]) * t;
-      const o = q > 0 && rampAt(x, z, 30);
-      inCut.push(!!o && o.r !== own && o.dep > 0.1 && o.lat <= o.r.hw - 0.2); // dar orta refüjde komşu yarmanın üstüne taşma
+    const base = ap.p.length / 3, K = 3;
+    // dar orta refüjde / çatalda şerit komşu yarmanın kenarında biter (üstüne taşmaz, arada boşluk kalmaz)
+    const reach = (p0, p1) => {
+      for (let q = 1; q <= 12; q++) {
+        const t = q / 12, o = rampAt(p0[0] + (p1[0] - p0[0]) * t, p0[2] + (p1[2] - p0[2]) * t, 30);
+        if (o && o.r !== own && o.dep > 0.1 && o.lat <= o.r.hw + 0.1) return (q - 1) / 12;
+      }
+      return 1;
+    };
+    const ra = reach(A, Dd), rb = reach(B, Cc);
+    if (ra + rb === 0) return;
+    for (let q = 0; q <= K; q++) for (const [p0, p1, rr] of [[A, Dd, ra], [B, Cc, rb]]) {
+      const t = (q / K) * rr, x = p0[0] + (p1[0] - p0[0]) * t, z = p0[2] + (p1[2] - p0[2]) * t;
       ap.p.push(x, localH(d, x, z) - 0.03, z); ap.u.push(x / 9, z / 9);
       if (d.tcol) {
         tSample(d, d.tcol, 3, x, z, _tc); tSample(d, d.tnor, 3, x, z, _tn); tSample(d, d.tpave, 1, x, z, _tp);
@@ -817,7 +866,6 @@ export function createWorld(scene, textures, waterMat, treeKit) {
     const ny = (B[2] - A[2]) * (Dd[0] - A[0]) - (B[0] - A[0]) * (Dd[2] - A[2]);
     for (let q = 0; q < K; q++) {
       const a = base + q * 2, b = a + 1, c = a + 3, e = a + 2;
-      if (inCut[a - base] || inCut[b - base] || inCut[c - base] || inCut[e - base]) break;
       if (ny > 0) ap.i.push(a, b, c, a, c, e); else ap.i.push(a, c, b, a, e, c);
     }
   }
@@ -930,6 +978,23 @@ export function createWorld(scene, textures, waterMat, treeKit) {
     return list;
   }
 
+  // Duvarın tüpün üstüne gelen kısmı: [başlangıç, bitiş, üst kot, alt kot] açıklıkları (yoksa null). Bina eteği
+  // (taban − 5 m) ve ağzın üstündeki binaların zemin katı tüpün içinden görünüyordu; duvar yalnız burada, tüp
+  // tavanının hemen üstüne kadar açılır. Tüp bina tabanından yüksekse (yamaç) altındaki duvar kalır.
+  function tubeGaps(ax, az, bx, bz, len, y, top) {
+    const k = Math.max(1, Math.ceil(len / 0.75));
+    let out = null, g = null;
+    for (let i = 0; i <= k; i++) {
+      const f = i / k, q = tubeAt(ax + (bx - ax) * f, az + (bz - az) * f, 0.3);
+      if (q && y - 5 < q.top && top > q.y) {
+        if (!g) (out ||= []).push(g = [Math.max(0, (i - 1) * len / k), 0, -Infinity, Infinity]);
+        g[1] = Math.min(len, (i + 1) * len / k); g[2] = Math.max(g[2], q.top + 0.15); g[3] = Math.min(g[3], q.y - 0.4);
+      } else g = null;
+    }
+    if (out) for (const q of out) if (q[3] < y + 0.5) q[3] = -Infinity;
+    return out;
+  }
+
   function* buildBuildings(d, out) {
     const wb = new Buf(), pas = new Buf(false);
     wb.f = [];
@@ -938,6 +1003,7 @@ export function createWorld(scene, textures, waterMat, treeKit) {
     const fd = new Buf(false), sg = new Buf(); // pilot: 3D cephe detayları ve tabelalar
     d.bl = [];
     let cnt = 0;
+    const tbs = tubes.filter((t) => tubeNear(t, d, t.Wmax + 1));
     for (const b of d.b || []) {
       if ((++cnt & 3) === 0 && over()) yield;
       let p = new Float32Array(b.p.length);
@@ -991,6 +1057,9 @@ export function createWorld(scene, textures, waterMat, treeKit) {
       // gerçekçi grafik pilotu bölgesine değen bina (gölgelendirici piksel konumuna baktığı için merkez yetmez)
       let pilotB = false;
       for (let i = 0; i < n && !pilotB; i++) pilotB = !!zoneAt(p[i * 2], p[i * 2 + 1])?.pilot;
+      let bx0 = 1e9, bx1 = -1e9, bz0 = 1e9, bz1 = -1e9;
+      if (tbs.length) for (let i = 0; i < n; i++) { bx0 = Math.min(bx0, p[i * 2]); bx1 = Math.max(bx1, p[i * 2]); bz0 = Math.min(bz0, p[i * 2 + 1]); bz1 = Math.max(bz1, p[i * 2 + 1]); }
+      const overTube = tbs.some((t) => bx1 > t.x0 - t.Wmax && bx0 < t.x1 + t.Wmax && bz1 > t.z0 - t.Wmax && bz0 < t.z1 + t.Wmax);
       const wallRing = (ring, outward) => {
         const m = ring.length / 2;
         for (let i = 0; i < m; i++) {
@@ -1013,13 +1082,15 @@ export function createWorld(scene, textures, waterMat, treeKit) {
             const half = Math.min(14, (g.hw + 1.2) / Math.abs(det)), g0 = Math.max(0, u - half), g1 = Math.min(len, u + half);
             if (g1 - g0 > 0.4) (gaps ||= []).push([g0, g1, g.ay + ((g.by - g.ay) * clamp(t, 0, g.len)) / g.len + PASS_H]);
           }
-          if (gaps) { gaps.sort((m, q) => m[0] - q[0]); for (let k = 1; k < gaps.length;) if (gaps[k][0] <= gaps[k - 1][1] + 0.3) { gaps[k - 1][1] = Math.max(gaps[k - 1][1], gaps[k][1]); gaps[k - 1][2] = Math.max(gaps[k - 1][2], gaps[k][2]); gaps.splice(k, 1); } else k++; }
+          if (overTube) { const tg = tubeGaps(ax, az, bx, bz, len, y, top); if (tg) gaps = gaps ? [...gaps, ...tg] : tg; }
+          if (gaps) { gaps.sort((m, q) => m[0] - q[0]); for (let k = 1; k < gaps.length;) if (gaps[k][0] <= gaps[k - 1][1] + 0.3) { gaps[k - 1][1] = Math.max(gaps[k - 1][1], gaps[k][1]); gaps[k - 1][2] = Math.max(gaps[k - 1][2], gaps[k][2]); gaps[k - 1][3] = Math.min(gaps[k - 1][3] ?? -Infinity, gaps[k][3] ?? -Infinity); gaps.splice(k, 1); } else k++; }
           const part = (f0, f1, y0, y1, v0, v1) => { const X = (f) => [ax + (bx - ax) * f, az + (bz - az) * f], a0 = X(f0), a1 = X(f1), p0 = u0 + (u1 - u0) * f0, p1 = u0 + (u1 - u0) * f1; wb.quad([a0[0], y0, a0[1]], [a0[0], y1, a0[1]], [a1[0], y1, a1[1]], [a1[0], y0, a1[1]], wallC, [p0, v0, p0, v1, p1, v1, p1, v0]); };
           const w = (y0, y1, v0, v1) => {
             if (!gaps) { part(0, 1, y0, y1, v0, v1); return; }
             let at = 0;
-            for (const [g0, g1, yc] of gaps) {
+            for (const [g0, g1, yc, yf = -Infinity] of gaps) {
               if (g0 / len > at + 0.001) part(at, g0 / len, y0, y1, v0, v1);
+              if (yf > y0) { const ye = Math.min(y1, yf), k = (ye - y0) / (y1 - y0); part(g0 / len, g1 / len, y0, ye, v0, v0 + (v1 - v0) * k); } // tüpün altında kalan duvar
               if (yc < y1) { const yb = Math.max(y0, yc), k = (yb - y0) / (y1 - y0); part(g0 / len, g1 / len, yb, y1, v0 + (v1 - v0) * k, v1); }
               at = g1 / len;
             }
@@ -2042,9 +2113,15 @@ export function createWorld(scene, textures, waterMat, treeKit) {
     // önce araç yolu, sonra kaldırım; farklı kotlarda en yükseği
     if (!c.s || y > c.y + 0.35 || (c.w && !walk && y > c.y - 0.35)) { c.y = y; c.s = s; c.w = walk; }
   }
-  function roadProbe(x, z, curY, out) {
+  // prefer: aracın bir önceki adımda üstünde olduğu segment (yalnız oyuncu aracı verir). Üst üste binen iki yol
+  // (ayrılan rampa, bitişik paralel yol) farklı kottaysa eski kural en yükseğini seçiyordu: araç kendi yolundan
+  // komşu yola tırmanıyor ya da ona düşüyordu (tüp 9/10, Topkapı). Süreklilik: aynı segment ya da ona düğümden
+  // bağlı bir segmentin şeridi içindeysek ve kotu araca yakınsa o seçilir; birden çoksa ekseni en yakın olan.
+  const cPref = { y: 0, s: null, d: 0 };
+  function roadProbe(x, z, curY, out, prefer = null) {
     const arr = segHash.get(hkey(Math.floor(x / SEG_CELL), Math.floor(z / SEG_CELL)));
-    cIn.s = cCap.s = cHigh.s = null;
+    cIn.s = cCap.s = cHigh.s = cPref.s = null;
+    const pa = prefer && prefer.a, pb = prefer && prefer.b;
     if (arr) for (const s of arr) {
       const t = (x - s.ax) * s.dx + (z - s.az) * s.dz;
       const tc = t < 0 ? 0 : t > s.len ? s.len : t;
@@ -2059,11 +2136,16 @@ export function createWorld(scene, textures, waterMat, treeKit) {
       }
       if (y > curY + 1.7) continue;
       offer(y > curY + 1 ? cHigh : t < -0.05 || t > s.len + 0.05 ? cCap : cIn, y, s, walk);
+      // uç kapakları da aday: virajın dışında iki parça arasında kalan noktada tercih kopmasın
+      if (prefer && !walk && Math.abs(y - curY) < 1 && (!cPref.s || dd < cPref.d) &&
+        (s === prefer || s.a === pa || s.a === pb || s.b === pa || s.b === pb)) { cPref.s = s; cPref.y = y; cPref.d = dd; }
     }
     const near = (c) => c.s && c.y > curY - 1.5;
     let c = near(cIn) ? cIn : near(cCap) ? cCap : cIn.s && cCap.s ? (cIn.y >= cCap.y ? cIn : cCap) : cIn.s ? cIn : cCap.s ? cCap : null;
     if (c === cIn && cIn.w && cCap.s && !cCap.w && Math.abs(cCap.y - cIn.y) < 0.35) c = cCap;
     if (cHigh.s && (!c || c.y < curY - 1.5)) c = cHigh;
+    // küçük farkta da: kollar ayrılırken aradaki fark önce birkaç cm'dir, o sırada öteki kola geçilirse kenarından düşülür
+    if (cPref.s && c && c.s !== cPref.s) { cIn.s = cPref.s; cIn.y = cPref.y; cIn.w = false; c = cIn; }
     if (out) { out.seg = c ? c.s : null; out.walk = c ? c.w : false; }
     return c ? c.y : null;
   }
@@ -2088,12 +2170,12 @@ export function createWorld(scene, textures, waterMat, treeKit) {
   const roadAt = (x, z, curY) => roadProbe(x, z, curY, null);
   function segAt(x, z, curY) { roadProbe(x, z, curY, probe); return probe.seg; }
 
-  function groundAt(x, z, curY) {
-    const r = roadProbe(x, z, curY, probe);
+  function groundAt(x, z, curY, prefer = null) {
+    const r = roadProbe(x, z, curY, probe, prefer);
     const h = terrainHeightAt(x, z);
     if (r !== null) {
       // yol araziye gömülüyse yol, köprü altındaysa arazi/yol en yükseği
-      if (h === null || h - r < 1.2 || inTrench(x, z, 0.3) || ((probe.seg.tn || (tubes.length && tubeAt(x, z, 0, 8))) && curY < h - 0.8)) return { y: r, road: true, water: false, walk: probe.walk, br: probe.seg.br }; // yarmada yol, üstteki arazi değil
+      if (h === null || h - r < 1.2 || inTrench(x, z, 0.3) || ((probe.seg.tn || (tubes.length && tubeAt(x, z, 0, 8))) && curY < h - 0.8)) return { y: r, road: true, water: false, walk: probe.walk, br: probe.seg.br, seg: probe.seg }; // yarmada yol, üstteki arazi değil
       return { y: h, road: false, water: false };
     }
     if (h === null) return null;
@@ -2254,6 +2336,26 @@ export function createWorld(scene, textures, waterMat, treeKit) {
     }
     if (!hit) return null;
     RI.dep = rampD(hit, RI.s);
+    // Karşılıklı iki ağız (iki tünel arası kısa açık kesim) aynı yolu paylaşır: biri ağzından uzaklaştıkça
+    // sığlaşırken öteki derinleşir. Yalnız en yakını alınırsa yol bir uçta D kadar yüksekte kalıyordu (tüp 117,
+    // Topkapı). İki rampanın alçaltması toplanır, en derin D ile sınırlanır; eşit boylarda smoothstep simetrisi
+    // yüzünden toplam sabittir. Aynı rampanın kayıtları hücrede ardışıktır.
+    let sum = RI.dep, dmax = hit.D, prev = null, pb = Infinity, pd = 0;
+    for (const { r, k } of arr) {
+      if (r !== prev) { if (prev && prev !== hit && pb < 1e9) { sum += pd; dmax = Math.max(dmax, prev.D); } prev = r; pb = Infinity; pd = 0; }
+      if (r === hit) continue;
+      const P = r.P, ax = P[k * 3], az = P[k * 3 + 2], dx = P[k * 3 + 3] - ax, dz = P[k * 3 + 5] - az, l2 = dx * dx + dz * dz || 1;
+      let t = ((x - ax) * dx + (z - az) * dz) / l2;
+      if ((t < 0 && k === 0) || (t > 1 && k === r.n - 2)) continue;
+      t = clamp(t, 0, 1);
+      const lat = Math.hypot(x - ax - dx * t, z - az - dz * t);
+      if (lat > RI.lat + 0.75 || lat >= pb) continue;
+      const y = P[k * 3 + 1] + (P[k * 3 + 4] - P[k * 3 + 1]) * t;
+      if (Math.abs(y - RI.y) > 1) continue;
+      pb = lat; pd = rampD(r, r.S[k] + t * Math.sqrt(l2));
+    }
+    if (prev && prev !== hit && pb < 1e9) { sum += pd; dmax = Math.max(dmax, prev.D); }
+    if (sum > RI.dep) RI.dep = Math.min(dmax, sum);
     return RI;
   }
   // yol köşesinin alçaltması (rampa yolunun üstünde ve aynı kottaysa)
@@ -2315,8 +2417,8 @@ export function createWorld(scene, textures, waterMat, treeKit) {
       }
     }
   }
-  // en yakın tüp ekseni (yanal uzaklık ≤ duvar + extra; ağızların mouth m önü dahil): TI'ya yazar (y: tüpün tabanı)
-  const TI = { tb: null, lat: 0, s: 0, y: 0 };
+  // en yakın tüp ekseni (yanal uzaklık ≤ duvar + extra; ağızların mouth m önü dahil): TI'ya yazar (y: tüpün tabanı, top: tavanı)
+  const TI = { tb: null, lat: 0, s: 0, y: 0, top: 0 };
   function tubeAt(x, z, extra, mouth = 0) {
     const arr = tubeHash.get(hkey(Math.floor(x / TUBE.cell), Math.floor(z / TUBE.cell)));
     if (!arr) return null;
@@ -2329,7 +2431,7 @@ export function createWorld(scene, textures, waterMat, treeKit) {
       const lat = Math.hypot(x - ax - dx * t, z - az - dz * t);
       if (lat > tb.Wmax + extra || lat >= best) continue;
       best = lat; hit = tb;
-      TI.tb = tb; TI.lat = lat; TI.s = tb.S[k] + t * Math.sqrt(l2); TI.y = tb.Ylo[k] + (tb.Ylo[k + 1] - tb.Ylo[k]) * t;
+      TI.tb = tb; TI.lat = lat; TI.s = tb.S[k] + t * Math.sqrt(l2); TI.y = tb.Ylo[k] + (tb.Ylo[k + 1] - tb.Ylo[k]) * t; TI.top = tb.Yhi[k] + (tb.Yhi[k + 1] - tb.Yhi[k]) * t + PT.Hc;
     }
     return hit ? TI : null;
   }
@@ -2477,6 +2579,13 @@ export function createWorld(scene, textures, waterMat, treeKit) {
         if (tbs.length && tubeAt(x, z, 0.2) && h > TI.y + 0.05 && h < TI.y + PT.Hc + 0.3) return true; // sığ tüp: arazi tüpün içinden geçmesin
         return false;
       },
+      floor(x, z) { // yarmanın / gövdenin tabanı (yolun 0,5 m altı)
+        for (const g of gs) if (bore(g, x, z, null, 0)) return g.yb - 0.5;
+        if (tbs.length && tubeAt(x, z, 0.2)) return TI.y - 0.5;
+        const q = rmp && rampAt(x, z, 30);
+        return q ? q.y - q.dep - 0.5 : null;
+      },
+      inside: (x, z) => gs.some((g) => bore(g, x, z, null, 0.3)) || !!(tbs.length && tubeAt(x, z, 0.5)), // gövdenin içi (kottan bağımsız)
       near(x, z, rad) { // hücre ön elemesi: bu çevrede kesim olabilir mi
         if (rmp) { const q = rampAt(x, z, 30); if (q && q.dep > 0.05 && q.lat <= q.r.hw + rad) return true; }
         for (const g of gs) if (bore(g, x, z, null, rad)) return true;
@@ -2645,7 +2754,13 @@ export function createWorld(scene, textures, waterMat, treeKit) {
     far.setQuality(quality);
     await far.init();
     decks = ((await fetch(`${base}decks.json`).then((r) => (r.ok ? r.json() : {})).catch(() => ({}))).decks || []).map((b) => ({ ...b, dx: Math.cos(b.ang), dz: Math.sin(b.ang), vx: -Math.sin(b.ang), vz: Math.cos(b.ang) }));
-    collectTunnelPortals(await fetch(`${base}ramps.json`).then((r) => (r.ok ? r.json() : {})).catch(() => ({})));
+    const rampData = await fetch(`${base}ramps.json`).then((r) => (r.ok ? r.json() : {})).catch(() => ({}));
+    if (import.meta.env.DEV) { // ölçüm için: ?rampa=0 rampa+tüp yok (0.9j hâli), ?tup=0 yalnız tüp yok
+      const q = new URLSearchParams(location.search);
+      if (q.get('rampa') === '0') { delete rampData.ramps; delete rampData.tubes; }
+      if (q.get('tup') === '0') delete rampData.tubes;
+    }
+    collectTunnelPortals(rampData);
     const ctx = Math.floor(x / TILE), ctz = Math.floor(z / TILE);
     const target = [...available].filter((k) => { const [tx, tz] = k.split('_').map(Number); return Math.abs(tx - ctx) <= 1 && Math.abs(tz - ctz) <= 1; });
     const t0 = performance.now();
@@ -2670,6 +2785,7 @@ export function createWorld(scene, textures, waterMat, treeKit) {
     init, updateTiles, terrainHeightAt, roadAt, segAt, groundAt, streetNameAt, hitsBuilding, findNearestRoad, findSpawnRoad, collectSegments, isReadyAt, nearestRoadDist,
     updateGrass, getLampVersion: () => lampVersion,
     addLoosePoly, removePoly, portals, tubes, onCarriageway, hitsProp,
+    ramps, getDecks: () => decks, // salt okunur: src/dev/maptest.js (harita doğrulama testleri)
     takeParked(rec) { rec.gone = true; takenParked.add(rec.key); if (rec.poly) removePoly(rec.poly); },
     getLines: () => lines,
     getLoadedCount: () => loaded.size,
