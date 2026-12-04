@@ -76,6 +76,27 @@ export function laneCenter(l, r, nF, nB, k, dir, q) {
 }
 export function laneWidth(l, r, nF, nB, k) { return (l + r - 2 * SHOULDER[Math.min(3, k)]) / Math.max(1, nF + nB); }
 
+// Kesit: bir istasyonda gerçekten kullanılan şerit bandı ve şerit sayısı. Çizgiler (world.js) ve trafik (entities.js) aynı sonucu kullanır.
+// side: genişlemenin hangi yanda olduğu (1 sol, 2 sağ; ayrılma/katılma payı, g[ri].u), link: bağlantı yolu, pk: park şeridi payı (m)
+// Yol daralırken şeritler sıkışmaz: sığmayan şerit kalkar (4→3→2). → out = [l, r, ileri, geri]
+export function section(l, r, w, nF, nB, k, side, link, pk, out) {
+  const ex = l + r - w;
+  if (side && ex > 0) { if (side === 1) l -= ex; else if (side === 2) r -= ex; } else if (link) { l = Math.min(l, w / 2); r = Math.min(r, w / 2); }
+  l -= pk; r -= pk;
+  const n = nF + nB, sh = 2 * SHOULDER[Math.min(3, k)], min = Math.min(2.75, 0.85 * ((w - 2 * pk - sh) / n)), use = l + r - sh;
+  if (use / n < min && n > 1) {
+    const m = Math.max(1, Math.floor(use / min + 0.02));
+    if (!nB) nF = Math.min(nF, m); else { const a = Math.max(1, Math.round((nF * m) / n)), b = Math.max(1, m - a); nF = Math.min(nF, a); nB = Math.min(nB, b); }
+  }
+  out[0] = l; out[1] = r; out[2] = nF; out[3] = nB;
+  return out;
+}
+// Etiketli şerit sayısı genişliğe sığmıyorsa (ya da şerit 6 m'den geniş çıkıyorsa) genişlikten tahmin kullanılır
+export function saneLanes(w, ow, k, nF, nB, link) {
+  const lw = (w - 2 * SHOULDER[Math.min(3, k)]) / Math.max(1, nF + nB);
+  return nF < 1 || lw < 2.2 || (lw > 6 && !link) ? guessLanes(w, ow) : [nF, nB];
+}
+
 // Etiket yoksa şerit sayısı (genişlikten; entities.js'in eski kuralıyla aynı sonuçları verir)
 export function guessLanes(w, ow) {
   if (ow) return [Math.max(1, Math.floor((w + 0.2) / 3.4)), 0];
@@ -175,13 +196,13 @@ export function applyNet(P0, f0, w, e, ox, oz) {
   let P = P0, f = f0, map = null;
   if (e && e.x) ({ P, f, map } = insertStations(P0, f0, e.x));
   const n = P.length / 3, half = w / 2, hl = new Float32Array(n).fill(half), hr = new Float32Array(n).fill(half);
-  const R = { P, f, hl, hr, map, jn: null, hid: null, sh: null, gore: null, a: null, z: null };
+  const R = { P, f, hl, hr, map, jn: null, hid: null, sh: null, gore: null, wide: null, a: null, z: null };
   if (!e) return R;
   if (e.l) for (let i = 0; i < n; i++) hl[i] = e.l[i] / 100;
   if (e.r) for (let i = 0; i < n; i++) hr[i] = e.r[i] / 100;
   if (e.y) { if (P === P0) P = R.P = P0.slice(); for (let i = 0; i < n; i++) P[i * 3 + 1] += e.y[i] / 100; }
   const un = (runs, T) => { if (!runs) return null; const a = new T(n - 1); for (let q = 0; q < runs.length; q += 3) a.fill(runs[q + 2], runs[q], runs[q + 1]); return a; };
-  R.jn = un(e.j, Int32Array); R.hid = un(e.h, Uint8Array); R.sh = un(e.s, Uint8Array); R.gore = un(e.g, Uint8Array);
+  R.jn = un(e.j, Int32Array); R.hid = un(e.h, Uint8Array); R.sh = un(e.s, Uint8Array); R.gore = un(e.g, Uint8Array); R.wide = un(e.u, Uint8Array);
   if (e.a) R.a = [ox + e.a[0] / 100, oz + e.a[1] / 100];
   if (e.z) R.z = [ox + e.z[0] / 100, oz + e.z[1] / 100];
   return R;

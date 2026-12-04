@@ -96,7 +96,10 @@ for (const r of JSON.parse(fs.readFileSync(path.join(DIR, 'ramps.json'), 'utf8')
     for (let x = Math.floor((Math.min(a[0], b[0]) - 12) / rampCell); x <= Math.floor((Math.max(a[0], b[0]) + 12) / rampCell); x++) for (let z = Math.floor((Math.min(a[2], b[2]) - 12) / rampCell); z <= Math.floor((Math.max(a[2], b[2]) + 12) / rampCell); z++) { const k = x * 100003 + z; (rampGrid.get(k) || rampGrid.set(k, []).get(k)).push(e); }
   }
 }
+// asma köprü yaklaşımları: oyun tabliye kotunu çalışırken yükseltir (world.js deckLift), kavşak kotu tutmaz → v1'de bırak
+const deckList = JSON.parse(fs.readFileSync(path.join(DIR, 'decks.json'), 'utf8')).decks;
 function nearRamp(x, y, z, lat = 1.5) {
+  for (const b of deckList) { const rx = x - b.x, rz = z - b.z, c = Math.cos(b.ang), s = Math.sin(b.ang); if (Math.abs(rx * c + rz * s) < b.U + 25 && Math.abs(rz * c - rx * s) < b.V + 12) return true; }
   for (const e of rampGrid.get(Math.floor(x / rampCell) * 100003 + Math.floor(z / rampCell)) || []) {
     const dx = e.b[0] - e.a[0], dz = e.b[2] - e.a[2], t = clamp(((x - e.a[0]) * dx + (z - e.a[2]) * dz) / (dx * dx + dz * dz || 1), 0, 1);
     if (Math.hypot(x - e.a[0] - dx * t, z - e.a[2] - dz * t) > lat || Math.abs(e.a[1] + (e.b[1] - e.a[1]) * t - y) > 1.6) continue;
@@ -191,7 +194,7 @@ const forkAt = new Set(forks.map((f) => f.n));
 // Geçiş geniş yolun içinde, düğüme doğru yapılır: dar yol değişmez, düğümde iki kenar aynı noktada buluşur.
 // Ayrılma / katılmada (fark bağlantı yolundan geliyorsa) dar ana yol düğümden sonra genişletilir: bağlantı kaplaması onun kenarına yaslanır.
 const tapers = [];
-function taper(arm, from, to, kind) {
+function taper(arm, from, to, kind, side = 0) { // side: bağlantı, koldan uzaklaşırken solda 1 / sağda 2
   const d = to - from; // düğümde toplam genişlik farkı (from → to), L boyunca 0'a iner
   const W = walk(arm, 70), avail = W[W.length - 1].s;
   const L = Math.min(avail * 0.95, clamp(Math.abs(d) * (arm.R.k <= 1 ? 12 : 6), arm.R.k <= 1 ? 25 : 8, 60));
@@ -206,6 +209,7 @@ function taper(arm, from, to, kind) {
     done.add(id);
     const e = (d / 2) * (1 - smooth(p.s / L));
     q.R.hl[q.i] += e; q.R.hr[q.i] += e; q.R.changed = true;
+    if (side) (q.R.side ||= new Uint8Array(q.R.v.length))[q.i] = q.d > 0 || side === 3 ? side : 3 - side;
   }
   tapers.push({ n: arm.R.v[arm.i], L, d, kind });
   return true;
@@ -229,7 +233,8 @@ if (!metaOnly) {
     const side = f.A.filter((a) => !f.main.includes(a) && a.u[0] * nar.u[0] + a.u[1] * nar.u[1] > 0);
     if (side.length) {
       const grow = Math.min(Math.abs(dw), Math.max(...side.map((a) => a.R.w)) + 0.5);
-      const ok = taper(nar, nar.R.w, nar.R.w + grow, 'ayrim');
+      const sd = side.reduce((m, a) => m | (a.u[0] * nar.u[1] - a.u[1] * nar.u[0] > 0 ? 1 : 2), 0);
+      const ok = taper(nar, nar.R.w, nar.R.w + grow, 'ayrim', sd);
       inc(ok ? 'gecis_ayrim' : 'gecis_yapilamayan');
       if (ok && Math.abs(dw) - grow > 0.15) taper(wide, wide.R.w, nar.R.w + grow, 'daralma');
     } else inc(taper(wide, wide.R.w, nar.R.w, 'daralma') ? 'gecis_duz' : 'gecis_yapilamayan');
@@ -464,13 +469,14 @@ if (!metaOnly) {
     for (const [i, t] of R.x) { const L = x.length; if (L && x[L - 2] === i && t - x[L - 1] < 6) { if (t !== x[L - 1]) R.snap = [...(R.snap || []), [i, t, x[L - 1]]]; continue; } x.push(i, t); }
     R.x = x; R.changed = true;
     const n0 = R.v.length, r = insertStations(Float64Array.from(R.P), R.f, x), n = r.P.length / 3;
-    const hl = new Float64Array(n), hr = new Float64Array(n);
+    const hl = new Float64Array(n), hr = new Float64Array(n), sd = R.side && new Uint8Array(n);
     let q = 0, w = 0;
     for (let i = 0; i < n0; i++) {
+      if (sd) sd[w] = R.side[i];
       hl[w] = R.hl[i]; hr[w] = R.hr[i]; w++;
-      for (; q < x.length && x[q] === i; q += 2) { const t = x[q + 1] / 1000; hl[w] = R.hl[i] + (R.hl[i + 1] - R.hl[i]) * t; hr[w] = R.hr[i] + (R.hr[i + 1] - R.hr[i]) * t; w++; }
+      for (; q < x.length && x[q] === i; q += 2) { const t = x[q + 1] / 1000; hl[w] = R.hl[i] + (R.hl[i + 1] - R.hl[i]) * t; hr[w] = R.hr[i] + (R.hr[i + 1] - R.hr[i]) * t; if (sd) sd[w] = R.side[i] || R.side[i + 1]; w++; }
     }
-    R.P = Float64Array.from(r.P); R.f = r.f; R.map = r.map; R.hl = hl; R.hr = hr; R.v = new Int32Array(n);
+    R.P = Float64Array.from(r.P); R.f = r.f; R.map = r.map; R.hl = hl; R.hr = hr; if (sd) R.side = sd; R.v = new Int32Array(n);
   }
   // kesim köşelerinin yeni sıra numarası
   const newIdx = (R, i, t) => {
@@ -720,6 +726,7 @@ for (const key of target) {
     if (R.hid && R.hid.some(Boolean)) e.h = runs(R.hid, Boolean);
     if (R.sh && R.sh.some(Boolean)) e.s = runs(R.sh, Boolean);
     if (R.gore && R.gore.some(Boolean)) e.g = runs(R.gore, Boolean);
+    if (R.side) { const u = new Uint8Array(R.v.length - 1); for (let i = 0; i < u.length; i++) u[i] = R.side[i] || R.side[i + 1]; e.u = runs(u, Boolean); }
     for (const q of ['a', 'z']) if (R.mit && R.mit[q]) e[q] = [cm(R[q][0] - T.ox), cm(R[q][1] - T.oz)];
     if (Object.keys(e).length) g[R.ri] = e;
   }

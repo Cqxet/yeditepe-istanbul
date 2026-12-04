@@ -624,6 +624,7 @@ function stepCar(dt) {
   const canStand = (x, z) => {
     const g = world.groundAt(x, z, carState.y, carSeg);
     if (!g || (g.water && carState.y < 2.2)) return null;
+    if (g.foreign && onRoad && groundStuck <= 0.5) return null; // bağlantısız, farklı kottaki komşu yol: kenar bariyer gibi tutar
     // köprü/istinat kenarı: korkuluk aracı tutar
     if (carState.y - g.y > 1.6 && Math.abs(carState.vy) < 0.5 && onRoad && !(g.road && groundStuck > 0.5)) return null;
     // dik set / yüksek duvar
@@ -1239,4 +1240,5 @@ if (import.meta.env.DEV) {
   };
   import('./dev/shots.js').then((m) => m.installShots(window.__yt));
   import('./dev/maptest.js').then((m) => m.installMapTest(window.__yt));
+  import('./dev/nettest.js').then((m) => m.installNetTest(window.__yt));
 }
