@@ -1,7 +1,7 @@
 # Yedi Tepe – Aşama 3: Yeni Nesil Yol Ağı
 
 **Durum:** Altı aşama tamam, İstanbul geneline yayıldı. "Ölçüldü" denen her sayı gerçek bir çalıştırmadan gelir.
-**Dal:** `feat/yol-agi-v2` (yalnız yerel, push edilmedi). Başlangıç noktası `main` `beaf6a6`.
+**Dal:** `feat/yol-agi-v2`. Aşama etiketleri (`a3-*`) yalnız yerel depoda. Başlangıç noktası `main` `beaf6a6`.
 **Ham sonuçlar:** `.shots/maptest/`, `.shots/nettest/`, `.shots/perf/` (git dışı, yalnız bu makinede).
 
 ---
