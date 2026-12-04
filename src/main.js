@@ -70,6 +70,7 @@ const lampMap = createLampMap(renderer);
 world = createWorld(scene, textures, env.waterMat, createTrees());
 world.setQuality(settings.quality);
 world.setWarmup(renderer, camera);
+canvas.addEventListener('webglcontextrestored', () => world.contextRestored()); // karo geometrisinin işlemci kopyası tutulmuyor
 const playerCar = createPlayerCar(scene, settings.vehicleStyle);
 const cockpit = createCockpit(playerCar);
 const playerChar = createPlayerCharacter(scene);

@@ -67,17 +67,44 @@ function inPoly(x, z, p) {
 }
 
 // ---------- Geometri biriktirici ----------
-class Buf {
-  constructor(uv = true) { this.p = []; this.n = []; this.u = uv ? [] : null; this.c = []; this.i = []; this.f = null; this.fv = null; this.r = null; this.rv = null; }
-  v(x, y, z, nx, ny, nz, u, w, c) {
-    this.p.push(x, y, z);
-    this.n.push(nx, ny, nz);
-    if (this.u) this.u.push(u, w);
-    this.c.push(c.r, c.g, c.b);
-    if (this.f) this.f.push(this.fv[0], this.fv[1], this.fv[2], this.fv[3]);
-    if (this.r) this.r.push(this.rv[0], this.rv[1], this.rv[2], this.rv[3]);
-    return this.p.length / 3 - 1;
+// Büyüyen türlü dizi. Karo kurarken her köşe sıradan diziye push ediliyor, sonra Float32'ye çevriliyordu: çöp toplamanın ve
+// kurma süresinin büyük kısmıydı. Depo, ağ kurulunca havuza döner ve sonraki karoda yeniden kullanılır.
+const POOL = { f: [], i: [] };
+class Vec {
+  constructor(k) { this.k = k; this.a = POOL[k].pop() || (k === 'f' ? new Float32Array(3072) : new Uint32Array(1536)); this.length = 0; }
+  need(n) { // n eleman daha sığsın
+    const L = this.length + n;
+    if (L <= this.a.length) return;
+    const b = new this.a.constructor(Math.max(L, this.a.length * 2));
+    b.set(this.a.subarray(0, this.length));
+    this.a = b;
   }
+  push(...v) { this.need(v.length); for (const q of v) this.a[this.length++] = q; }
+  take(T = this.a.constructor) { // tam boy kopya; depo havuza döner
+    const o = T === this.a.constructor ? this.a.slice(0, this.length) : new T(this.a.subarray(0, this.length));
+    if (POOL[this.k].length < 24) POOL[this.k].push(this.a);
+    this.a = null;
+    return o;
+  }
+}
+class Buf {
+  constructor(uv = true) { this.p = new Vec('f'); this.n = new Vec('f'); this.u = uv ? new Vec('f') : null; this.c = new Vec('f'); this.i = new Vec('i'); this.f = null; this.fv = null; this.r = null; this.rv = null; }
+  extra(k) { this[k] = new Vec('f'); this[k + 'v'] = [0, 0, 0, 0]; return this; } // köşe başına 4 ek değer: f (cephe) ya da r (yol)
+  v(x, y, z, nx, ny, nz, u, w, c) {
+    const P = this.p, N = this.n, C = this.c, j = P.length;
+    if (j + 3 > P.a.length) P.need(3);
+    if (j + 3 > N.a.length) N.need(3);
+    if (j + 3 > C.a.length) C.need(3);
+    let A = P.a; A[j] = x; A[j + 1] = y; A[j + 2] = z; P.length = j + 3;
+    A = N.a; A[j] = nx; A[j + 1] = ny; A[j + 2] = nz; N.length = j + 3;
+    A = C.a; A[j] = c.r; A[j + 1] = c.g; A[j + 2] = c.b; C.length = j + 3;
+    if (this.u) { const U = this.u, k = U.length; if (k + 2 > U.a.length) U.need(2); U.a[k] = u; U.a[k + 1] = w; U.length = k + 2; }
+    if (this.f) this.four(this.f, this.fv);
+    if (this.r) this.four(this.r, this.rv);
+    return j / 3;
+  }
+  four(V, q) { const k = V.length; if (k + 4 > V.a.length) V.need(4); const A = V.a; A[k] = q[0]; A[k + 1] = q[1]; A[k + 2] = q[2]; A[k + 3] = q[3]; V.length = k + 4; }
+  idx3(a, b, c) { const I = this.i, k = I.length; if (k + 3 > I.a.length) I.need(3); I.a[k] = a; I.a[k + 1] = b; I.a[k + 2] = c; I.length = k + 3; }
   // a,b,c,d saat yönünün tersine (dışarıdan bakınca) dörtgen; düz normal
   quad(a, b, c, d, col, uv) {
     const e1x = b[0] - a[0], e1y = b[1] - a[1], e1z = b[2] - a[2], e2x = d[0] - a[0], e2y = d[1] - a[1], e2z = d[2] - a[2];
@@ -85,12 +112,11 @@ class Buf {
     const l = Math.hypot(nx, ny, nz) || 1;
     nx /= l; ny /= l; nz /= l;
     const i = this.p.length / 3;
-    const U = uv || [a[0] / 4, a[2] / 4, b[0] / 4, b[2] / 4, c[0] / 4, c[2] / 4, d[0] / 4, d[2] / 4];
-    this.v(a[0], a[1], a[2], nx, ny, nz, U[0], U[1], col);
-    this.v(b[0], b[1], b[2], nx, ny, nz, U[2], U[3], col);
-    this.v(c[0], c[1], c[2], nx, ny, nz, U[4], U[5], col);
-    this.v(d[0], d[1], d[2], nx, ny, nz, U[6], U[7], col);
-    this.i.push(i, i + 1, i + 2, i, i + 2, i + 3);
+    this.v(a[0], a[1], a[2], nx, ny, nz, uv ? uv[0] : a[0] / 4, uv ? uv[1] : a[2] / 4, col);
+    this.v(b[0], b[1], b[2], nx, ny, nz, uv ? uv[2] : b[0] / 4, uv ? uv[3] : b[2] / 4, col);
+    this.v(c[0], c[1], c[2], nx, ny, nz, uv ? uv[4] : c[0] / 4, uv ? uv[5] : c[2] / 4, col);
+    this.v(d[0], d[1], d[2], nx, ny, nz, uv ? uv[6] : d[0] / 4, uv ? uv[7] : d[2] / 4, col);
+    this.idx3(i, i + 1, i + 2); this.idx3(i, i + 2, i + 3);
   }
   tri(a, b, c, col, uv) {
     const e1x = b[0] - a[0], e1y = b[1] - a[1], e1z = b[2] - a[2], e2x = c[0] - a[0], e2y = c[1] - a[1], e2z = c[2] - a[2];
@@ -98,11 +124,10 @@ class Buf {
     const l = Math.hypot(nx, ny, nz) || 1;
     nx /= l; ny /= l; nz /= l;
     const i = this.p.length / 3;
-    const U = uv || [a[0] / 4, a[2] / 4, b[0] / 4, b[2] / 4, c[0] / 4, c[2] / 4];
-    this.v(a[0], a[1], a[2], nx, ny, nz, U[0], U[1], col);
-    this.v(b[0], b[1], b[2], nx, ny, nz, U[2], U[3], col);
-    this.v(c[0], c[1], c[2], nx, ny, nz, U[4], U[5], col);
-    this.i.push(i, i + 1, i + 2);
+    this.v(a[0], a[1], a[2], nx, ny, nz, uv ? uv[0] : a[0] / 4, uv ? uv[1] : a[2] / 4, col);
+    this.v(b[0], b[1], b[2], nx, ny, nz, uv ? uv[2] : b[0] / 4, uv ? uv[3] : b[2] / 4, col);
+    this.v(c[0], c[1], c[2], nx, ny, nz, uv ? uv[4] : c[0] / 4, uv ? uv[5] : c[2] / 4, col);
+    this.idx3(i, i + 1, i + 2);
   }
   // eksen hizalı olmayan kutu: merkez (x,z), yarı boy hu/hv, yön (ux,uz)
   box(x, z, ux, uz, hu, hv, y0, y1, col, top = col) {
@@ -116,14 +141,14 @@ class Buf {
   }
   mesh(mat, cast = false, receive = true) {
     if (!this.i.length) return null;
-    const g = new THREE.BufferGeometry();
-    g.setAttribute('position', new THREE.Float32BufferAttribute(this.p, 3));
-    g.setAttribute('normal', new THREE.Float32BufferAttribute(this.n, 3));
-    if (this.u) g.setAttribute(this.f ? 'fuv' : 'uv', new THREE.Float32BufferAttribute(this.u, 2));
-    if (this.f) g.setAttribute('aF', new THREE.Float32BufferAttribute(this.f, 4));
-    if (this.r) g.setAttribute('aRd', new THREE.Float32BufferAttribute(this.r, 4));
-    g.setAttribute('color', new THREE.Float32BufferAttribute(this.c, 3));
-    g.setIndex(this.p.length / 3 > 65535 ? new THREE.Uint32BufferAttribute(this.i, 1) : new THREE.Uint16BufferAttribute(this.i, 1));
+    const g = new THREE.BufferGeometry(), big = this.p.length / 3 > 65535, A = (v, k) => new THREE.BufferAttribute(v.take(), k);
+    g.setAttribute('position', A(this.p, 3));
+    g.setAttribute('normal', A(this.n, 3));
+    if (this.u) g.setAttribute(this.f ? 'fuv' : 'uv', A(this.u, 2));
+    if (this.f) g.setAttribute('aF', A(this.f, 4));
+    if (this.r) g.setAttribute('aRd', A(this.r, 4));
+    g.setAttribute('color', A(this.c, 3));
+    g.setIndex(new THREE.BufferAttribute(this.i.take(big ? Uint32Array : Uint16Array), 1));
     const m = new THREE.Mesh(g, mat);
     m.castShadow = cast;
     m.userData.cast = cast;
@@ -161,6 +186,7 @@ function buildPropGeometries() {
 const TILE_DIR = (import.meta.env.DEV && /^[a-z0-9-]+$/i.test(new URLSearchParams(location.search).get('tiles') || '') && new URLSearchParams(location.search).get('tiles')) || 'tiles';
 const TILE_BASE = `${import.meta.env.BASE_URL}${TILE_DIR}/`;
 // Yol ağı v2 (public/tiles/net, src/roadnet.js). false: oyun yalnız eski yol verisini okur. Geliştirmede ?net=0 aynı işi yapar.
+const KEEP_ARRAYS = import.meta.env.DEV && new URLSearchParams(location.search).get('dizi') === '1'; // test: çizilen geometriyi okuyan testler (mapTest.walls)
 const NET_V2 = !(import.meta.env.DEV && new URLSearchParams(location.search).get('net') === '0');
 
 // ---- GHSL yükseklik düzeltmesi (0.9d) ----
@@ -440,7 +466,7 @@ export function createWorld(scene, textures, waterMat, treeKit) {
       seg.tile.cells.push(k);
     }
   }
-  const navKey = (x, z, y) => `${Math.round(x * 10)}_${Math.round(z * 10)}_${Math.round(y / 2)}`;
+  const navKey = (x, z, y) => ((Math.round(x * 10) + 1048576) * 2097152 + Math.round(z * 10) + 1048576) * 1024 + Math.round(y / 2) + 64; // 2^53'e sığar (±104 km, −128..1900 m)
   function navNode(x, y, z) {
     // y yuvarlama sınırına takılmasın diye komşu kovaya da bak
     for (const dy of [0, 1.2, -1.2]) { const n = navNodes.get(navKey(x, z, y + dy)); if (n && Math.abs(n.y - y) < 1) return n; }
@@ -515,6 +541,7 @@ export function createWorld(scene, textures, waterMat, treeKit) {
           seg.l0 = road.hl[i]; seg.l1 = road.hl[i + 1]; seg.r0 = road.hr[i]; seg.r1 = road.hr[i + 1]; seg.hw = Math.max(0, (seg.l0 + seg.l1 + seg.r0 + seg.r1) / 4);
           seg.j = road.jn ? road.jn[i] : 0; seg.hid = road.hid ? road.hid[i] : 0;
         }
+        seg.wm = Math.max(seg.l0, seg.l1, seg.r0, seg.r1); seg.nr = 0;
         const na = navNode(ax, ay, az), nb = navNode(bx, by, bz);
         if (road.hl && na === nb) continue;
         d.segs.push(seg);
@@ -559,12 +586,26 @@ export function createWorld(scene, textures, waterMat, treeKit) {
     V.hl = vert(V.hl); V.hr = vert(V.hr);
     for (const q of ['jn', 'hid', 'sh', 'gore', 'wide']) if (V[q]) V[q] = part(V[q]);
   }
-  // nokta poligonun içindeyse yüzey kotu, değilse NaN
+  // nokta poligonun içindeyse yüzey kotu, değilse NaN. Üçgenler 3 m'lik ızgaraya dağıtılır (ilk sorguda): her sorguda hepsini taramak pahalıydı.
+  const JG = 3;
+  function juncGrid(j) {
+    const p = j.p, t = j.t, gw = Math.floor((j.x1 - j.x0) / JG) + 1, gh = Math.floor((j.z1 - j.z0) / JG) + 1, c = Array(gw * gh);
+    for (let i = 0; i < t.length; i += 3) {
+      const a = t[i] * 3, b = t[i + 1] * 3, e = t[i + 2] * 3, pad = 0.03;
+      const i0 = Math.max(0, Math.floor((Math.min(p[a], p[b], p[e]) - pad - j.x0) / JG)), i1 = Math.min(gw - 1, Math.floor((Math.max(p[a], p[b], p[e]) + pad - j.x0) / JG));
+      const k0 = Math.max(0, Math.floor((Math.min(p[a + 2], p[b + 2], p[e + 2]) - pad - j.z0) / JG)), k1 = Math.min(gh - 1, Math.floor((Math.max(p[a + 2], p[b + 2], p[e + 2]) + pad - j.z0) / JG));
+      for (let k = k0; k <= k1; k++) for (let q = i0; q <= i1; q++) (c[k * gw + q] ||= []).push(i);
+    }
+    j.gw = gw; j.gc = c;
+  }
   function juncY(j, x, z) {
     if (x < j.x0 || x > j.x1 || z < j.z0 || z > j.z1) return NaN;
+    if (!j.gc) juncGrid(j);
+    const L = j.gc[Math.floor((z - j.z0) / JG) * j.gw + Math.floor((x - j.x0) / JG)];
+    if (!L) return NaN;
     const p = j.p, t = j.t;
-    for (let i = 0; i < t.length; i += 3) {
-      const a = t[i] * 3, b = t[i + 1] * 3, c = t[i + 2] * 3, ax = p[a], az = p[a + 2], e1 = p[b] - ax, f1 = p[b + 2] - az, e2 = p[c] - ax, f2 = p[c + 2] - az, det = e1 * f2 - f1 * e2;
+    for (let q = 0; q < L.length; q++) {
+      const i = L[q], a = t[i] * 3, b = t[i + 1] * 3, c = t[i + 2] * 3, ax = p[a], az = p[a + 2], e1 = p[b] - ax, f1 = p[b + 2] - az, e2 = p[c] - ax, f2 = p[c + 2] - az, det = e1 * f2 - f1 * e2;
       const u = ((x - ax) * f2 - (z - az) * e2) / det, v = (e1 * (z - az) - f1 * (x - ax)) / det;
       if (u >= -1e-4 && v >= -1e-4 && u + v <= 1.0002) return p[a + 1] + (p[b + 1] - p[a + 1]) * u + (p[c + 1] - p[a + 1]) * v;
     }
@@ -672,9 +713,9 @@ export function createWorld(scene, textures, waterMat, treeKit) {
 
   function* buildRoads(d) {
     const asp = new Buf(), cob = new Buf(), side = d.sideB, line = new Buf(false), str = d.strB;
-    d.shB = new Buf(false); d.shB.r = []; d.shB.rv = [0, 0, 0, 0];
+    d.shB = new Buf(false).extra('r');
     // asfalt köşe verisi aRd: (yol boyunca m, yanal m (+ sol), yarı genişlik, şerit sayısı + 0,5 tek yön); kavşak dolgusu 0
-    asp.r = []; asp.rv = [0, 0, 0, 0];
+    asp.extra('r');
     const white = C(0xe9e6dc), yellow = C(0xd8b24a);
     const sk = (x, z) => localH(d, x, z);
     const ap = { p: [], n: [], c: [], u: [], a: [], i: [] }; // rampa duvarı arkasındaki arazi şeridi
@@ -763,7 +804,7 @@ export function createWorld(scene, textures, waterMat, treeKit) {
             if (sg > 0) { str.quad(a0, a1, bf1, bf0, cc); str.quad(bf0, bf1, bp1, bp0, cc); str.quad(k0, bp0, bp1, k1, cc); side.quad(c0, k0, k1, c1, cCurb, uv(c0, k0, k1, c1)); } else { str.quad(a1, a0, bf0, bf1, cc); str.quad(bf1, bf0, bp0, bp1, cc); str.quad(bp0, k0, k1, bp1, cc); side.quad(k0, c0, c1, k1, cCurb, uv(k0, c0, c1, k1)); }
             // kaldırım köşe verisi: yol boyunca konum ve bordürden uzaklık (taş deseni yola hizalı olsun)
             const rvs = sg > 0 ? [[AL[i], LW], [AL[i], 0], [AL[i + 1], 0], [AL[i + 1], LW]] : [[AL[i], 0], [AL[i], LW], [AL[i + 1], LW], [AL[i + 1], 0]];
-            for (let q = 0; q < 4; q++) side.r.splice((sv + q) * 4, 4, rvs[q][0], rvs[q][1], 1, kc);
+            for (let q = 0; q < 4; q++) side.r.a.set([rvs[q][0], rvs[q][1], 1, kc], (sv + q) * 4);
             edge0 = E0 + SIDEWALK_W; edge1 = E1 + SIDEWALK_W;
           }
           const e0 = at(i, sg * edge0, walk ? h0 : 0), e1 = at(i + 1, sg * edge1, walk ? h1 : 0);
@@ -1203,7 +1244,7 @@ export function createWorld(scene, textures, waterMat, treeKit) {
 
   function* buildBuildings(d, out) {
     const wb = new Buf(), pas = new Buf(false);
-    wb.f = [];
+    wb.extra('f');
     d.balc = [];
     const tileR = new Buf(), flatR = new Buf(), rd = new Buf(false);
     const fd = new Buf(false), sg = new Buf(); // pilot: 3D cephe detayları ve tabelalar
@@ -1712,16 +1753,26 @@ export function createWorld(scene, textures, waterMat, treeKit) {
   }
 
   // ---------- Sokak eşyaları ----------
+  // En yakın yol kenarına uzaklık (en çok max). Hücreler içten dışa halka halka gezilir; kalan halkalar eldekinden uzaksa biter.
+  let nrStamp = 0;
   function nearestRoadDist(x, z, max = 20) {
     let best = max;
-    const R = Math.ceil(max / SEG_CELL), cx = Math.floor(x / SEG_CELL), cz = Math.floor(z / SEG_CELL);
-    for (let a = -R; a <= R; a++) for (let b = -R; b <= R; b++) {
-      const arr = segHash.get(hkey(cx + a, cz + b));
-      if (!arr) continue;
-      for (const s of arr) {
-        const t = clamp((x - s.ax) * s.dx + (z - s.az) * s.dz, 0, s.len);
-        const dd = Math.hypot(x - s.ax - s.dx * t, z - s.az - s.dz * t) - Math.max(s.l0, s.l1, s.r0, s.r1);
-        if (dd < best) best = dd;
+    const R = Math.ceil(max / SEG_CELL), cx = Math.floor(x / SEG_CELL), cz = Math.floor(z / SEG_CELL), st = ++nrStamp;
+    const fx = x - cx * SEG_CELL, fz = z - cz * SEG_CELL, edge = Math.min(fx, fz, SEG_CELL - fx, SEG_CELL - fz);
+    for (let q = 0; q <= R; q++) {
+      if (q && (q - 1) * SEG_CELL + edge >= best) break;
+      for (let a = -q; a <= q; a++) for (let b = -q; b <= q; b += a === -q || a === q ? 1 : 2 * q || 1) {
+        const arr = segHash.get(hkey(cx + a, cz + b));
+        if (!arr) continue;
+        for (let i = 0; i < arr.length; i++) {
+          const s = arr[i];
+          if (s.nr === st) continue;
+          s.nr = st;
+          const t = clamp((x - s.ax) * s.dx + (z - s.az) * s.dz, 0, s.len), ex = x - s.ax - s.dx * t, ez = z - s.az - s.dz * t, lim = best + s.wm;
+          if (lim <= 0 || ex * ex + ez * ez >= lim * lim) continue;
+          const dd = Math.hypot(ex, ez) - s.wm;
+          if (dd < best) best = dd;
+        }
       }
     }
     return best;
@@ -2069,24 +2120,27 @@ export function createWorld(scene, textures, waterMat, treeKit) {
         }
       }
     }
-    // v2 kavşak poligonları: köşe yuvarlamaları yolların şeridinin dışına taşar
-    for (let pass = 0; pass < 2; pass++) for (const J of d.junc) {
+    // v2 kavşak poligonları: köşe yuvarlamaları yolların şeridinin dışına taşar. Yüzey kotu bir kez örneklenir (S: u, v, kot), iki geçiş de onu kullanır.
+    const S = [], E4 = [[0.7, 0], [-0.7, 0], [0, 0.7], [0, -0.7]];
+    for (const J of d.junc) {
       if ((++rc & 7) === 0 && over()) yield;
       if ((juncSegs.get(J.id) || []).some((s) => s.br || s.tn)) continue;
       for (let x = J.x0; x <= J.x1 + 1.5; x += 1.5) for (let z = J.z0; z <= J.z1 + 1.5; z += 1.5) {
         const u = (x - d.ox) / CELL, v = (z - d.oz) / CELL;
         if (u < 0 || v < 0 || u >= CELLS || v >= CELLS) continue;
         let cy = juncY(J, x, z);
-        for (const [a, b] of [[0.7, 0], [-0.7, 0], [0, 0.7], [0, -0.7]]) if (cy !== cy) cy = juncY(J, x + a, z + b);
-        if (cy !== cy) continue;
-        const e = triH(h, u, v) - (cy - 0.12);
-        if (e <= 0 || e > 2.5) continue;
-        const i0 = u | 0, j0 = v | 0, k = j0 * N + i0, fu = u - i0, fv = v - j0;
-        for (const kk of fu + fv <= 1 ? [k, k + 1, k + N] : [k + N + 1, k + 1, k + N]) {
-          const ii = kk % N, jj = (kk / N) | 0;
-          if (ii === 0 || jj === 0 || ii === N - 1 || jj === N - 1 || h[kk] <= 0) continue;
-          h[kk] = Math.max(h[kk] - e, Math.min(h[kk], cy - 0.6));
-        }
+        for (let q = 0; q < 4 && cy !== cy; q++) cy = juncY(J, x + E4[q][0], z + E4[q][1]);
+        if (cy === cy) S.push(u, v, cy);
+      }
+    }
+    for (let pass = 0; pass < 2; pass++) for (let q = 0; q < S.length; q += 3) {
+      const u = S[q], v = S[q + 1], cy = S[q + 2], e = triH(h, u, v) - (cy - 0.12);
+      if (e <= 0 || e > 2.5) continue;
+      const i0 = u | 0, j0 = v | 0, k = j0 * N + i0, fu = u - i0, fv = v - j0;
+      for (const kk of fu + fv <= 1 ? [k, k + 1, k + N] : [k + N + 1, k + 1, k + N]) {
+        const ii = kk % N, jj = (kk / N) | 0;
+        if (ii === 0 || jj === 0 || ii === N - 1 || jj === N - 1 || h[kk] <= 0) continue;
+        h[kk] = Math.max(h[kk] - e, Math.min(h[kk], cy - 0.6));
       }
     }
   }
@@ -2105,7 +2159,7 @@ export function createWorld(scene, textures, waterMat, treeKit) {
     }
     flattenPads(d);
     d.strB = new Buf(false); d.sideB = new Buf();
-    d.sideB.r = []; d.sideB.rv = [0, 0, 0, 0]; // kaldırım: (yol boyunca m, bordürden uzaklık m, 1, yol sınıfı); diğer yüzeyler 0
+    d.sideB.extra('r'); // kaldırım: (yol boyunca m, bordürden uzaklık m, 1, yol sınıfı); diğer yüzeyler 0
     d.segs = []; d.cells = []; d.pcells = []; d.decks = []; d.trams = []; d.bl = []; d.roads = []; d.junc = []; d.jcells = [];
     const group = new THREE.Group();
     group.matrixAutoUpdate = false;
@@ -2168,10 +2222,34 @@ export function createWorld(scene, textures, waterMat, treeKit) {
     group.add(d.props);
     guard(d.props);
     d.b = d.r = d.j = d.net = d.rl = d.cl = d.wl = d.wa = d.pi = null; // ham veriyi bırak
+    releaseArrays(group);
     if (far) far.setTileLoaded(d.tx, d.tz, true);
     d.done = true;
     applyLOD(d);
   }
+
+  // Karo geometrisi yüklendikten sonra işlemcide okunmaz: kopyası ekran kartına gider gitmez bırakılır (kesişim küresi önceden hesaplanır).
+  // Bağlam kaybında üç boyutlu kütüphane kopyadan yeniden yükleyemez; o durumda karolar baştan kurulur (contextRestored).
+  function sphereOf(p) { // BufferGeometry.computeBoundingSphere ile aynı sonuç (kutu ortası + en uzak köşe), dizi üstünde doğrudan
+    let x0 = Infinity, y0 = Infinity, z0 = Infinity, x1 = -Infinity, y1 = -Infinity, z1 = -Infinity, r = 0;
+    for (let i = 0; i < p.length; i += 3) { const x = p[i], y = p[i + 1], z = p[i + 2]; if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; if (z < z0) z0 = z; if (z > z1) z1 = z; }
+    const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2, cz = (z0 + z1) / 2;
+    for (let i = 0; i < p.length; i += 3) { const a = p[i] - cx, b = p[i + 1] - cy, c = p[i + 2] - cz, q = a * a + b * b + c * c; if (q > r) r = q; }
+    return new THREE.Sphere(new THREE.Vector3(cx, cy, cz), Math.sqrt(r));
+  }
+  function dropArray() { this.array = new this.array.constructor(0); }
+  function releaseArrays(group) {
+    if (KEEP_ARRAYS) return;
+    group.traverse((o) => {
+      const g = o.geometry;
+      if (!g || sharedGeos.has(g) || o.userData.shared || o.isInstancedMesh || g.userData.freed) return;
+      g.userData.freed = true;
+      if (!g.boundingSphere && g.attributes.position) g.boundingSphere = sphereOf(g.attributes.position.array);
+      for (const k in g.attributes) if (g.attributes[k].isBufferAttribute) g.attributes[k].onUpload(dropArray);
+      if (g.index) g.index.onUpload(dropArray);
+    });
+  }
+  function contextRestored() { for (const k of [...loaded.keys()]) if (loaded.get(k).done) removeTile(k); }
 
   // Henüz derlenmemiş malzemeli nesne ilk çizildiği karede gölgelendirici derlemesiyle takılma yapıyordu.
   // Böyle nesneler derleme bitene kadar çizilmez (katman 1; ana ve gölge geçişleri yalnız katman 0'ı çizer),
@@ -2980,7 +3058,7 @@ export function createWorld(scene, textures, waterMat, treeKit) {
         for (let v = vf; v < vf + depth - 1e-3; v += 3) {
           const v2 = Math.min(v + 3, vf + depth), k1 = Math.max(0.04, Math.exp(-(v - vf) / 7)), k2 = Math.max(0.04, Math.exp(-(v2 - vf) / 7));
           const L0 = tint(cTunWall, k1), L1 = tint(cTunWall, k2);
-          const seg = (a, b, c, e, c1, c2) => { const i = str.p.length / 3; str.quad(a, b, c, e, c1); str.c.splice(i * 3 + 3, 6, c2.r, c2.g, c2.b, c2.r, c2.g, c2.b); };
+          const seg = (a, b, c, e, c1, c2) => { const i = str.p.length / 3; str.quad(a, b, c, e, c1); str.c.a.set([c2.r, c2.g, c2.b, c2.r, c2.g, c2.b], i * 3 + 3); };
           seg(P(o.u0, v, y0), P(o.u0, v2, y0), P(o.u0, v2, y1), P(o.u0, v, y1), L0, L1);
           seg(P(o.u1, v2, y0), P(o.u1, v, y0), P(o.u1, v, y1), P(o.u1, v2, y1), L1, L0);
           seg(P(o.u0, v, y1), P(o.u0, v2, y1), P(o.u1, v2, y1), P(o.u1, v, y1), tint(cTunCeil, k1), tint(cTunCeil, k2));
@@ -3069,6 +3147,7 @@ export function createWorld(scene, textures, waterMat, treeKit) {
     getLoadedTiles: () => loaded,
     setWarmup(r, cam) { warmR = r; warmCam = cam; },
     stepLog,
+    contextRestored, keepsArrays: KEEP_ARRAYS,
     isPending: () => Boolean(building || queue.length || loading.size),
     setQuality(q) {
       quality = Q_WORLD[q] ? q : 'high';
