@@ -18,6 +18,7 @@ export const CATALOG = {
   leon: { geo: 'leon', hq: 'leon_real', thq: 'hatchback', name: 'Seat Leon FR (2022)', colors: [0xb3201f, 0x1d4f9c, 0xf0f0ee, 0x3b4047, 0x15171a, 0x2f7d8c], w: 0.07, p: 0.1, kw: 150, kg: 1460, vmax: 225, grip: 0.96 },
   polo: { geo: 'golf', hq: 'polo_real', thq: 'compact', name: 'VW Polo Plus (2021)', colors: [0x1f5aa6, 0xf0f0ee, 0xb3201f, 0x17191d, 0xd8a21a], w: 0.05, p: 0.08, kw: 85, kg: 1180, vmax: 195, grip: 0.90 },
   astra: { geo: 'focus', hq: 'astra_real', thq: 'hatchback', name: 'Opel Astra GTC', colors: [0xc41e24, 0xf0f0ee, 0x15171a, 0x1f4f8c, 0xd8b218], w: 0.04, p: 0.06, kw: 132, kg: 1390, vmax: 220, grip: 0.95 },
+  ds3: { geo: 'i20', hq: 'ds3_real', thq: 'compact', name: 'Citroën DS3 Racing', colors: [0xf2f2f0, 0x17191d, 0x6f7780, 0x1f4f8c, 0xb3201f], w: 0, p: 0, kw: 152, kg: 1240, vmax: 235, grip: 1.0 }, // yalnız garajdan
   crafter: { geo: 'transit', hq: 'crafter_real', thq: 'minivan', name: 'VW Crafter', colors: [0xf2f2f0, 0x1f3f78, 0x2b3038, 0xb3201f], w: 0.03, p: 0.02, kw: 130, kg: 2500, vmax: 165, grip: 0.78, rwd: true },
   clio: { geo: 'clio', hq: 'compact', name: 'Renault Clio', colors: P.common, w: 0.11, p: 0.17, kw: 67, kg: 1150, vmax: 180, grip: 0.86 },
   corolla: { geo: 'corolla', hq: 'sedan', name: 'Toyota Corolla', colors: P.common, w: 0.08, p: 0.11, kw: 97, kg: 1370, vmax: 190, grip: 0.88 },

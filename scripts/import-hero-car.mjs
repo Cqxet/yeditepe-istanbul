@@ -1,15 +1,16 @@
 #!/usr/bin/env node
 // Evrensel Gerçek Stüdyo Araç GLB İçe Aktarıcı (İç mekân temizleme + sadeleştirme + WebP + Meshopt)
-// Kullanım: node scripts/import-hero-car.mjs
+// Kullanım: node scripts/import-hero-car.mjs [id ...]   (id verilmezse hepsi; kaynak yolu: SRC_<id>=... ile değiştirilebilir)
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import sharp from 'sharp';
 import { NodeIO } from '@gltf-transform/core';
 import { ALL_EXTENSIONS, EXTMeshoptCompression } from '@gltf-transform/extensions';
 import { dedup, prune, weld, simplify, quantize, meshopt, textureCompress, flatten, join } from '@gltf-transform/functions';
 import { MeshoptSimplifier, MeshoptEncoder } from 'meshoptimizer';
 
-const OUT_DIR = 'C:/Users/Safak/Desktop/Projeler/yeditepe-istanbul/public/models/hq';
+const OUT_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '../public/models/hq');
 const INDEX_PATH = path.join(OUT_DIR, 'index.json');
 
 // İçe aktarılacak gerçek stüdyo araçları
@@ -69,7 +70,75 @@ const HERO_CARS = [
     lightMats: ['red_glass', 'red_chrome'],
     wheelRegex: null,
   },
+  {
+    id: 'ds3_real',
+    src: 'C:/Users/safak/Downloads/citroen_ds3_racing.glb',
+    targetL: 3.95,
+    paintMats: [], // iki renkli kaporta: doku + alfada boya maskesi (__HERO_BODY__)
+    glassMats: ['ds3_windows'],
+    lensMats: ['ds3_lens'],
+    lensNodeRe: null,
+    lightMats: [],
+    wheelRegex: /^wheel[FB][LR]_(rims|tyres)_Material/,
+    keepAll: true, // iç mekân yok; kemik adlarındaki "steer" ayıklama kuralına takılıyordu
+    prepare: prepareDS3,
+  },
 ];
+
+// DS3: malzemeler parçalara paylaşılmış; cam / far camı / ışıma kartlarını düğüm adına göre ayır, plakaları yerini ölçüp sök.
+async function prepareDS3(doc, cfg) {
+  const root = doc.getRoot(), mats = {};
+  const mat = (n) => (mats[n] ||= doc.createMaterial(n));
+  cfg.plateBoxes = [];
+  const bz = root.listNodes().filter((n) => n.getMesh() && /carpaint/.test(n.getName())).map(getMeshWorldBox);
+  const z0 = Math.min(...bz.map((b) => b.min[2])) - 0.03, z1 = Math.max(...bz.map((b) => b.max[2])) + 0.03, xm = Math.max(...bz.map((b) => b.max[0])) + 0.01;
+  for (const node of root.listNodes()) {
+    const mesh = node.getMesh(), nm = node.getName();
+    if (!mesh) continue;
+    if (/licenseplate/.test(nm)) { cfg.plateBoxes.push(getMeshWorldBox(node)); node.setMesh(null); continue; }
+    if (/^lights_reverse/.test(nm)) { node.setMesh(null); continue; }
+    for (const p of mesh.listPrimitives()) {
+      if (/glass_windows/.test(nm)) p.setMaterial(mat('ds3_windows'));
+      else if (/glass_lights/.test(nm)) p.setMaterial(mat('ds3_lens'));
+      else if (/^lights_/.test(nm)) {
+        const g = mat(/brakes/.test(nm) ? '__HERO_GLOW__brake' : '__HERO_GLOW__pos');
+        g.setBaseColorTexture(p.getMaterial().getBaseColorTexture()).setMetallicFactor(0);
+        g.setRoughnessFactor(/brakes/.test(nm) ? 1 : 0.9); // dedup iki ışıma malzemesini birleştirmesin
+        p.setMaterial(g);
+        // aracın önüne/yanına taşan ışık huzmesi kartları (boyu ve ölçeği bozuyor): at
+        const wm = node.getWorldMatrix(), P = p.getAttribute('POSITION').getArray(), ix = p.getIndices().getArray(), keep = [];
+        const inZ = (v) => { const [x, , z] = applyPt(wm, P[v * 3], P[v * 3 + 1], P[v * 3 + 2]); return Math.abs(x) < xm && z > z0 && z < z1; };
+        // yıldız parlaması (jantlarda beyaz leke) ve plaka lambası kartı (plakayı patlatıyor): dokudaki yerine göre at
+        const UV = p.getAttribute('TEXCOORD_0').getArray(), flare = (...t) => { const u = (UV[t[0] * 2] + UV[t[1] * 2] + UV[t[2] * 2]) / 3, v = (UV[t[0] * 2 + 1] + UV[t[1] * 2 + 1] + UV[t[2] * 2 + 1]) / 3; return (u > 0.55 && v > 0.63) || (u > 0.05 && u < 0.25 && v > 0.29 && v < 0.38 && applyPt(wm, P[t[0] * 3], P[t[0] * 3 + 1], P[t[0] * 3 + 2])[2] < 0); };
+        for (let i = 0; i < ix.length; i += 3) if (inZ(ix[i]) && inZ(ix[i + 1]) && inZ(ix[i + 2]) && !flare(ix[i], ix[i + 1], ix[i + 2])) keep.push(ix[i], ix[i + 1], ix[i + 2]);
+        console.log(`  ${nm}: ${ix.length / 3} → ${keep.length / 3} üçgen`);
+        // köşeleri de ayıkla: sınır kutusu kullanılmayan köşeleri saymasın
+        const map = new Map(keep.map((v) => [v, 0])); let n = 0; for (const k of map.keys()) map.set(k, n++);
+        for (const sem of p.listSemantics()) { const a = p.getAttribute(sem), sz = a.getElementSize(), src = a.getArray(), dst = new src.constructor(n * sz); for (const [o, q] of map) for (let c = 0; c < sz; c++) dst[q * sz + c] = src[o * sz + c]; p.setAttribute(sem, doc.createAccessor().setType(a.getType()).setNormalized(a.getNormalized()).setArray(dst)); }
+        p.setIndices(doc.createAccessor().setType('SCALAR').setArray(new Uint16Array(keep.map((v) => map.get(v)))));
+      }
+    }
+  }
+  // jant/krom kabartma dokusu, teğeti bozuk UV adalarında tanımsız (beyaz patlayan) piksel üretiyor: kullanma
+  for (const m of root.listMaterials()) m.setNormalTexture(null);
+  // kaporta: verniksiz dokudaki R = boyalı sac. Turuncu tavan/ayna maske dışında kalır, rengi korunur.
+  const body = root.listMaterials().find((m) => m.getName() === 'Material.001');
+  const tex = body.getBaseColorTexture(), cc = body.getExtension('KHR_materials_clearcoat').getClearcoatTexture();
+  const { data, info } = await sharp(tex.getImage()).removeAlpha().raw().toBuffer({ resolveWithObject: true });
+  const mk = await sharp(cc.getImage()).removeAlpha().resize(info.width, info.height).raw().toBuffer();
+  const out = Buffer.alloc(info.width * info.height * 4);
+  for (let i = 0; i < info.width * info.height; i++) {
+    const r = data[i * 3], g = data[i * 3 + 1], b = data[i * 3 + 2], mx = Math.max(r, g, b), sat = mx ? (mx - Math.min(r, g, b)) / mx : 0;
+    out[i * 4] = r; out[i * 4 + 1] = g; out[i * 4 + 2] = b;
+    out[i * 4 + 3] = Math.max(2, sat > 0.3 ? 0 : mk[i * 3]); // 0 olmasın: WebP tam saydam pikselin rengini atar
+  }
+  // dokuya basılı tampon plakası (başka oyunun yazısı): düz koyu
+  const S = info.width / 480, x0 = Math.round(150 * S), x1 = Math.round(226 * S), y0 = Math.round(12 * S), y1 = Math.round(34 * S);
+  for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) { const i = (y * info.width + x) * 4; out[i] = out[i + 1] = out[i + 2] = 12; out[i + 3] = 2; }
+  const t = doc.createTexture('ds3_body').setMimeType('image/png').setImage(await sharp(out, { raw: { width: info.width, height: info.height, channels: 4 } }).png().toBuffer());
+  for (const ext of body.listExtensions()) ext.dispose();
+  body.setName('__HERO_BODY__').setBaseColorTexture(t);
+}
 
 // İç mekân, motor içi, alt mekanik ve stüdyo zeminlerini temizleyen kurallar (kelime sınırı ile: 'paint_' ve 'seat' markasını koru!)
 const STRIP_NODE_RE = /(^i_|^int$|\bint_|_int_|inner_|steer|seats_|_seats|asientos|salpicadero|cockpit|hmi|paspaslar|salon_seats|curtain|seat_belt|tapete|chairs|warm_box|reposabrazos|suelotecho|tapamaletero|compresores|cordonmaletero|ejesmaletero|engine|engbay|radiator|fueltank|needle_|strut|subframe|halfshaft|driveshaft|coilover|swaybar|tierod|lowerarm|upperarm|trailingarm|hub_f|hub_r|brace|intercooler|transmission|decals_gauges|foto koe|^diff$)/i;
@@ -165,9 +234,11 @@ async function processCar(cfg) {
   const root = doc.getRoot();
   const scene = root.getDefaultScene() || root.listScenes()[0];
 
+  if (cfg.prepare) await cfg.prepare(doc, cfg);
+
   // 1) İç mekân düğümlerini ve stüdyo zeminlerini temizle
   let strippedNodes = 0, strippedPrims = 0;
-  for (const node of [...root.listNodes()]) {
+  if (!cfg.keepAll) for (const node of [...root.listNodes()]) {
     const nm = node.getName() || '';
     // Üst atalarında strip kelimesi var mı kontrol et
     let bad = false;
@@ -418,7 +489,7 @@ async function processCar(cfg) {
   for (const m of root.listMeshes()) for (const p of m.listPrimitives()) {
     const idx = p.getIndices(), pos = p.getAttribute('POSITION');
     curTris += (idx ? idx.getCount() : pos ? pos.getCount() : 0) / 3;
-    if (pos && p.getMaterial()?.getName() === '__HERO_PAINT__') {
+    if (pos && /^__HERO_(PAINT|BODY)__$/.test(p.getMaterial()?.getName())) {
       const a = pos.getArray();
       for (let i = 0; i < a.length; i += 3) {
         if (Math.abs(a[i]) < 0.45 && Math.abs(a[i + 2]) < 0.75 && a[i + 1] > roofH) roofH = a[i + 1];
@@ -459,13 +530,21 @@ async function processCar(cfg) {
     wz: [+wzF.toFixed(3), +wzR.toFixed(3)],
     hero: true,
   };
+  if (cfg.plateBoxes?.length) { // gerçek plaka yuvaları: [yükseklik, z]
+    const at = cfg.plateBoxes.map((b) => [+((b.ctr[1] - gy) * scale).toFixed(3), +(((b.ctr[2] > cz ? b.max[2] : b.min[2]) - cz) * scale).toFixed(3)]);
+    spec.plateF = at.find((p) => p[1] > 0); spec.plateR = at.find((p) => p[1] < 0);
+    console.log('  plaka', cfg.plateBoxes.map((b) => b.size.map((v) => +(v * scale).toFixed(3))), spec.plateF, spec.plateR);
+  }
   console.log(`  SAVED ${cfg.id}.glb -> ${kb} KB | ${Math.round(finalTris)} tris | wheels=${newWheelNodes.length} | L=${spec.L} W=${spec.W} H=${spec.H} roofH=${spec.roofH}`);
   return spec;
 }
 
 const index = fs.existsSync(INDEX_PATH) ? JSON.parse(fs.readFileSync(INDEX_PATH, 'utf8')) : {};
+const only = process.argv.slice(2);
 for (const cfg of HERO_CARS) {
+  if (only.length && !only.includes(cfg.id)) continue;
+  cfg.src = process.env[`SRC_${cfg.id}`] || cfg.src;
   index[cfg.id] = await processCar(cfg);
 }
 fs.writeFileSync(INDEX_PATH, JSON.stringify(index, null, 2));
-console.log('\nAll 5 hero cars imported and public/models/hq/index.json updated!');
+console.log('\nHero cars imported and public/models/hq/index.json updated!');
