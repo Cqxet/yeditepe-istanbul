@@ -166,36 +166,121 @@ export function roadMaterial(mat) {
   return chain(mat, (s) => {
     worldVary(s);
     s.uniforms.uAsphN = G.uAsphN;
+    // aRd (world.js buildRoads): x yol boyunca m, y yanal m (+ sol), z yarı genişlik, w şerit sayısı (+0,5 tek yön). Kavşak dolgusunda 0.
+    s.vertexShader = s.vertexShader
+      .replace('#include <common>', '#include <common>\nattribute vec4 aRd; varying vec4 vRd;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvRd = aRd;');
     s.fragmentShader = s.fragmentShader
-      .replace('#include <common>', '#include <common>\nuniform sampler2D uAsphN; float rdPuddle; float rdRough; vec3 rdN;')
+      .replace('#include <common>', '#include <common>\nuniform sampler2D uAsphN; varying vec4 vRd; float rdPuddle; float rdRough; vec3 rdN; float rdTrack; float rdTar; float rdPatch; float rdMetal;')
       .replace('#include <map_fragment>', /* glsl */ `#include <map_fragment>
         vec2 rp = vGW.xz;
+        float rdD = length(cameraPosition - vGW), kd = 1.0 - smoothstep(60.0, 220.0, rdD), kn = 1.0 - smoothstep(8.0, 45.0, rdD);
+        // tekrar kırıcı: aynı fotoğraf dokusu döndürülmüş ve farklı ölçekte, gürültüyle karışır
+        { vec3 t2 = texture2D(map, mat2(0.8, -0.6, 0.6, 0.8) * rp / 11.3 + 0.37).rgb; diffuseColor.rgb = mix(diffuseColor.rgb, t2 * diffuse, smoothstep(0.35, 0.65, gn(rp * 0.045)) * 0.6); }
         vec3 nra = texture2D(uAsphN, rp / 3.1).rgb;
         rdN = vec3(nra.xy * 2.0 - 1.0, 0.0); rdRough = nra.z;
-        float rdD = length(cameraPosition - vGW), kd = 1.0 - smoothstep(60.0, 220.0, rdD);
-        // yama: dikdörtgen kazı-dolgu izleri
-        vec2 pc = floor(rp / vec2(7.0, 5.0)), pf = fract(rp / vec2(7.0, 5.0)); float ph = gh(pc);
-        vec2 ps = vec2(0.25 + 0.6 * gh(pc + 3.1), 0.2 + 0.55 * gh(pc + 9.7)), pq = abs(pf - 0.5) - ps * 0.5;
-        float patchM = step(0.80, ph) * step(max(pq.x, pq.y), 0.0), seam = step(0.80, ph) * (1.0 - smoothstep(0.0, 0.012, abs(max(pq.x, pq.y))));
-        diffuseColor.rgb *= mix(1.0, 0.70 + 0.5 * gh(pc + 5.0), patchM * 0.8);
-        diffuseColor.rgb *= 1.0 - 0.5 * seam * kd;
-        // geniş leke + lastik/yağ izi
+        rdTrack = 0.0; rdTar = 0.0; rdPatch = 0.0; rdMetal = 0.0;
+        float hwR = vRd.z, gut = 0.0;
+        if (hwR > 0.5) {
+          // ---- yola hizalı koordinatlar ----
+          float al = vRd.x, lat = vRd.y, nL = max(1.0, floor(vRd.w + 0.01)), lw = 2.0 * hwR / nL;
+          float lu = (lat + hwR) / lw, lid = floor(lu), lf = (fract(lu) - 0.5) * lw, edge = hwR - abs(lat);
+          // tekerlek izleri: şerit ortasının ±0,85 m'sinde koyu ve cilalı iki bant; yoğunluğu yol boyunca değişir
+          float tv = 0.65 + 0.35 * gn(vec2(al * 0.045, lid * 3.7));
+          rdTrack = exp(-pow((abs(lf) - 0.85) / 0.32, 2.0)) * tv * smoothstep(0.4, 1.0, edge);
+          diffuseColor.rgb *= 1.0 - 0.21 * rdTrack;
+          // şerit ortasında yağ damlası izi (kesik kesik)
+          float drip = exp(-pow(lf / 0.3, 2.0)) * smoothstep(0.45, 0.8, gn(vec2(al * 0.8, lid * 5.3))) * smoothstep(0.6, 1.4, edge);
+          diffuseColor.rgb *= 1.0 - 0.22 * drip * (0.5 + 0.5 * kd);
+          // kenar: bordür dibinde koyu oluk, biraz içeride toz ve döküntü
+          gut = 1.0 - smoothstep(0.0, 0.38, edge);
+          float dust = (1.0 - smoothstep(0.15, 1.25, edge)) * (0.55 + 0.45 * gn(rp * 0.6));
+          diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(1.38, 1.32, 1.2), dust * 0.8);
+          float speck = step(0.9, gh(floor(rp * 13.0))) * dust * kn;
+          diffuseColor.rgb *= 1.0 + speck * (gh(floor(rp * 13.0) + 2.0) > 0.5 ? 0.5 : -0.45);
+          diffuseColor.rgb *= 1.0 - 0.42 * gut;
+          // yola hizalı onarım yamaları: şerit genişliğinde enine kazı dolgusu (daha koyu, daha düzgün) ve katran derzi
+          float cL = 26.0, ca = mod(al, cL); vec2 pc = vec2(floor(al / cL), lid);
+          float pa0 = gh(pc + 3.1) * (cL - 5.0), pl = 1.1 + 3.4 * gh(pc + 7.7);
+          float lx0 = 0.04 + 0.3 * gh(pc + 1.3), lx1 = 0.66 + 0.3 * gh(pc + 5.9), fu = fract(lu);
+          float inP = step(0.66, gh(pc + 0.37)) * step(pa0, ca) * step(ca, pa0 + pl) * step(lx0, fu) * step(fu, lx1);
+          float pd = min(min(ca - pa0, pa0 + pl - ca), min((fu - lx0) * lw, (lx1 - fu) * lw));
+          rdPatch = inP;
+          diffuseColor.rgb = mix(diffuseColor.rgb, vec3(dot(diffuseColor.rgb, vec3(0.333))) * (0.68 + 0.14 * gh(pc + 9.0)), inP * 0.85);
+          // boyuna kanal kazısı: bazı yollarda kenara yakın uzun dolgu şeridi
+          float tC = 90.0, ta = mod(al, tC); vec2 tc = vec2(floor(al / tC), sign(lat));
+          float t0 = gh(tc + 4.4) * 40.0, tl = 18.0 + 30.0 * gh(tc + 8.1), te0 = 0.5 + 0.8 * gh(tc + 2.2);
+          float inT = step(0.8, gh(tc + 6.6)) * step(t0, ta) * step(ta, t0 + tl) * step(te0, edge) * step(edge, te0 + 0.75);
+          float td = min(min(ta - t0, t0 + tl - ta), min(edge - te0, te0 + 0.75 - edge));
+          diffuseColor.rgb = mix(diffuseColor.rgb, vec3(dot(diffuseColor.rgb, vec3(0.333))) * 0.74, inT * 0.85);
+          rdPatch = max(rdPatch, inT);
+          float seamD = min(inP > 0.5 ? pd : 9.0, inT > 0.5 ? td : 9.0);
+          float seam = 1.0 - smoothstep(0.025, 0.07, seamD);
+          // çatlak dolgusu (katran yılanı): şerit sınırlarında dalgalı, parlak siyah
+          float jd = abs((fract(lu + 0.5) - 0.5) * lw + 0.1 * sin(al * 0.65 + gh(vec2(lid, 1.0)) * 6.28) + 0.05 * sin(al * 2.3));
+          float snake = (1.0 - smoothstep(0.018, 0.045, jd)) * smoothstep(0.52, 0.62, gn(vec2(al * 0.035, lid + 0.5))) * step(0.6, edge);
+          // enine çatlaklar (bazıları katranla doldurulmuş)
+          float xC = 17.0, xa = mod(al, xC); vec2 xc = vec2(floor(al / xC), 0.0);
+          float xd = abs(xa - gh(xc + 1.7) * xC + 0.18 * sin(lat * 1.9 + gh(xc) * 6.28) + 0.05 * sin(lat * 7.0));
+          float xs = step(0.84, gh(xc + 2.9));
+          float xcr = step(0.55, gh(xc + 0.9)) * (1.0 - smoothstep(xs > 0.5 ? 0.02 : 0.006, xs > 0.5 ? 0.05 : 0.02, xd)) * smoothstep(0.25, 0.6, gn(vec2(lat * 0.8, al * 0.1)));
+          rdTar = clamp(seam + snake + xcr * xs, 0.0, 1.0) * kd;
+          diffuseColor.rgb *= 1.0 - 0.6 * rdTar - 0.45 * xcr * (1.0 - xs) * kd;
+          diffuseColor.rgb *= vec3(1.045, 1.0, 0.93);
+          // ---- bordür dibinde yağmur ızgarası (90×48 cm, çerçeve + yol boyunca yarıklar) ----
+          float dC = 34.0, da = mod(al, dC); vec2 dc = vec2(floor(al / dC), sign(lat));
+          vec2 gq = vec2(da - (4.0 + gh(dc + 5.5) * (dC - 8.0)), edge - 0.29);
+          float inG = step(0.3, gh(dc + 9.1)) * step(abs(gq.x), 0.45) * step(abs(gq.y), 0.24) * step(2.2, hwR);
+          if (inG > 0.0) {
+            float frame = 1.0 - step(abs(gq.x), 0.41) * step(abs(gq.y), 0.2);
+            float slot = (1.0 - frame) * step(0.42, fract(gq.y / 0.062)) * step(abs(gq.x), 0.38);
+            vec3 iron = mix(vec3(0.075, 0.07, 0.065), vec3(0.17, 0.1, 0.055), smoothstep(0.45, 0.8, gn(rp * 6.0))) * (0.8 + 0.4 * gn(rp * 25.0));
+            diffuseColor.rgb = mix(iron * (frame > 0.5 ? 1.35 : 1.0), vec3(0.012), slot);
+            rdMetal = 1.0 - slot;
+          }
+          // ---- döküm rögar kapağı (Ø 66 cm, kabartma desen, etrafında onarım halkası) ----
+          float mC = 47.0, ma = mod(al, mC); vec2 mc = vec2(floor(al / mC), lid);
+          vec2 mq = vec2(ma - (6.0 + gh(mc + 2.3) * (mC - 12.0)), lf - (gh(mc + 4.4) - 0.5) * min(1.0, lw - 1.6));
+          float mr = length(mq), hasM = step(0.5, gh(mc + 8.8)) * step(1.1, edge - abs(mq.y) * 0.0) * step(0.7, edge);
+          diffuseColor.rgb *= 1.0 - 0.22 * hasM * step(mr, 0.5) * step(0.33, mr) * (0.7 + 0.3 * gn(rp * 4.0));
+          if (hasM > 0.0 && mr < 0.33) {
+            float ring = step(0.285, mr);
+            vec2 rq = mat2(0.7071, -0.7071, 0.7071, 0.7071) * mq;
+            float boss = (1.0 - ring) * step(0.55, fract(rq.x / 0.055)) * step(0.55, fract(rq.y / 0.055)) * step(mr, 0.25);
+            float band = (1.0 - ring) * step(0.25, mr);
+            vec3 iron = mix(vec3(0.07, 0.066, 0.062), vec3(0.15, 0.09, 0.05), smoothstep(0.5, 0.85, gn(rp * 5.0 + 3.0)) * 0.7) * (0.8 + 0.4 * gn(rp * 30.0));
+            diffuseColor.rgb = iron * (1.0 + 0.55 * boss + 0.3 * band + 0.45 * ring);
+            rdMetal = 1.0;
+            rdTar = 0.0; rdPatch = 0.0;
+          }
+        } else {
+          // kavşak dolgusu: dünya eksenli eski yama deseni
+          vec2 pc = floor(rp / vec2(7.0, 5.0)), pf = fract(rp / vec2(7.0, 5.0)); float ph = gh(pc);
+          vec2 ps = vec2(0.25 + 0.6 * gh(pc + 3.1), 0.2 + 0.55 * gh(pc + 9.7)), pq = abs(pf - 0.5) - ps * 0.5;
+          float patchM = step(0.86, ph) * step(max(pq.x, pq.y), 0.0), seam = step(0.86, ph) * (1.0 - smoothstep(0.0, 0.012, abs(max(pq.x, pq.y))));
+          diffuseColor.rgb *= mix(1.0, 0.72 + 0.3 * gh(pc + 5.0), patchM * 0.8);
+          diffuseColor.rgb *= 1.0 - 0.5 * seam * kd;
+          diffuseColor.rgb *= vec3(1.045, 1.0, 0.93);
+        }
+        // geniş leke + ince ton farkı
         float big = gf(rp * 0.09), mid = gf(rp * 0.55);
-        diffuseColor.rgb *= 0.78 + 0.36 * big; diffuseColor.rgb *= 0.9 + 0.2 * mid;
-        float oil = smoothstep(0.72, 0.9, gn(rp * 0.42 + 31.0)) * smoothstep(0.5, 0.8, gn(rp * 1.7));
-        diffuseColor.rgb *= 1.0 - 0.28 * oil;
-        // ince çatlak ağı
-        vec2 cq = rp * 0.35 + vec2(gn(rp * 0.8), gn(rp * 0.8 + 11.0)) * 1.6; float cr = abs(gn(cq) - 0.5), cr2 = abs(gn(cq * 2.7 + 5.0) - 0.5);
-        float crack = (1.0 - smoothstep(0.0, 0.018, cr)) * smoothstep(0.45, 0.7, gn(rp * 0.07 + 3.0)) + (1.0 - smoothstep(0.0, 0.02, cr2)) * smoothstep(0.62, 0.8, gn(rp * 0.11 + 17.0)) * 0.7;
-        diffuseColor.rgb *= 1.0 - 0.5 * clamp(crack, 0.0, 1.0) * kd;
-        rdPuddle = uWet * smoothstep(0.50, 0.62, gf(rp * 0.23 + 40.0));
+        diffuseColor.rgb *= 0.85 + 0.24 * big; diffuseColor.rgb *= 0.93 + 0.14 * mid;
+        float oil = smoothstep(0.74, 0.9, gn(rp * 0.42 + 31.0)) * smoothstep(0.5, 0.8, gn(rp * 1.7));
+        diffuseColor.rgb *= 1.0 - 0.2 * oil;
+        // ince yaşlanma çatlağı ağı (seyrek ve hafif; yamada yok)
+        vec2 cq = rp * 0.35 + vec2(gn(rp * 0.8), gn(rp * 0.8 + 11.0)) * 1.6; float cr = abs(gn(cq) - 0.5);
+        float crack = (1.0 - smoothstep(0.0, 0.012, cr)) * smoothstep(0.6, 0.8, gn(rp * 0.05 + 3.0)) * (1.0 - rdPatch);
+        diffuseColor.rgb *= 1.0 - 0.4 * crack * kd;
+        rdPuddle = uWet * max(smoothstep(0.50, 0.62, gf(rp * 0.23 + 40.0)), gut * 0.9);
         diffuseColor.rgb *= mix(1.0, 0.45, uWet * 0.8) * mix(1.0, 0.7, rdPuddle);`)
       .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
         roughnessFactor = clamp(roughnessFactor * (0.82 + 0.3 * rdRough), 0.0, 1.0);
+        roughnessFactor = mix(roughnessFactor, 0.48, rdMetal);
+        roughnessFactor = mix(roughnessFactor, roughnessFactor * 0.8, rdTrack); roughnessFactor = mix(roughnessFactor, 0.97, rdPatch * 0.5); roughnessFactor = mix(roughnessFactor, 0.55, rdTar);
         roughnessFactor = mix(roughnessFactor, 0.24, uWet * 0.8); roughnessFactor = mix(roughnessFactor, 0.025, rdPuddle);`)
       .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
         {
-          float nk = (1.0 - smoothstep(25.0, 90.0, rdD)) * (1.0 - rdPuddle) * mix(1.0, 0.4, uWet);
+          float nk = (1.0 - smoothstep(25.0, 90.0, rdD)) * (1.0 - rdPuddle) * mix(1.0, 0.4, uWet) * (1.0 - 0.55 * rdTrack) * (1.0 - 0.5 * rdPatch) * (1.0 - 0.85 * rdMetal);
           vec2 rRip = vec2(0.0);
           // Yağmurda su birikintisinde mikro damla halkaları
           if (rdPuddle > 0.12 && rdD < 55.0) {
@@ -216,17 +301,65 @@ export function roadMaterial(mat) {
   }, 'yt-road');
 }
 
+// ---------- Yol çizgisi boyası: aşınma, sararma, kir; gece far ışığında geri yansıma ----------
+export function lineMaterial(mat) {
+  return chain(mat, (s) => {
+    worldVary(s);
+    s.fragmentShader = s.fragmentShader
+      .replace('#include <color_fragment>', /* glsl */ `#include <color_fragment>
+        vec2 lp = vGW.xz; float lD = length(cameraPosition - vGW);
+        // aşınma: geniş bölgelerde boya seyrelir, ince gürültüyle kırık kenarlar (yakında delik delik)
+        float worn = smoothstep(0.42, 0.85, gf(lp * 0.11 + 7.0));
+        float grain = gn(lp * 2.1) * 0.55 + gn(lp * 11.0) * 0.45;
+        if (lD < 140.0 && grain < worn * 0.8 - 0.06) discard;
+        diffuseColor.rgb *= mix(vec3(1.0), vec3(0.95, 0.91, 0.79), 0.75 * gn(lp * 0.27 + 3.0)); // sararma
+        diffuseColor.rgb *= (0.8 + 0.2 * gn(lp * 17.0)) * mix(1.0, 0.72, worn * 0.7);          // kir, eskime
+        diffuseColor.rgb *= mix(1.0, 0.55, uWet * 0.5);`)
+      .replace('#include <emissivemap_fragment>', /* glsl */ `#include <emissivemap_fragment>
+        // cam boncuklu boya: farın aydınlattığı çizgi sürücüye parlak döner
+        if (uHeadPow > 0.01) {
+          vec3 hp = vGW - uHeadPos; float hd = length(hp);
+          float fw = dot(hp / max(hd, 0.01), uHeadDir);
+          totalEmissiveRadiance += diffuseColor.rgb * uHeadPow * 0.55 * smoothstep(0.8, 0.95, fw) * (1.0 - smoothstep(12.0, 75.0, hd)) * (1.0 - smoothstep(4.0, 40.0, length(cameraPosition - uHeadPos)));
+        }`);
+  }, 'yt-line');
+}
+
+// ---------- Banket: kaldırımsız yol kenarında toprak + çakıl; dış kenar düzensiz (aRd.x: 0 yol kenarı → 1 dış) ----------
+export function shoulderMaterial(mat) {
+  return chain(mat, (s) => {
+    worldVary(s);
+    s.vertexShader = s.vertexShader
+      .replace('#include <common>', '#include <common>\nattribute vec4 aRd; varying float vAc;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvAc = aRd.x;');
+    s.fragmentShader = s.fragmentShader
+      .replace('#include <common>', '#include <common>\nvarying float vAc;')
+      .replace('#include <color_fragment>', /* glsl */ `#include <color_fragment>
+        vec2 bp = vGW.xz;
+        float rag = 0.5 + 0.4 * gf(bp * 0.9) + 0.1 * gn(bp * 6.0);
+        if (vAc > rag) discard;
+        float gv = gn(bp * 9.0), gs = step(0.62, gh(floor(bp * 22.0)));
+        vec3 dirt = mix(vec3(0.21, 0.175, 0.13), vec3(0.3, 0.27, 0.22), gf(bp * 0.35));
+        vec3 grav = vec3(0.36, 0.35, 0.33) * (0.75 + 0.5 * gh(floor(bp * 22.0) + 1.0));
+        diffuseColor.rgb = mix(dirt, grav, gs * (1.0 - vAc * 0.7)) * (0.85 + 0.3 * gv);
+        // dış kenara doğru seyrek ot
+        diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.1, 0.12, 0.04) * (0.8 + 0.4 * gv), smoothstep(0.35, 0.9, vAc) * smoothstep(0.45, 0.7, gn(bp * 1.7)) * 0.8);
+        diffuseColor.rgb *= mix(1.0, 0.55, uWet * 0.8);`);
+  }, 'yt-shoulder');
+}
+
 // ---------- Kaldırım / arnavut kaldırımı ----------
 export function paverMaterial(mat, key) {
   return chain(mat, (s) => {
     worldVary(s);
     for (const k of ['uPaveA', 'uPaveNRA', 'uPilot']) s.uniforms[k] = G[k];
     s.fragmentShader = s.fragmentShader
-      .replace('void main() {', `${PILOT_PAVE}\nfloat pz = 0.0; vec3 pA, pN; float pR, pAO;\nvoid main() {`)
+      .replace('void main() {', `${PILOT_PAVE}\n#define PAVE_ALL ${key === 'cob' ? 'true' : 'false'}
+float pz = 0.0; vec3 pA, pN; float pR, pAO;\nvoid main() {`)
       .replace('#include <map_fragment>', `#include <map_fragment>
         // pilot bölgesi: üst yüzeylerde fotoğraf tabanlı taş
-        pz = pilotIn(vGW.xz) * step(0.5, vGN.y);
-        if (pz > 0.0) { pilotPave(vGW.xz, pA, pN, pR, pAO); diffuseColor.rgb = pA * mix(1.0, pAO, 0.75); }
+        pz = (PAVE_ALL ? 1.0 - smoothstep(90.0, 160.0, length(cameraPosition - vGW)) : pilotIn(vGW.xz)) * step(0.5, vGN.y);
+        if (pz > 0.0) { pilotPave(vGW.xz, pA, pN, pR, pAO); diffuseColor.rgb = mix(diffuseColor.rgb, pA * mix(1.0, pAO, 0.75), pz); }
         float pvD = length(cameraPosition - vGW);
         diffuseColor.rgb *= 0.74 + 0.42 * gf(vGW.xz * 0.16); diffuseColor.rgb *= 0.92 + 0.16 * gf(vGW.xz * 1.3);
         float gum = smoothstep(0.93, 0.96, gn(vGW.xz * 5.3)); diffuseColor.rgb *= 1.0 - 0.35 * gum * (1.0 - smoothstep(10.0, 40.0, pvD));
@@ -237,7 +370,7 @@ export function paverMaterial(mat, key) {
         { float k = (1.0 - smoothstep(12.0, 45.0, pvD)) * (1.0 - pz); vec2 tx = vec2(1.0 / 512.0); float l0 = dot(texture2D(map, vMapUv).rgb, vec3(0.33)), lx = dot(texture2D(map, vMapUv + vec2(tx.x, 0.0)).rgb, vec3(0.33)), ly = dot(texture2D(map, vMapUv + vec2(0.0, tx.y)).rgb, vec3(0.33));
           if (vGN.y > 0.5) normal = normalize(normal + (viewMatrix * vec4((l0 - lx) * 1.6 * k, 0.0, (l0 - ly) * 1.6 * k, 0.0)).xyz); }
         #endif
-        if (pz > 0.0) normal = normalize((viewMatrix * vec4(pN, 0.0)).xyz);`);
+        if (pz > 0.0) normal = normalize(mix(normal, (viewMatrix * vec4(pN, 0.0)).xyz, pz));`);
   }, 'yt-paver-' + key);
 }
 
