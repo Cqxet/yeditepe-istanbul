@@ -144,8 +144,8 @@ export function createPlayerCar(scene, style = 'taxi') {
       tailMat.emissiveIntensity = brakeOn ? 2.4 : headPower > 0 ? 0.9 : 0.2;
       headMat.emissiveIntensity = headPower > 0 ? 2.2 : 0.3;
       signMat.emissiveIntensity = headPower > 0 ? 0.9 : 0.15;
-      headLight.intensity = headPower * 135;
-      headLight.visible = headPower > 0.05;
+      // görünürlüğe dokunma: sahnedeki ışık sayısı değişirse three.js tüm gölgelendiricileri yeniden derler (arabadan inişte saniyelerce donma)
+      headLight.intensity = headPower > 0.05 ? headPower * 135 : 0;
       if (aaa) aaa.update(steerAngle, brakeOn, headPower, dt);
     },
   };

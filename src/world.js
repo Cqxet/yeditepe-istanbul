@@ -196,6 +196,7 @@ export function createWorld(scene, textures, waterMat, treeKit) {
   const failed = new Map();
   const queue = [];
   let building = null; // { it, d }
+  let stage = ''; const stepLog = []; // geliştirme: uzun karo adımları (aşama, ms)
   const segHash = new Map();
   const polyHash = new Map();
   const navNodes = new Map();
@@ -1623,20 +1624,26 @@ export function createWorld(scene, textures, waterMat, treeKit) {
     d.group = group;
     loaded.set(d.key, d);
     const add = (list) => list.forEach((m) => { if (m) { m.matrixAutoUpdate = false; m.updateMatrix(); group.add(m); } });
+    stage = 'yol-hazirlik';
     prepareRoads(d);
     conformTerrain(d);
+    stage = 'arazi';
     add([buildTerrain(d)]);
     scene.add(group);
     yield;
+    stage = 'yollar';
     add(buildRoads(d));
     add(buildRails(d));
     yield;
+    stage = 'kiyi';
     add(buildShore(d));
     yield;
+    stage = 'binalar';
     const bm = [];
     yield* buildBuildings(d, bm);
     add(bm);
     yield;
+    stage = 'cami-simge';
     if (d.m) {
       const { mesh, feet } = buildMosques(d.m, d.ox, d.oz, inClear);
       add([mesh]);
@@ -1653,6 +1660,7 @@ export function createWorld(scene, textures, waterMat, treeKit) {
       for (const f of footPolys(lm, by)) addPoly(d, new Float32Array(f.p), f.top);
     }
     yield;
+    stage = 'donati';
     d.props = yield* buildProps(d);
     d.props.matrixAutoUpdate = false;
     for (const o of d.props.children) { o.matrixAutoUpdate = false; o.updateMatrix(); }
@@ -1745,7 +1753,10 @@ export function createWorld(scene, textures, waterMat, treeKit) {
         if (loaded.has(`${d.tx}_${d.tz}`) || Math.abs(d.tx - ctx) > LOAD_R + 1 || Math.abs(d.tz - ctz) > LOAD_R + 1) continue;
         building = tileBuilder(d);
       }
+      const s0 = performance.now(), st = stage;
       if (building.next().done) building = null;
+      const sm = performance.now() - s0;
+      if (sm > 6 && stepLog.length < 2000) stepLog.push([st === stage ? st : st + '>' + stage, +sm.toFixed(1)]);
     }
     updateDynamicLOD(x, z);
     if (far) far.update(x, z);
@@ -2020,6 +2031,7 @@ export function createWorld(scene, textures, waterMat, treeKit) {
     getOverview: () => overviewData,
     getOverviewImage: () => overviewImg,
     getLoadedTiles: () => loaded,
+    stepLog,
     isPending: () => Boolean(building || queue.length || loading.size),
     setQuality(q) {
       quality = Q_WORLD[q] ? q : 'high';
