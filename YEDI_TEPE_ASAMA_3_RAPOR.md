@@ -13,10 +13,10 @@
 | 4→2 geçişinde ani kopma yok | ⚠️ Büyük ölçüde. Dört test bölgesinde 25 cm'den büyük kenar basamağı **276 → 9** (2.1) |
 | Ana yol ile katılım yolu kesintisiz | ⚠️ 10.662 ayrım/katılım çözüldü, **1.414'ü eski hâlinde** kaldı (2.2; blok payları dahil) |
 | Araç farklı kottaki komşu yola geçmiyor | ✅ Kat testleri 187/188 ve 180/181; eski ağ 186/188 ve 180/181. Kalan ikisi kat geçişi değil (2.4) |
-| Kavşak yüzeyinde boşluk/çakışma yok | ⚠️ Çakışma yaklaşık **%90**, ince yarık yaklaşık **%39–45** azaldı; sıfır değil (2.1) |
+| Kavşak yüzeyinde boşluk/çakışma yok | ⚠️ Çakışma yaklaşık **%90**, ince yarık **%34–46** azaldı; sıfır değil (2.1) |
 | Yapay zekâ trafiği doğru şeritte | ⚠️ Şerit merkezinden sapma p95 0,14 m, üst üste binme 142 → 55. Mahmutbey'de 5 ters yön örneği var (2.5) |
 | Tüp ve köprü testleri bozulmadı | ✅ Tüp 202/203, kol 24/24, köprü 6/6, tünel 28/32: **eski sürümle aynı** (2.3) |
-| Performans karşılaştırıldı | ✅ FPS farkı 0–3; karo kurma **%26 uzadı**, harita verisi **60,5 MB büyüdü** (3) |
+| Performans karşılaştırıldı | ✅ FPS ortalamada 1–3 düştü; karo kurma **%26 uzadı**, harita verisi **60,5 MB büyüdü** (3) |
 
 ---
 
@@ -57,7 +57,7 @@
 ## 2. Sonuçlar
 
 ### 2.1 Statik geometri (ölçüldü, `src/dev/net-dogrula.mjs`)
-Eski → yeni. Her bölge 25–30 karo.
+Eski → yeni. Her bölge 25–36 karo.
 
 | Bölge (karo) | Çakışma m² | İnce yarık m² | 25 cm üstü kenar basamağı | En büyük basamak (yeni) | Kavşak–yol dikişi kopuk |
 |---|---|---|---|---|---|
@@ -99,7 +99,7 @@ Eski → yeni. Her bölge 25–30 karo.
 | Uzun tüneller | 28 / 32 | 28 / 32 |
 | Tüp içinde bina duvarı | 1 tüp, 3 üçgen | aynı |
 
-Başarısız 5 koşu Aşama 2'de yazılanlarla aynı türde ve sayıda.
+Başarısız 5 koşu iki sürümde de **aynı yerler**: tüp 141, ağız 197, 232, 460 ve 461 (nedenleri Aşama 2 raporu, 2.6).
 
 **Bölge taraması (20 bölge):** çıkmaz 1.021 (aynı), kot basamağı 0 (aynı), dikiş 0 (aynı), yol üstünde arazi 110 → 107. Dört sayı yükseldi:
 
