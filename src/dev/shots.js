@@ -60,6 +60,13 @@ export const SHOTS = [
   { name: 'tunel-9', tod: 1, xyz: [7769.5, 173.2, -1612.2, -1.7807, -0.268] },
   { name: 'tunel-56-yol', tod: 1, xyz: [1169.6, 70.3, -4357.5, -2.3067, -0.06] },
   { name: 'tunel-8-yol', tod: 1, xyz: [7055.3, 147.2, -1977.6, 1.0825, -0.06] },
+  { name: 'tup-28-ic', tod: 1, xyz: [1130.3, 59.9, -4436.5, 3.0194, -0.02] }, // Taşkışla tüpü (ortak gövdeli ikiz) içi
+  { name: 'tup-79-ic', tod: 1, xyz: [2945.9, 124.1, -6411.4, -0.2369, -0.02] }, // Barbaros tüpü içi
+  { name: 'tup-4-ic', tod: 1, xyz: [7404.3, 148.0, -1792.4, 1.0848, -0.02] }, // Vecdi Diker tüpü içi
+  { name: 'kopru-fsm-dogu-yol', tod: 1, xyz: [7747.0, 66, -9526.2, -1.5261, -0.012] }, // FSM Anadolu yakası, kule dibi tabliye
+  { name: 'kopru-fsm-dogu-ust', tod: 1, xyz: [7809.8, 100, -9481.9, -1.8022, -0.189] }, // FSM Anadolu kulesi, kuşbakışı
+  { name: 'kopru-fsm-bati-ust', tod: 1, xyz: [6412.3, 100, -9397.8, 1.9224, -0.189] }, // FSM Rumeli kulesi, kuşbakışı
+  { name: 'kopru-yss-bati-ust', tod: 1, xyz: [10498.9, 115, -22267.9, 1.3656, -0.214] }, // YSS Avrupa kulesi, kuşbakışı
 ];
 
 // requestAnimationFrame/setTimeout sayfa arka plandayken neredeyse durur; MessageChannel durmaz

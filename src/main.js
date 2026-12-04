@@ -704,8 +704,11 @@ let tunnelCool = 0;
 function checkPortals(dt) {
   tunnelCool -= dt;
   if (tunnelCool > 0) return;
+  const on = world.segAt(carState.x, carState.z, carState.y);
+  if (on && on.tn) return; // geçilebilir tünelin tüpündeyiz: yandaki tünelin ağzı ışınlamasın / geri çevirmesin
   let best = null, bl = 1e9;
   for (const p of world.portals) {
+    if (p.thru) continue; // geçilebilir tünel: araç tüpten sürerek geçer
     const dx = carState.x - p.x, dz = carState.z - p.z;
     if (dx * dx + dz * dz > 400 || Math.abs(carState.y - p.y) > 4) continue;
     const inn = dx * p.dx + dz * p.dz, lat = Math.abs(dx * p.dz - dz * p.dx);
