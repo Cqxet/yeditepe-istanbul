@@ -1303,7 +1303,19 @@ export function createWorld(scene, textures, waterMat, treeKit) {
       pts.visible = lightState.halos && lightState.lamp > 0.08;
       add(pts);
     }
-    d.lampPos = lamps;
+    // meydan/rıhtım klasik lambaları: zemini aydınlatır (lamba haritası) + her fenerde hale
+    const sqL = d.sqLights || [];
+    if (sqL.length) {
+      const hp = [];
+      for (const [x, y, z, h] of sqL) for (const s of [-0.7, 0.7]) hp.push(x + s * Math.cos(h), y + 3.95, z - s * Math.sin(h));
+      const pg = new THREE.BufferGeometry();
+      pg.setAttribute('position', new THREE.Float32BufferAttribute(hp, 3));
+      const pts = new THREE.Points(pg, haloMat);
+      pts.userData.halo = true;
+      pts.visible = lightState.halos && lightState.lamp > 0.08;
+      add(pts);
+    }
+    d.lampPos = sqL.length ? lamps.concat(sqL) : lamps;
     lampVersion++;
     const hi = new THREE.Group(), lo = new THREE.Group();
     const byKind = { plane: [], oak: [], ash: [], pine: pines, cypress: cyp };
@@ -1321,7 +1333,7 @@ export function createWorld(scene, textures, waterMat, treeKit) {
     g.add(hi, lo);
     for (const q of simits) { (sq.simit ||= []).push([q[0], q[1], q[2], q[3], 1]); d.seats.push([q[0] - Math.sin(q[3]) * 0.75, q[1], q[2] - Math.cos(q[3]) * 0.75, q[3], 1, 0.02 + sRand(q[0], q[2]) * 0.4]); }
     const sqg = new THREE.Group();
-    for (const [k, list] of Object.entries(sq)) { const m = instanced(sqKit.geo[k], sqKit.mat, list, null, true); m.name = "sq:" + k; sqg.add(m); }
+    for (const [k, list] of Object.entries(sq)) { const glass = k === 'lampOldGlass'; const m = instanced(sqKit.geo[k], glass ? lampBulbMat : sqKit.mat, list, null, !glass); m.name = "sq:" + k; sqg.add(m); }
     for (const o of sqg.children) { o.matrixAutoUpdate = false; o.updateMatrix(); }
     d.sqProps = sqg;
     g.add(sqg);
