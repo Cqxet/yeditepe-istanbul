@@ -166,7 +166,59 @@ RTX 3050 Laptop (4 GB VRAM) üzerinde 1080p Orta ayarda **≥ 60 FPS** hedefini 
 - [x] Galata Köprüsü'nde 12 temsilci aracın ön/arka vitrin kareleri (`.shots/hq-pack-v1/`) doğrulandı (**0 konsol/WebGL hatası**, `npm run build` temiz).
 
 ### 0.9c Gerçek 2K PBR Şehir, Asfalt, Cami & 3D Bina Silüetleri (Paket 2) ⏳ (sırada, akılda tutuldu)
-- [ ] **3D çatı & cephe kabartmaları:** çatı parapet duvarları, bacalar, klima dış üniteleri, uydu/TV antenleri, su depoları, tarihi cumbalı evlerde gerçek 3D cumba çıkmaları ve dükkan tenteleri.
+- [x] **Çatı eklentileri** (dal `feat/0.9c-cati-detaylari`, commit edilmedi):
+  - Düz çatı: parapet (stile göre 0,9–1,1 m; gecekonduda seyrek), klima dış üniteleri, su depoları (beyaz/mavi/siyah/paslanmaz), uydu antenleri, güneş enerjili şofben (apartman/gecekondu, güneye eğik).
+  - Kiremit çatı: tuğla baca, anten.
+  - `world.js` → `flatRoofDetails` / `pitchedRoofDetails`. Karo başına tek birleşik nesne (çizim çağrısı +1), gölgesiz, `Q_WORLD.roofDd` ile yüksek/orta 3×3, düşük yalnızca bulunulan karo.
+  - Ölçüm: eklentili/eklentisiz GPU farkı gürültü içinde (Bağcılar +398 bin üçgen). Görüntüler: `.shots/cati/`.
+- [ ] **Cephe kabartmaları:** tarihi cumbalı evlerde gerçek 3D cumba çıkmaları ve dükkân tenteleri.
+
+### 0.9d Gerçek veri araştırması ve GHSL yükseklik denemesi (2026-12-03, deneme aşamasında)
+- [x] Ücretsiz kaynaklar araştırıldı:
+  - Google Photorealistic 3D Tiles: geometri çıkarma yasak, önbellek/çevrimdışı yok, kota ~1.000/ay → oyuna uygun değil.
+  - Google Open Buildings: Türkiye'yi kapsamıyor.
+  - İBB: bina bina veri ücretli, açık olanı mahalle özeti.
+- [x] Overture (2026-11-18) İstanbul ölçümü: 804 bin bina; kaynak yalnızca OSM (610 bin) + Microsoft (194 bin); yükseklik/kat yalnızca %7,1 (oyunla aynı); çatı tipi %1,4, cephe rengi %0,04 → Overture'a geçmek kazanç getirmiyor.
+- [x] GHSL (GHS-BUILT-H ANBH 2018, 100 m, CC BY 4.0) karşılaştırması:
+  - Semt ortalamalarında oyun 19 semtin 15'inde ±2 m içinde. Sapmalar: Şişli −5 m, Sarıyer +9 m, Ataşehir +6 m, Beyoğlu −2 m.
+  - GHSL bina bazında zayıf: gerçek kat bilgili 51 bin binada korelasyon 0,32, ort. sapma 7,2 m. Yalnızca mahalle karakteri için uygun.
+- [x] Deneme: `public/tiles-ghsl/` (git dışı), oyun `?tiles=tiles-ghsl` ile (yalnız geliştirme modu). Tahmini yükseklikli konut binaları kare ortalaması GHSL'e %70 çekildi (636 bin bina; tipik mahalle ~%11 alçaldı). Uzak şehir silüeti (`farb/`) henüz düzeltilmedi. Önce/sonra: `.shots/fark-ghsl-once-ghsl-sonra/`.
+- [x] Kalıcı hâle getirildi (karolar değişmeden): `scripts/ghsl-factors.py` her 100 m oyun karesi için oran üretir → `public/tiles/ghsl.bin` (206 KB) + `ghsl.json`. `world.js` → `ghslHeight()` binaları inşa ederken, `farCity.js` uzak silüette uygular. Dosya yoksa ya da `?ghsl=0` (geliştirme) ise düzeltme yok. Kaynak verisi `.cache/ghsl/`. Atıf: açılış ekranı ve README.
+- [ ] Faz 1.1'de üretim hattına (`build-tiles.mjs`) taşınabilir; şimdilik ayrı adım olarak kalıyor.
+
+### 0.9e Gerçekçi grafik pilotu: Ortaköy meydanı (2026-12-03)
+Amaç: küçük bir bölgede "oyun gibi" görünümden gerçekçiliğe; beğenilirse şehre yayılacak. Test noktası `ortakoy-meydan` (`src/dev/shots.js`), önce kareleri `.shots/ortakoy/`.
+- [x] **1. Zemin:**
+  - Boş kentsel zeminin türü (bahçe/otopark/meydan/avlu) rastgele seçiliyordu; Ortaköy meydanına "bahçe" düşmüştü. `squares.js` → `SQUARE_ZONES`: gerçek meydanlar enlem/boylam sınırıyla tanımlanır, içinde zemin her zaman meydan.
+  - Fotoğraf tabanlı taş: Poly Haven `cobblestone_square` (Rob Tuytel, CC0, 1K) → `public/textures/pbr/`. Renk + (normal, pürüzlülük, AO tek dokuda). Tekrarı kırmak için 0°/90° iki örnek gürültüyle karıştırılıyor. Yalnızca pilot bölgesinde (`G.uPilot`), arazi ve kaldırım gölgelendiricilerinde.
+  - Maliyet: meydan ekranı kapladığında ~+1 ms GPU (iki ölçüm). Şehre yayılırsa uzakta tek örneğe düşürülebilir.
+- [x] **2. Cephe malzemeleri:**
+  - Poly Haven (CC0, 1K, renk + normal + pürüzlülük + AO): `painted_plaster_wall` (boyalı sıva), `grey_plaster_02` (eski sıva), `medieval_blocks_03` (kesme taş), `concrete_wall_008` (brüt beton), `brick_wall_02` (tuğla) → `public/textures/pbr/` (13,2 MB). `materials.js` → `PILOT_WALLS`, iki doku dizisi `uPilotWallA` / `uPilotWallN`.
+  - Pilot bölgesinde eski katman fotoğraf malzemesine eşlenir. Sıvada binanın rengi korunur, fotoğraftan yüzey deseni alınır; taş/beton/tuğlada fotoğrafın rengi. Tarihi kâgir binaların ~%14'ü çıplak kesme taş. Taş binalarda prosedürel blok çizgileri kapatıldı (fotoğrafta gerçek bloklar var).
+  - Maliyet: cephe yakın plan ölçülebilir fark yok (iki ölçüm, −0,3/−0,5 ms gürültü). Ekran kartı belleği ~+56 MB (iki 5 katmanlı 1K dizi, mip dahil). Test noktası `ortakoy-cephe`.
+- [x] **3. Cephe derinliği** (`world.js` → `facadeDetails`, pilot bölgesine değen binalar):
+  - 3D saçak kornişi (iki kademe, modern rezidans/cam/sanayi hariç), kat silmeleri (tarihi kâgir/taş/ahşap), denizlik (13 cm çıkıntı), pervaz, tarihi binalarda pencere alınlığı. Gölge düşürür.
+  - Gölgelendiricinin pencere yerleşimi JS'te kopyalandı (`upperWindow`, `groundShop`). GPU'nun hash'i JS'te tutmadığı için pilot bölgesinde dükkân/pencere tipi kararları tam sayı formülüyle (`pilotBh3`, `pilotCid`, değerler (k+0,5)/13) hem gölgelendiricide hem JS'te aynı veriliyor → 3D parçalar boyalı pencere/tabela ile hizalı.
+  - Okunur Türkçe tabelalar: 16 genel esnaf (KUMPİR, WAFFLE, ECZANE, ÇAY BAHÇESİ, BALIK EKMEK, TEKEL BAYİİ, MARKET…; marka yok), tuvalde üretilen atlas, 3D pano, gece ışıklı.
+  - Maliyet (120 kare × 3 tekrar ortanca, `ortakoy-meydan`): detaylı 17,40 / gölgesiz 17,18 / detaysız 16,89 ms → ~0,5 ms. ~39 bin üçgen.
+  - Bilinen: kepenkler henüz yok; balkon kapılarına da pervaz geliyor; bölge sınırına taşan binaların dışarıda kalan duvarlarında karar farkı olabilir.
+- [x] **4. Meydan eşyaları** (`squares.js`, yalnızca pilot bölgesi):
+  - Yeni kit parçaları: çizgili tenteli üç tür pazar tezgâhı, camlı kumpir tezgâhı, dökme demir çift fenerli klasik lamba, siyah demir korkuluk, kayık (sivri gövde, mavi şerit, ahşap küpeşte/oturak, motor kapağı).
+  - Meydan içi: rastgele yerine sabit düzen (tezgâh sıraları ve satıcıları, kumpirci, ağaç çukuru + bank, lamba + çöp kutusu).
+  - Rıhtım: kıyı arazi taramasıyla bulunamıyordu (kıyı aslında `buildShore`'daki 1,32 m'lik taş rıhtım duvarı, arazi denize yavaş iniyor). Eşyalar kıyı çizgisini (`d.cl`) izleyerek diziliyor: 1,85 m'de bir korkuluk, 14 m'de bir lamba, denize bakan banklar (oturan insanlarla), 6–10 m açıkta 6 demirli kayık. Doğal kıyıda rıhtım olmadığı için eşya da yok.
+  - Maliyet (120 kare × 3, `ortakoy-meydan`): ölçülebilir fark yok (gürültü içinde). ~52 bin üçgen, 7 instanced mesh. Test noktası `ortakoy-rihtim`.
+- [x] **5. Ortaköy Camii özel modeli** (`landmarks.js` → `ortakoyCami`, simge yapı listesine eklendi; genel cami kalıbı orada artık çizilmiyor):
+  - Plan TDV İslâm Ansiklopedisi'ne göre: ~12,25 m kare harim (dışta 16 m, köşe payeleriyle), pandantifli sağır kasnak üzerinde tek kubbe, kuzeyde (meydan yanı) iki katlı hünkâr kasrı ve taçkapı, kasrın harime bitiştiği köşelerde iki ince yivli tek şerefeli minare. Konum ve yön OSM ayak izinden.
+  - Neo-barok cephe: iki sıra kemerli pencere (söve, kayıt, denizlik, kilit taşı), sütunlar, kat silmesi, kitabe panosu, saçak kornişi; her cephenin büyük kemerinde yelpaze biçimli dev pencere; köşe payelerinin üstünde kubbeli fenerler. Gece pencereler yanıyor.
+  - Yeni: simge yapılara `pad` (zemin kotu). Kaba yükseklik verisinde (~10 m hücre) cami alanı 4 m eğimliydi; bir yanı gömülüp öbür yanı havada kalıyordu. `world.js` → `flattenPads` ayak izinde araziyi 1,6 m'ye düzler, 14 m'de yumuşakça eski haline döner (deniz hücrelerine dokunmaz).
+  - Maliyet: malzemeye göre birleştirilmiş 5 mesh, ~16 bin üçgen; ölçülebilir fark yok. Test noktası `ortakoy-cami`.
+- [x] **6. Işık ayarı** (GTAO ve ekran uzayı temas gölgeleri zaten vardı; pilotta güçlendirildi):
+  - Cephe: binanın zeminle birleştiği ilk ~1,9 m'de ortam gölgelemesi (`fAo`, yalnızca dolaylı ışığı keser; artık ışık hesabına bağlı) ve ilk 0,8 m'de hafif dip kiri. Yalnızca pilot bölgesi.
+  - Son işlem (`post.js`): pilot bölgesinde yakın AO `pow(v, 1.7)` ile koyulaştırıldı, temas gölgesi şiddeti 0,42 → 0,62. Bölge sınırında 10 m yumuşak geçiş.
+  - Ortaköy Camii gece projektörle aydınlanıyor (`M.floodStone`, gece ışıklarıyla birlikte açılır).
+  - Geliştirmede `?pilot=0` pilotu kapatır (karşılaştırma için; simge yapı ve zemin düzlemesi kalır).
+- [x] **Kontrol (12 test noktası, pilot kapalı ↔ açık, `.shots/fark-pilot-kapali-pilot-acik/`):** pilot dışındaki 8 noktada fark yalnızca hareket eden araç, vapur ve kuşlar (%0–0,9 piksel). GPU süresi (120 kare × 3 ortanca, yüksek ayar, 1280×720), kapalı → açık: `ortakoy-meydan` 16,78 → 16,65, `ortakoy-cami` 16,47 → 16,09, `ortakoy-cephe` 18,61 → 18,40, `sultanahmet` 15,74 → 15,81 ms. Yani bu bilgisayarda ölçülebilir maliyet yok. Zayıf laptopta ayrıca denenmeli. Ek ekran kartı belleği ~56 MB (cephe dokuları).
+- [ ] **Karar:** pilot beğenilirse tekniği şehre yayma sırası (önerilen: 1. zemin ve cephe malzemeleri tüm meydanlara, 2. cephe derinliği yakın mesafede her yere, 3. rıhtım eşyaları tüm sahil şeridine, 4. simge camiler tek tek özel model).
 - [ ] **İstanbul sokak yoğunluğu:** kavşak trafik ışıkları, İETT otobüs durakları, çöp konteynerleri, kaldırım dubaları, park çalıları ve sahil/meydan detayları.
 - [ ] **Performans kuralı:** tüm yeni geometri karo içi birleştirilmiş (`merged`) / `InstancedMesh` olacak ve 1080p Orta ayarda ≥ 60 FPS korunacak.
 

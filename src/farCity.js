@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { ghslHeight } from './world.js';
 
 // Uzak İstanbul: tüm metropolün kaba arazisi + sektör sektör yüklenen bina kütleleri.
 // Detaylı karosu yüklenmiş yerler bir maske dokusuyla gizlenir.
@@ -134,11 +135,12 @@ export function createFarCity(scene, range, base) {
       const M = new THREE.Matrix4(), q = new THREE.Quaternion(), p = new THREE.Vector3(), s = new THREE.Vector3(), up = new THREE.Vector3(0, 1, 0), c = new THREE.Color();
       for (let i = 0; i < n; i++) {
         const o = order[i] * 16;
+        const st = dv.getUint8(o + 14), r = dv.getUint8(o + 15) / 255, k = 0.8 + r * 0.28;
         p.set(sx * SECTOR + dv.getInt16(o, true) / 10, dv.getInt16(o + 4, true) / 10 - 2, sz * SECTOR + dv.getInt16(o + 2, true) / 10);
-        s.set(dv.getUint16(o + 8, true) / 10, dv.getUint16(o + 6, true) / 10 + 2, dv.getUint16(o + 10, true) / 10);
+        // yakın binalarla aynı GHSL düzeltmesi (silüet tutarlı kalsın)
+        s.set(dv.getUint16(o + 8, true) / 10, ghslHeight(st, dv.getUint16(o + 6, true) / 10, p.x, p.z) + 2, dv.getUint16(o + 10, true) / 10);
         q.setFromAxisAngle(up, -dv.getInt16(o + 12, true) / 1000);
         m.setMatrixAt(i, M.compose(p, q, s));
-        const st = dv.getUint8(o + 14), r = dv.getUint8(o + 15) / 255, k = 0.8 + r * 0.28;
         const wc = WALL[st] || WALL[1], rc = ROOF[st] || ROOF[1];
         m.setColorAt(i, c.setRGB(wc[0] * k, wc[1] * k, wc[2] * k, THREE.SRGBColorSpace));
         c.setRGB(rc[0] * k, rc[1] * k, rc[2] * k, THREE.SRGBColorSpace);

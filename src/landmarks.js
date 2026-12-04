@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { masonryMaterial } from './gfx/materials.js';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 
 // Yerel çerçeve: +x = ana eksen (u), +z = enine (v), y = yukarı. Taban y=0 arazi seviyesi.
 // Konumlar ORIGIN (41.0054, 28.9768)'e göre metre cinsinden (x doğu, z güney).
@@ -30,9 +31,11 @@ const M = {
   seatNavy: new THREE.MeshStandardMaterial({ color: 0x1c2f66, roughness: 0.85 }),
   seatGrey: new THREE.MeshStandardMaterial({ color: 0x8c939b, roughness: 0.85 }),
   rock: new THREE.MeshStandardMaterial({ color: 0x7d7870, roughness: 0.95 }),
+  // Ortaköy Camii taşı: gece projektörle aydınlatılan beyaz cephe (yalnızca bu yapıda)
+  floodStone: new THREE.MeshStandardMaterial({ color: 0xe9e4da, roughness: 0.65, metalness: 0.06, emissive: 0xffe9c8, emissiveIntensity: 0 }),
 };
 
-for (const [k, bw, bh, m] of [['ocher', 0, 0, 1], ['ocherDark', 0, 0, 1], ['cream', 0, 0, 0.8], ['stone', 0.95, 0.42, 0.9], ['stoneDark', 0.95, 0.42, 1], ['lead', 0, 0, 0.7], ['leadDark', 0, 0, 0.7], ['galata', 0.6, 0.32, 1], ['granite', 0.9, 0.5, 0.8], ['marble', 1.1, 0.5, 0.5], ['greenDome', 0, 0, 0.8], ['concrete', 0, 0, 0.9], ['rock', 0, 0, 1], ['bridgeTower', 0, 0, 0.35]]) masonryMaterial(M[k], bw, bh, m);
+for (const [k, bw, bh, m] of [['ocher', 0, 0, 1], ['ocherDark', 0, 0, 1], ['cream', 0, 0, 0.8], ['stone', 0.95, 0.42, 0.9], ['stoneDark', 0.95, 0.42, 1], ['lead', 0, 0, 0.7], ['leadDark', 0, 0, 0.7], ['galata', 0.6, 0.32, 1], ['granite', 0.9, 0.5, 0.8], ['marble', 1.1, 0.5, 0.5], ['floodStone', 1.1, 0.5, 0.5], ['greenDome', 0, 0, 0.8], ['concrete', 0, 0, 0.9], ['rock', 0, 0, 1], ['bridgeTower', 0, 0, 0.35]]) masonryMaterial(M[k], bw, bh, m);
 
 export function setLandmarkNightGlow(v) {
   const intensity = v * v * v; // gün batımında ışıklar henüz soluk
@@ -41,6 +44,7 @@ export function setLandmarkNightGlow(v) {
   M.gold.emissiveIntensity = 0.15 + intensity * 0.85;
   M.bridgeCable.emissiveIntensity = 0.05 + intensity * 1.8;
   M.bridgeTower.emissiveIntensity = 0.05 + intensity * 1.1;
+  M.floodStone.emissiveIntensity = intensity * 0.045;
 }
 
 function add(g, mesh, x, y, z) {
@@ -197,6 +201,159 @@ function yeniCami() {
   cyl(g, 0.2, 0.2, 3.5, 0, 32.8, 0, M.gold, 8);
   minaret(g, 23, -22, 52, [24, 34, 42], M.stone, M.leadDark, 1.35);
   minaret(g, 23, 22, 52, [24, 34, 42], M.stone, M.leadDark, 1.35);
+  return g;
+}
+
+// ---------- Ortaköy (Büyük Mecidiye) Camii — gerçekçi grafik pilotu ----------
+// Plan (TDV İslâm Ansiklopedisi): ~12,25 m kare harim, pandantifli sağır kasnak üzerinde tek kubbe; kuzeyde (kara yanı)
+// iki katlı hünkâr kasrı; kasrın harime bitiştiği köşelerde iki ince tek şerefeli minare. Neo-barok cephelerde iki sıra
+// kemerli pencere ve her cephenin büyük kemerinde yelpaze biçimli dev pencere. Yerel +x (u) kıbleye/denize bakar.
+// Parçalar malzemeye göre tek meshte birleştirilir (yapı başına ~5 çizim çağrısı).
+function ortakoyCami() {
+  const g = new THREE.Group();
+  const parts = new Map();
+  const put = (geo, mat) => {
+    const q = geo.index ? geo.toNonIndexed() : geo;
+    if (q !== geo) geo.dispose();
+    (parts.get(mat) || parts.set(mat, []).get(mat)).push(q);
+    return q;
+  };
+  const B = (w, h, d, x, y, z, mat, ry = 0) => { const q = new THREE.BoxGeometry(w, h, d); if (ry) q.rotateY(ry); q.translate(x, y + h / 2, z); put(q, mat); };
+  const C = (r0, r1, h, x, y, z, mat, seg = 16) => { const q = new THREE.CylinderGeometry(r0, r1, h, seg); q.translate(x, y + h / 2, z); put(q, mat); };
+  const S = (r, x, y, z, mat, sy = 1, seg = 12) => { const q = new THREE.SphereGeometry(r, seg, Math.max(4, seg >> 1)); q.scale(1, sy, 1); q.translate(x, y, z); put(q, mat); };
+  const ST = M.floodStone, SD = M.stoneDark, LD = M.lead, GL = M.window, AU = M.gold;
+
+  // kemerli şekil: taban y0, genişlik w, toplam yükseklik h (üst yarım daire)
+  const arch = (w, h, y0 = 0, P = new THREE.Shape()) => { const r = w / 2; P.moveTo(-r, y0); P.lineTo(r, y0); P.lineTo(r, y0 + h - r); P.absarc(0, y0 + h - r, r, 0, Math.PI, false); P.lineTo(-r, y0); return P; };
+  // cephe çerçevesi: X cephe boyunca, Y yukarı, Z dışarı. side = [nx, nz, merkezX, merkezZ]
+  const onFace = (geo, side, x, y, z) => {
+    geo.translate(x, y, z);
+    geo.rotateY(Math.atan2(side[0], side[1]));
+    geo.translate(side[2], 0, side[3]);
+    return geo;
+  };
+  const fBox = (side, w, h, d, x, y, z, mat) => put(onFace(new THREE.BoxGeometry(w, h, d), side, x, y + h / 2, z), mat);
+  const fCyl = (side, r, h, x, y, z, mat, seg = 10) => put(onFace(new THREE.CylinderGeometry(r, r * 1.05, h, seg), side, x, y + h / 2, z), mat);
+  // kemerli pencere: cam + çıkıntılı söve + kayıt + denizlik + kilit taşı
+  const win = (side, x, y, w, h, opt = {}) => {
+    put(onFace(new THREE.ShapeGeometry(arch(w, h), 8), side, x, y, 0.03), GL);
+    const fr = arch(w + 0.42, h + 0.33, -0.12);
+    fr.holes.push(arch(w, h, 0, new THREE.Path()));
+    put(onFace(new THREE.ExtrudeGeometry(fr, { depth: 0.16, bevelEnabled: false, curveSegments: 8 }), side, x, y, 0), ST);
+    fBox(side, 0.07, h - w / 2, 0.07, x, y, 0.06, ST);
+    fBox(side, w, 0.07, 0.07, x, y + h - w / 2, 0.06, ST);
+    if (opt.mid) fBox(side, w, 0.06, 0.07, x, y + (h - w / 2) * 0.45, 0.06, ST);
+    fBox(side, w + 0.8, 0.16, 0.36, x, y - 0.16, 0.05, ST);
+    fBox(side, 0.36, 0.5, 0.26, x, y + h - 0.12, 0.05, ST);
+  };
+  // dikdörtgen pencere (kasr): söve + alınlık kornişi
+  const rwin = (side, x, y, w, h) => {
+    fBox(side, w, h, 0.05, x, y, 0.02, GL);
+    fBox(side, w + 0.36, 0.16, 0.18, x, y + h, 0.04, ST); fBox(side, w + 0.36, 0.14, 0.3, x, y - 0.14, 0.04, ST);
+    for (const s of [-1, 1]) fBox(side, 0.18, h, 0.16, x + s * (w / 2 + 0.09), y, 0.03, ST);
+    fBox(side, w + 0.7, 0.2, 0.34, x, y + h + 0.42, 0.04, ST); // alınlık
+    fBox(side, 0.07, h, 0.06, x, y, 0.05, ST);
+  };
+  // sütun: kaide + gövde + başlık
+  const column = (side, x, y0, h, z = 0.35, r = 0.32) => {
+    fBox(side, 0.9, 1.4, 0.9, x, y0, z - 0.1, ST);
+    fCyl(side, r, h - 2.0, x, y0 + 1.4, z, ST, 12);
+    fBox(side, 0.95, 0.6, 0.95, x, y0 + h - 0.6, z - 0.1, ST);
+  };
+
+  // ---- harim: dış ölçü 16 × 16 m, u ∈ [2, 18]
+  const HU = 10, HH = 12.5, W2 = 8;
+  B(17.2, 4.0, 17.2, HU, -3, 0, SD); // kaide
+  B(16, HH + 3, 16, HU, -3, 0, ST);
+  B(16.5, 0.32, 16.5, HU, 6.4, 0, ST); // kat silmesi
+  B(16.7, 0.55, 16.7, HU, HH, 0, ST); B(17.3, 0.35, 17.3, HU, HH + 0.55, 0, ST); // saçak kornişi
+  B(15.9, 0.2, 15.9, HU, HH + 0.9, 0, LD); // dam
+  const hallSides = [[1, 0, HU + W2, 0], [0, 1, HU, W2], [0, -1, HU, -W2], [-1, 0, HU - W2, 0]];
+  for (const sd of hallSides) {
+    const back = sd[0] === -1; // kasr tarafı: alt kısım kasrın içinde
+    if (!back) {
+      for (const x of [-4.3, 0, 4.3]) { win(sd, x, 1.6, 1.9, 4.0, { mid: true }); win(sd, x, 7.4, 1.7, 3.6); }
+      for (const x of [-2.15, 2.15]) column(sd, x, 0.6, HH - 0.6);
+      fBox(sd, 3.0, 0.9, 0.3, 0, 11.4, 0.05, ST); // kitabe panosu
+    }
+    // büyük kemer: kalkan duvarı + kemer silmesi + yelpaze pencere
+    const R = 6.2, y0 = HH + 0.9;
+    const tym = new THREE.Shape(); tym.moveTo(-R, 0); tym.absarc(0, 0, R, 0, Math.PI, false); tym.lineTo(-R, 0);
+    put(onFace(new THREE.ExtrudeGeometry(tym, { depth: 0.9, bevelEnabled: false, curveSegments: 20 }), sd, 0, y0, -0.9), ST);
+    const ring = new THREE.Shape(); ring.moveTo(-R - 0.7, 0); ring.absarc(0, 0, R + 0.7, Math.PI, 0, true); ring.lineTo(R, 0); ring.absarc(0, 0, R, 0, Math.PI, false); ring.lineTo(-R - 0.7, 0);
+    put(onFace(new THREE.ExtrudeGeometry(ring, { depth: 0.35, bevelEnabled: false, curveSegments: 20 }), sd, 0, y0, -0.1), ST);
+    const fan = new THREE.Shape(); const r2 = 4.4; fan.moveTo(-r2, 0); fan.absarc(0, 0, r2, 0, Math.PI, false); fan.lineTo(-r2, 0);
+    put(onFace(new THREE.ShapeGeometry(fan, 16), sd, 0, y0 + 0.35, 0.03), GL);
+    for (let i = 1; i < 6; i++) { const a = (i / 6) * Math.PI, q = new THREE.BoxGeometry(0.12, r2, 0.1); q.translate(0, r2 / 2, 0); q.rotateZ(a - Math.PI / 2); put(onFace(q, sd, 0, y0 + 0.35, 0.06), ST); }
+    const inner = new THREE.Shape(); inner.moveTo(2.0, 0); inner.absarc(0, 0, 2.0, 0, Math.PI, false); inner.lineTo(-1.88, 0); inner.absarc(0, 0, 1.88, Math.PI, 0, true); inner.lineTo(2.0, 0);
+    put(onFace(new THREE.ExtrudeGeometry(inner, { depth: 0.1, bevelEnabled: false, curveSegments: 12 }), sd, 0, y0 + 0.35, 0.04), ST);
+    fBox(sd, 2 * r2 + 0.4, 0.3, 0.3, 0, y0 + 0.1, 0.05, ST);
+  }
+  // köşe payeleri ve tepelerinde fenerli kuleler
+  for (const u of [HU - W2, HU + W2]) for (const v of [-W2, W2]) {
+    B(2.3, HH + 4, 2.3, u, -3, v, ST);
+    B(2.6, 0.45, 2.6, u, HH + 0.4, v, ST);
+    B(1.9, 5.2, 1.9, u, HH + 0.85, v, ST);
+    B(2.2, 0.35, 2.2, u, HH + 6.05, v, ST);
+    for (const [a, b] of [[1, 1], [1, -1], [-1, 1], [-1, -1]]) C(0.13, 0.13, 2.0, u + a * 0.62, HH + 6.4, v + b * 0.62, ST, 6);
+    C(1.0, 1.0, 0.3, u, HH + 8.4, v, ST, 12);
+    S(0.85, u, HH + 8.7, v, LD, 0.9, 12);
+    C(0.06, 0.06, 0.9, u, HH + 9.4, v, AU, 6);
+  }
+  // sağır kasnak + kubbe
+  const DY = HH + 0.9;
+  C(7.3, 7.4, 8.4, HU, DY, 0, ST, 32);
+  for (let i = 0; i < 16; i++) { const a = (i / 16) * Math.PI * 2; B(0.45, 2.2, 0.35, HU + Math.cos(a) * 7.38, DY + 5.8, Math.sin(a) * 7.38, ST, -a); }
+  C(7.75, 7.6, 0.45, HU, DY + 8.4, 0, ST, 32);
+  { const q = new THREE.SphereGeometry(7.15, 32, 12, 0, Math.PI * 2, 0, Math.PI / 2); q.scale(1, 0.96, 1); q.translate(HU, DY + 8.85, 0); put(q, LD); }
+  C(0.55, 0.75, 0.6, HU, DY + 8.85 + 6.85, 0, LD, 10);
+  C(0.07, 0.07, 2.6, HU, DY + 8.85 + 7.4, 0, AU, 6); S(0.32, HU, DY + 8.85 + 8.4, 0, AU, 1, 8);
+
+  // ---- hünkâr kasrı: iki kat, u ∈ [-12, 2], v ∈ [-14, 14]
+  const KU = -5, KL = 14, KW = 28, KH = 10.4;
+  B(KL + 0.8, 3.9, KW + 0.8, KU, -3, 0, SD);
+  B(KL, KH + 3, KW, KU, -3, 0, ST);
+  B(KL + 0.4, 0.3, KW + 0.4, KU, 5.0, 0, ST);
+  B(KL + 0.6, 0.45, KW + 0.6, KU, KH, 0, ST); B(KL + 1.0, 0.3, KW + 1.0, KU, KH + 0.45, 0, ST);
+  for (const s of [-1, 1]) { B(KL, 0.9, 0.35, KU, KH + 0.75, s * (KW / 2 - 0.2), ST); B(0.35, 0.9, KW, KU + s * (KL / 2 - 0.2), KH + 0.75, 0, ST); } // korkuluklu parapet
+  B(KL - 1.2, 1.1, KW - 1.2, KU, KH + 0.75, 0, LD); // basık kurşun çatı
+  const kN = [-1, 0, KU - KL / 2, 0], kL = [0, 1, KU, KW / 2], kR = [0, -1, KU, -KW / 2];
+  for (const x of [-11, -8, -5, 5, 8, 11]) { rwin(kN, x, 1.4, 1.3, 2.5); rwin(kN, x, 6.3, 1.3, 2.4); }
+  for (const sd of [kL, kR]) for (const x of [-4.5, -1.5, 1.5, 4.5]) { rwin(sd, x, 1.4, 1.3, 2.5); rwin(sd, x, 6.3, 1.3, 2.4); }
+  for (const sd of [kN, kL, kR]) for (const x of [-1, 1]) fBox(sd, 0.9, KH, 0.3, x * (sd === kN ? KW / 2 - 0.45 : KL / 2 - 0.45), 0, 0.05, ST); // köşe pilastrları
+  // taçkapı (giriş) — kasrın kuzey cephesinde
+  win(kN, 0, 0, 2.6, 4.8);
+  for (const x of [-2.4, -1.5, 1.5, 2.4]) column(kN, x, 0, 6.0, 0.45, 0.28);
+  fBox(kN, 6.2, 0.5, 1.0, 0, 6.0, 0.25, ST);
+  { const t = new THREE.Shape(); t.moveTo(-3.2, 0); t.lineTo(3.2, 0); t.lineTo(0, 1.5); t.lineTo(-3.2, 0); put(onFace(new THREE.ExtrudeGeometry(t, { depth: 0.9, bevelEnabled: false }), kN, 0, 6.5, -0.15), ST); }
+  B(3.2, 0.18, 7.0, KU - KL / 2 - 1.2, -0.05, 0, SD); B(2.2, 0.18, 6.0, KU - KL / 2 - 0.9, 0.13, 0, SD); // basamaklar
+
+  // ---- minareler: kasrın harime bitiştiği köşelerde
+  for (const v of [-10.6, 10.6]) {
+    const u = 0.4;
+    B(2.7, KH + 5.4, 2.7, u, -3, v, ST);
+    B(3.0, 0.4, 3.0, u, KH + 2.4, v, ST);
+    C(1.25, 1.25, 1.1, u, KH + 2.8, v, ST, 16);
+    C(0.98, 1.08, 15.5, u, KH + 3.9, v, ST, 16);
+    for (let i = 0; i < 16; i++) { const a = (i / 16) * Math.PI * 2; B(0.12, 15.0, 0.12, u + Math.cos(a) * 1.04, KH + 4.1, v + Math.sin(a) * 1.04, ST, -a); } // yivler
+    const sy = KH + 19.4;
+    C(1.85, 1.1, 1.3, u, sy - 1.3, v, ST, 16); // şerefe altı mukarnas yerine kademeli konsol
+    C(1.9, 1.9, 0.2, u, sy, v, ST, 16);
+    for (let i = 0; i < 20; i++) { const a = (i / 20) * Math.PI * 2; C(0.06, 0.06, 0.85, u + Math.cos(a) * 1.78, sy + 0.2, v + Math.sin(a) * 1.78, ST, 5); }
+    C(1.85, 1.85, 0.12, u, sy + 1.05, v, ST, 16);
+    C(0.82, 0.86, 4.6, u, sy, v, ST, 14);
+    C(1.0, 1.0, 0.3, u, sy + 4.6, v, ST, 14);
+    { const q = new THREE.ConeGeometry(0.98, 5.0, 14); q.translate(u, sy + 4.9 + 2.5, v); put(q, LD); }
+    C(0.05, 0.05, 1.6, u, sy + 9.9, v, AU, 6); S(0.2, u, sy + 10.9, v, AU, 1, 8);
+  }
+
+  for (const [mat, list] of parts) {
+    const geo = mergeGeometries(list, false);
+    list.forEach((q) => q.dispose());
+    const m = new THREE.Mesh(geo, mat);
+    m.castShadow = true; m.receiveShadow = true;
+    g.add(m);
+  }
   return g;
 }
 
@@ -531,6 +688,7 @@ export const LANDMARKS = [
     foot: [[-13, 13, -13, 13, 26]],
     alwaysMount: true, // Boğaz'da her zaman görünür!
   },
+  { id: 'ortakoycami', name: 'Ortaköy Camii', subtitle: '1854 · Büyük Mecidiye Camii', x: 4202.1, z: -4632, ang: 0.896, build: ortakoyCami, clear: [-21, 21, -18, 18], foot: [[0.9, 19.1, -9.1, 9.1, 28], [-12, 2, -14, 14, 11.5]], alwaysMount: false, pad: 1.6, orbit: 110 },
   { id: '15temmuz', name: '15 Temmuz Şehitler Köprüsü', subtitle: '1973 · Boğaz’ın ilk köprüsü', x: 4839.1, z: -4433.7, ang: 0.9009, build: bogazici, clear: [0, 0, 0, 0], foot: [], alwaysMount: true, orbit: 620 },
   { id: 'fsm', name: 'Fatih Sultan Mehmet Köprüsü', subtitle: '1988 · Hisarüstü–Kavacık', x: 7087.5, z: -9498.5, ang: -0.0601, build: fsm, clear: [0, 0, 0, 0], foot: [], alwaysMount: true, orbit: 620 },
   { id: 'yss', name: 'Yavuz Sultan Selim Köprüsü', subtitle: '2016 · Garipçe–Poyrazköy', x: 11337.7, z: -21858.5, ang: 0.5399, build: yss, clear: [0, 0, 0, 0], foot: [], alwaysMount: true, orbit: 780 },

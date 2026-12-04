@@ -26,6 +26,7 @@ Kaynak veriler (`.cache/`) depoda yoktur; oyunu çalıştırmak için gerekmez.
 
 - Harita: © OpenStreetMap katkıda bulunanlar (ODbL)
 - Ek binalar: Microsoft Building Footprints (ODbL)
+- Bina yükseklik düzeltmesi: GHSL GHS-BUILT-H R2023A, Avrupa Komisyonu Ortak Araştırma Merkezi (CC BY 4.0) — `scripts/ghsl-factors.py` → `public/tiles/ghsl.bin`
 - Yükseklik: AWS Terrain Tiles (Terrarium)
 - Araç/tekne modelleri ve gölgelendirici uyarlamaları: [Earth Online](https://github.com/duolahypercho/earthonline) (Apache-2.0), bkz. `public/models/LICENSE-earthonline.txt` ve `NOTICE-earthonline.txt`
 - İnsan modelleri: Microsoft Rocketbox (MIT), bkz. `public/people/LICENSE-rocketbox.md`

@@ -5,7 +5,7 @@ import { buildMosques } from './mosques.js';
 import { CATALOG, pickType, boatModels } from './vehicleModels.js';
 import { vehicleGeometries } from './vehicles.js';
 import { createFarCity } from './farCity.js';
-import { createSquareKit, fillOpenAreas, themeAt } from './squares.js';
+import { createSquareKit, fillOpenAreas, themeAt, SQUARE_ZONES, zoneAt } from './squares.js';
 import { G, facadeMaterial, roadMaterial, paverMaterial, terrainMaterial, roofMaterial, masonryMaterial } from './gfx/materials.js';
 
 const TILE = 500;
@@ -153,7 +153,37 @@ function buildPropGeometries() {
   return { pole, lampHead, trunk, crown, crownFar, cypress, pine };
 }
 
+// Karo klasörü. Geliştirme modunda ?tiles=<klasör> ile başka bir karo seti denenebilir (ör. tiles-ghsl).
+const TILE_DIR = (import.meta.env.DEV && /^[a-z0-9-]+$/i.test(new URLSearchParams(location.search).get('tiles') || '') && new URLSearchParams(location.search).get('tiles')) || 'tiles';
+const TILE_BASE = `${import.meta.env.BASE_URL}${TILE_DIR}/`;
+
+// ---- GHSL yükseklik düzeltmesi (0.9d) ----
+// Binaların ~%93'ünün yüksekliği tahmin. scripts/ghsl-factors.py her 100 m kare için bir oran üretir (ghsl.bin):
+// o karedeki tahmini-yükseklikli konut binaları uydudan ölçülen ortalama bina yüksekliğine (GHSL) doğru çekilir.
+// Dosya yoksa ya da ?ghsl=0 ise düzeltme yapılmaz.
+let ghsl = null;
+async function loadGhsl(base) {
+  if (import.meta.env.DEV && new URLSearchParams(location.search).get('ghsl') === '0') return;
+  try {
+    const meta = await (await fetch(`${base}ghsl.json`)).json();
+    const data = new Uint8Array(await (await fetch(`${base}ghsl.bin`)).arrayBuffer());
+    if (data.length === meta.w * meta.h) ghsl = { ...meta, data };
+  } catch { /* yoksa düzeltme yok */ }
+}
+// scripts/ghsl-factors.py'deki adjustable() ile aynı kural: konut/tarihi doku (stil 0/1), < 36 m, OSM kat bilgisinden gelmemiş
+export function ghslHeight(style, h, x, z) {
+  if (!ghsl || (style !== 0 && style !== 1) || h >= 36) return h;
+  const k = (h - 0.9) / 3.15;
+  if (k >= 1 && Math.abs(k - Math.round(k)) < 0.02) return h;
+  const cx = Math.floor((x - ghsl.x0) / ghsl.cell), cz = Math.floor((z - ghsl.z0) / ghsl.cell);
+  if (cx < 0 || cz < 0 || cx >= ghsl.w || cz >= ghsl.h) return h;
+  return Math.max(3.2, h * ghsl.data[cz * ghsl.w + cx] / ghsl.scale);
+}
+
 export function createWorld(scene, textures, waterMat, treeKit) {
+  // gerçekçi grafik pilotu bölgesi (gölgelendiricilerde fotoğraf tabanlı malzemeler yalnızca burada)
+  const pilot = SQUARE_ZONES.find((q) => q.pilot);
+  if (pilot) G.uPilot.value.set(pilot.x0, pilot.z0, pilot.x1, pilot.z1);
   const LOAD_R = 2; // 5×5 detaylı karo; ötesi farCity
   const N = 49, CELLS = 48, CELL = TILE / CELLS;
 
@@ -179,6 +209,8 @@ export function createWorld(scene, textures, waterMat, treeKit) {
   const facadeMat = facadeMaterial();
   const roofTileMat = roofMaterial(std({ map: textures.roofTileTex, side: THREE.DoubleSide }), 'tile');
   const roofFlatMat = roofMaterial(std({ map: textures.roofFlatTex }), 'flat');
+  const roofDetMat = std({ roughness: 0.6, metalness: 0.15, side: THREE.DoubleSide }); // çatı eklentileri (0.9c)
+  const facadeDetMat = masonryMaterial(std({ roughness: 0.82 }), 0, 0, 0.55); // pilot: korniş, silme, denizlik, pervaz (taş/sıva)
   const terrainMat = terrainMaterial(std({ map: textures.groundTex, roughness: 0.96, metalness: 0 }));
   const po = (f) => ({ polygonOffset: true, polygonOffsetFactor: f, polygonOffsetUnits: f });
   const asphaltMat = roadMaterial(std({ map: textures.roadAsphalt, roughness: 0.9, ...po(-2) }));
@@ -216,9 +248,9 @@ export function createWorld(scene, textures, waterMat, treeKit) {
   // Parça küçüldükçe gölge azalır ama çizim çağrısı artar: 250 m dengeli (en fazla 36)
   const BALC_CELL = 250;
   const Q_WORLD = {
-    high: { balcR: Infinity, balcShadowR: 200, parkR: Infinity, lampDd: 2, sqDd: 1 },
-    medium: { balcR: 280, balcShadowR: 0, parkR: 480, lampDd: 1, sqDd: 1 },
-    low: { balcR: 160, balcShadowR: 0, parkR: 300, lampDd: 1, sqDd: 0 },
+    high: { balcR: Infinity, balcShadowR: 200, parkR: Infinity, lampDd: 2, sqDd: 1, roofDd: 1 },
+    medium: { balcR: 280, balcShadowR: 0, parkR: 480, lampDd: 1, sqDd: 1, roofDd: 1 },
+    low: { balcR: 160, balcShadowR: 0, parkR: 300, lampDd: 1, sqDd: 0, roofDd: 0 },
   };
   let quality = 'high';
   let lastPos = [0, 0];
@@ -641,7 +673,8 @@ export function createWorld(scene, textures, waterMat, treeKit) {
     const wb = new Buf(), pas = new Buf(false);
     wb.f = [];
     d.balc = [];
-    const tileR = new Buf(), flatR = new Buf();
+    const tileR = new Buf(), flatR = new Buf(), rd = new Buf(false);
+    const fd = new Buf(false), sg = new Buf(); // pilot: 3D cephe detayları ve tabelalar
     d.bl = [];
     let cnt = 0;
     for (const b of d.b || []) {
@@ -660,7 +693,7 @@ export function createWorld(scene, textures, waterMat, treeKit) {
         p = q;
       }
       ar = Math.abs(ar) / 2;
-      const y = b.y / 10, h = b.h / 10, top = y + h;
+      const y = b.y / 10, h = ghslHeight(b.s, b.h / 10, mx, mz), top = y + h;
       const r = sRand(p[0], p[1]), r2 = sRand(p[1], p[0] + 3.3), r3 = sRand(mx, mz);
       // Karo stilini (0..4) yükseklik, taban alanı ve konuma göre 9 İstanbul mimari stiline (0..8) dağıt
       let st = b.s;
@@ -694,6 +727,9 @@ export function createWorld(scene, textures, waterMat, treeKit) {
         for (const sd of [1, -1]) pas.quad(P(A, sd, -0.6), P(B, sd, -0.6), P(B, sd, PASS_H), P(A, sd, PASS_H), cConcD);
         pas.quad(P(A, 1, PASS_H), P(B, 1, PASS_H), P(B, -1, PASS_H), P(A, -1, PASS_H), cConcD);
       }
+      // gerçekçi grafik pilotu bölgesine değen bina (gölgelendirici piksel konumuna baktığı için merkez yetmez)
+      let pilotB = false;
+      for (let i = 0; i < n && !pilotB; i++) pilotB = !!zoneAt(p[i * 2], p[i * 2 + 1])?.pilot;
       const wallRing = (ring, outward) => {
         const m = ring.length / 2;
         for (let i = 0; i < m; i++) {
@@ -732,6 +768,7 @@ export function createWorld(scene, textures, waterMat, treeKit) {
           w(y - 5, y, -1.6, -0.0005);
           w(y, y + gh, 0.0005, 0.9995);
           if (floors) w(y + gh, top, 1.0005, 1 + floors - 0.0005);
+          if (outward && pilotB) facadeDetails(fd, sg, { ax, az, bx, bz, len, cols, u0, y, gh, fh, floors, st, seed, top, wallC });
           // balkonlar: gölgelendiricideki "mod(kolon+tohum,4)==1" ile aynı kolonlar (klasik ve 70'ler apartman)
           if (outward && (st === 1 || st === 6) && floors >= 2 && cols >= 2 && len > 6.4 && d.balc.length < 2600) {
             for (let c = 0; c < cols; c++) {
@@ -756,7 +793,10 @@ export function createWorld(scene, textures, waterMat, treeKit) {
       const pitchProb = st === 5 ? 0.92 : st === 0 ? 0.78 : st === 3 ? 0.62 : st === 8 ? 0.58 : st === 1 ? (h < 16 ? 0.55 : 0.35) : st === 6 ? 0.30 : st === 7 ? 0.15 : st === 4 ? 0.18 : 0;
       const pitched = h < 30 && st !== 2 && !holes.length && r3 < pitchProb;
       const roofC = TILES_RED[Math.floor(r * TILES_RED.length)].clone().multiplyScalar(0.88 + 0.22 * r3);
-      if (!(pitched && hipRoof(tileR, p, n, ar, top, roofC))) {
+      const rr = (k) => sRand(mx + k * 1.37, mz - k * 2.11); // bina başına sabit rastgele
+      const hip = pitched && hipRoof(tileR, p, n, ar, top, roofC);
+      if (hip) pitchedRoofDetails(rd, hip, rr);
+      else {
         const contour = [];
         for (let i = 0; i < n; i++) contour.push(new THREE.Vector2(p[i * 2], p[i * 2 + 1]));
         const hv = holes.map((q) => { const o = []; for (let i = 0; i < q.length; i += 2) o.push(new THREE.Vector2(q[i], q[i + 1])); return o.reverse(); });
@@ -773,12 +813,19 @@ export function createWorld(scene, textures, waterMat, treeKit) {
           flatR.box(mx, mz, ux, uz, 1.5, 1.2, top, top + 2.1, wallC, flatC);
           if (r2 > 0.5) flatR.box(mx + ux * 3 * (r - 0.5), mz + uz * 3 * (r - 0.5) + 1.8, ux, uz, 0.5, 0.5, top, top + 1.1, cCurb);
         }
+        if (!holes.length && n <= 40) flatRoofDetails(rd, p, n, mx, mz, ar, h, st, top, wallC, rr);
       }
       addPoly(d, p, top);
       d.bl.push(p);
     }
     out.push(wb.mesh(facadeMat, true), pas.mesh(structMat, true));
     out.push(tileR.mesh(roofTileMat, true), flatR.mesh(roofFlatMat, true));
+    d.roofDet = rd.mesh(roofDetMat, false);
+    if (d.roofDet) { d.roofDet.userData.roofDet = true; out.push(d.roofDet); }
+    // pilot: 3D cephe detayları (gölge düşürür) ve tabelalar
+    const fdm = fd.mesh(facadeDetMat, true), sgm = sg.i.length ? sg.mesh(getSignMat(), false) : null;
+    if (fdm) out.push(fdm);
+    if (sgm) { sgm.userData.signs = true; out.push(sgm); }
   }
   function hipRoof(buf, p, n, ar, top, col) {
     if (n > 12 || ar > 900 || ar < 20) return false;
@@ -798,6 +845,7 @@ export function createWorld(scene, textures, waterMat, treeKit) {
     if (v1 - v0 > u1 - u0) { [ux, uz] = [-uz, ux]; [u0, u1, v0, v1] = [v0, v1, -u1, -u0]; }
     const o = 0.4; u0 -= o; u1 += o; v0 -= o; v1 += o;
     const vm = (v0 + v1) / 2, hv = (v1 - v0) / 2, rh = clamp(hv * 0.5, 1.1, 3.4), inset = Math.min(hv * 0.95, (u1 - u0) / 2 - 0.05);
+    const info = { ux, uz, u0, u1, vm, hv, rh, top }; // çatı eklentileri (baca, anten) için
     const P = (u, v, y) => [u * ux - v * uz, y, u * uz + v * ux];
     const y0 = top - 0.05;
     const A = P(u0, v0, y0), B = P(u1, v0, y0), Cc = P(u1, v1, y0), D = P(u0, v1, y0), R1 = P(u0 + inset, vm, top + rh), R2 = P(u1 - inset, vm, top + rh);
@@ -806,7 +854,221 @@ export function createWorld(scene, textures, waterMat, treeKit) {
     buf.quad(Cc, R2, R1, D, col, [0, 0, I, sl, W - I, sl, W, 0]);
     buf.tri(D, R1, A, col, [0, 0, V / 2, sl, V, 0]);
     buf.tri(B, R2, Cc, col, [0, 0, V / 2, sl, V, 0]);
-    return true;
+    return info;
+  }
+
+  // ---------- Çatı eklentileri (0.9c): parapet, klima, su deposu, uydu anteni, güneş enerjili şofben, baca ----------
+  // Hepsi karo başına tek birleşik nesne (çizim çağrısı artmaz), yalnızca yakın 3×3 karoda görünür, gölge düşürmez.
+  const cAC = C(0xe2e0da), cACdark = C(0x3a3d42), cDish = C(0xe9e8e4), cMetal = C(0x8d9196), cSolar = C(0x1f3550), cChim = C(0x8a4f3c);
+  const TANKS = [0xe8e6e0, 0x2f5d8a, 0x2b2c2e, 0xb9bdc1, 0x3f78b0].map(C);
+  // n kenarlı dik prizma (su deposu)
+  function prism(buf, x, z, r, y0, y1, sides, col) {
+    for (let i = 0; i < sides; i++) {
+      const a0 = (i / sides) * Math.PI * 2, a1 = ((i + 1) / sides) * Math.PI * 2;
+      const A = [x + Math.cos(a0) * r, y0, z + Math.sin(a0) * r], B = [x + Math.cos(a1) * r, y0, z + Math.sin(a1) * r];
+      buf.quad(A, [A[0], y1, A[2]], [B[0], y1, B[2]], B, col);
+      buf.tri([x, y1, z], [B[0], y1, B[2]], [A[0], y1, A[2]], col);
+    }
+  }
+  // eğik disk (uydu anteni): merkez c, bakış yönü (nx,ny,nz)
+  function disk(buf, c, nx, ny, nz, r, col) {
+    const l = Math.hypot(nx, ny, nz); nx /= l; ny /= l; nz /= l;
+    let ax = -nz, az = nx; const al = Math.hypot(ax, az) || 1; ax /= al; az /= al; // yatay eksen
+    const bx = ny * az, by = nz * ax - nx * az, bz = -ny * ax; // ikinci eksen
+    const S = 8, rim = [], back = [c[0] - nx * 0.12, c[1] - ny * 0.12, c[2] - nz * 0.12];
+    for (let i = 0; i < S; i++) { const t = (i / S) * Math.PI * 2, cs = Math.cos(t) * r, sn = Math.sin(t) * r; rim.push([c[0] + ax * cs + bx * sn, c[1] + by * sn, c[2] + az * cs + bz * sn]); }
+    for (let i = 0; i < S; i++) { const a = rim[i], b = rim[(i + 1) % S]; buf.tri(back, a, b, col); buf.tri(back, b, a, col); }
+  }
+  // poligon içinde, kenarlardan en az m metre içeride rastgele nokta (bulamazsa null)
+  function roofSpot(p, mx, mz, rad, seed, m) {
+    for (let k = 0; k < 7; k++) {
+      const a = sRand(seed + k * 3.1, mz) * Math.PI * 2, d = Math.sqrt(sRand(mx, seed + k * 7.7)) * rad;
+      const x = mx + Math.cos(a) * d, z = mz + Math.sin(a) * d;
+      if (inPoly(x, z, p) && inPoly(x + m, z, p) && inPoly(x - m, z, p) && inPoly(x, z + m, p) && inPoly(x, z - m, p)) return [x, z];
+    }
+    return null;
+  }
+  function flatRoofDetails(rd, p, n, mx, mz, ar, h, st, top, wallC, rr) {
+    const L0 = Math.hypot(p[2] - p[0], p[3] - p[1]) || 1, ux = (p[2] - p[0]) / L0, uz = (p[3] - p[1]) / L0;
+    let rad = 0; for (let i = 0; i < n; i++) rad = Math.max(rad, Math.hypot(p[i * 2] - mx, p[i * 2 + 1] - mz));
+    rad *= 0.75;
+    // parapet: dış yüz duvarla aynı düzlemde, iç yüz 0,2 m içeride, üstte başlık
+    const parP = st === 8 ? 0.35 : st === 3 ? 0.6 : 0.88;
+    if (h >= 6 && rr(1) < parP) {
+      const ph = st === 2 || st === 7 ? 1.1 : 0.9, t = 0.2, pc = wallC.clone().multiplyScalar(0.92);
+      for (let i = 0; i < n; i++) {
+        const j = (i + 1) % n, ax = p[i * 2], az = p[i * 2 + 1], bx = p[j * 2], bz = p[j * 2 + 1], L = Math.hypot(bx - ax, bz - az);
+        if (L < 0.5) continue;
+        const ix = -(bz - az) / L * t, iz = (bx - ax) / L * t; // içeri
+        rd.quad([ax, top, az], [ax, top + ph, az], [bx, top + ph, bz], [bx, top, bz], pc);
+        rd.quad([bx + ix, top, bz + iz], [bx + ix, top + ph, bz + iz], [ax + ix, top + ph, az + iz], [ax + ix, top, az + iz], pc);
+        rd.quad([ax, top + ph, az], [ax + ix, top + ph, az + iz], [bx + ix, top + ph, bz + iz], [bx, top + ph, bz], cCurb);
+      }
+    }
+    if (ar < 40) return;
+    // klima dış üniteleri (beyaz kasa, koyu fan yüzü)
+    const nAC = ar < 120 ? 1 + Math.floor(rr(2) * 2) : 2 + Math.floor(rr(2) * 4);
+    for (let k = 0; k < nAC; k++) {
+      const s = roofSpot(p, mx, mz, rad, 11 + k, 1.0);
+      if (!s) continue;
+      rd.box(s[0], s[1], ux, uz, 0.43, 0.17, top, top + 0.62, cAC);
+      rd.box(s[0] + uz * 0.18, s[1] - ux * 0.18, ux, uz, 0.24, 0.01, top + 0.12, top + 0.5, cACdark);
+    }
+    // su depoları (çoğu bina), ayaklı kaide üstünde
+    const nT = rr(3) < 0.75 ? 1 + Math.floor(rr(4) * (ar > 200 ? 3 : 2)) : 0;
+    for (let k = 0; k < nT; k++) {
+      const s = roofSpot(p, mx, mz, rad, 31 + k, 1.3);
+      if (!s) continue;
+      const r0 = 0.5 + rr(5 + k) * 0.25, th = 1.0 + rr(6 + k) * 0.6;
+      rd.box(s[0], s[1], ux, uz, r0 * 0.9, r0 * 0.9, top, top + 0.3, cMetal);
+      prism(rd, s[0], s[1], r0, top + 0.3, top + 0.3 + th, 8, TANKS[Math.floor(rr(7 + k) * TANKS.length)]);
+    }
+    // güneş enerjili şofben (apartman/gecekondu): güneye (+z) eğik panel + üstünde yatay depo
+    if ((st === 1 || st === 6 || st === 8) && h < 26 && rr(8) < 0.3) {
+      const s = roofSpot(p, mx, mz, rad, 51, 1.6);
+      if (s) {
+        const [x, z] = s, y = top + 0.25, w = 1.0, dz = 0.75, rise = 0.9;
+        rd.quad([x - w, y, z + dz], [x - w, y + rise, z - dz], [x + w, y + rise, z - dz], [x + w, y, z + dz], cMetal); // arka (kuzey)
+        rd.quad([x + w, y, z + dz], [x + w, y + rise, z - dz], [x - w, y + rise, z - dz], [x - w, y, z + dz], cSolar); // panel yüzü (güney, yukarı)
+        rd.box(x, z - dz - 0.25, 1, 0, w * 1.05, 0.26, y + rise - 0.05, y + rise + 0.45, cAC);
+        rd.box(x - w * 0.8, z - dz, 1, 0, 0.05, 0.05, top, y + rise, cMetal);
+        rd.box(x + w * 0.8, z - dz, 1, 0, 0.05, 0.05, top, y + rise, cMetal);
+      }
+    }
+    // uydu antenleri: güneye, 35° yukarı
+    const nD = rr(9) < 0.65 ? 1 + Math.floor(rr(10) * (ar > 250 ? 3 : 2)) : 0;
+    for (let k = 0; k < nD; k++) {
+      const s = roofSpot(p, mx, mz, rad, 71 + k, 0.6);
+      if (!s) continue;
+      rd.box(s[0], s[1], 1, 0, 0.03, 0.03, top, top + 0.85, cMetal);
+      disk(rd, [s[0], top + 0.95, s[1] + 0.05], (rr(11 + k) - 0.5) * 0.6, 0.57, 0.82, 0.36 + rr(12 + k) * 0.1, cDish);
+    }
+  }
+  // ---------- Gerçekçi grafik pilotu: cephe derinliği (0.9e adım 3) ----------
+  // Gölgelendiricinin (materials.js FACADE_MAIN) pencere yerleşimi JS'te kopyalanır; 3D denizlik/pervaz boyalı pencerelerle hizalanır.
+  // gh(): GLSL'deki hash'in 32 bit kopyası (GPU ile birkaç sınır değer dışında aynı sonucu verir).
+  const f32 = Math.fround;
+  function ghF(x, y) {
+    let px = f32(f32(x) * f32(123.34)), py = f32(f32(y) * f32(456.21));
+    px = f32(px - Math.floor(px)); py = f32(py - Math.floor(py));
+    const dd = f32(f32(px * f32(px + f32(45.32))) + f32(py * f32(py + f32(45.32))));
+    px = f32(px + dd); py = f32(py + dd);
+    const v = f32(px * py);
+    return v - Math.floor(v);
+  }
+  // Pilot bölgesinde gölgelendirici dükkân/pencere tipi kararlarını bu tam sayı formülleriyle verir (materials.js ile aynı):
+  // değerler (k+0,5)/13, eşik değerlerinden uzak, GPU ile birebir aynı.
+  const frac = (v) => v - Math.floor(v);
+  const pilotBh3 = (seed) => frac((Math.floor(seed * 256) * 7 + 0.5) / 13);
+  const pilotCid = (seed, cx) => frac((cx * 5 + Math.floor(seed * 256) * 3 + 0.5) / 13);
+  // pencere dikdörtgeni [lo.x, lo.y, hi.x, hi.y, tür] (tür: 0 pencere, 1 balkon kapısı); yoksa null. Üst katlar (gölgelendiricideki dallarla aynı).
+  function upperWindow(st, seed, cx, bh2) {
+    const cid = pilotCid(seed, cx);
+    const ph = (((cx + Math.floor(seed * 4)) % 4) + 4) % 4;
+    if (st === 0) { const ww = 0.18 + 0.06 * bh2; return [0.5 - ww, 0.16, 0.5 + ww, 0.80, 0]; }
+    if (st === 1) return ph === 1 ? [0.10, 0.03, 0.90, 0.76, 1] : cid < 0.16 ? [0.36, 0.48, 0.64, 0.74, 0] : [0.17, 0.30, 0.83, 0.76, 0];
+    if (st === 3) return [0.33, 0.14, 0.67, 0.80, 0];
+    if (st === 5) return [0.24, 0.14, 0.76, 0.84, 0];
+    if (st === 6) return ph === 1 ? [0.08, 0.04, 0.92, 0.78, 1] : [0.06, 0.32, 0.94, 0.76, 0];
+    if (st === 7) return [0.12, 0.10, 0.88, 0.82, 0];
+    if (st === 8) { if (cid <= 0.18) return null; const sx = (cid - 0.5) * 0.10; return [0.26 + sx, 0.32, 0.74 + sx, 0.72, 0]; }
+    return null;
+  }
+  // zemin kat dükkân mı (gölgelendiricideki bina başına eşikler)
+  function groundShop(st, bh3, seed, cx) {
+    if (st === 0) return bh3 < 0.56;
+    if (st === 1) return bh3 < 0.48;
+    if (st === 6) return bh3 < 0.52;
+    if (st === 7) return bh3 < 0.60;
+    if (st === 5) return pilotCid(seed, cx) >= 0.28 && bh3 < 0.30;
+    return false;
+  }
+  // Tabela atlası: 16 genel İstanbul esnafı (marka yok), 2×8 hücre, her biri 1024×224
+  const SIGNS = [
+    ['KUMPİR', '#7a1c14', '#f5e9d6'], ['WAFFLE', '#3b2414', '#f2d38a'], ['ECZANE', '#b3131b', '#ffffff'], ['ÇAY BAHÇESİ', '#1f4d32', '#f1ead8'],
+    ['BALIK EKMEK', '#123a5c', '#f4f1e8'], ['KUYUMCU', '#1b1b1d', '#d9b45a'], ['BÜFE', '#c9a227', '#1e1a14'], ['TEKEL BAYİİ', '#202833', '#e8e3d6'],
+    ['BERBER', '#f0ebe0', '#8a1c1c'], ['FIRIN', '#6b3a17', '#f6e7c8'], ['LOKANTA', '#5a1f24', '#f3e6cf'], ['KAFE', '#2c2c2e', '#f2efe8'],
+    ['TATLICI', '#7d2a5a', '#fbeef4'], ['HEDİYELİK EŞYA', '#0f5257', '#f3efe6'], ['MARKET', '#1d5a2b', '#ffffff'], ['DÖNER', '#8c2a10', '#fff3dc'],
+  ];
+  let signMat = null;
+  function getSignMat() {
+    if (signMat) return signMat;
+    const W = 1024, H = 224, cv = document.createElement('canvas'); cv.width = 2 * W; cv.height = 8 * H;
+    const g = cv.getContext('2d');
+    SIGNS.forEach(([txt, bg, fg], k) => {
+      const x = (k % 2) * W, y = Math.floor(k / 2) * H;
+      g.fillStyle = bg; g.fillRect(x, y, W, H);
+      g.strokeStyle = 'rgba(255,255,255,0.25)'; g.lineWidth = 6; g.strokeRect(x + 10, y + 10, W - 20, H - 20);
+      g.fillStyle = fg; g.textAlign = 'center'; g.textBaseline = 'middle';
+      let fs = 132; g.font = `bold ${fs}px "Segoe UI", Arial, sans-serif`;
+      while (g.measureText(txt).width > W - 90 && fs > 60) { fs -= 6; g.font = `bold ${fs}px "Segoe UI", Arial, sans-serif`; }
+      g.fillText(txt, x + W / 2, y + H / 2 + 6);
+    });
+    const tex = new THREE.CanvasTexture(cv);
+    tex.colorSpace = THREE.SRGBColorSpace; tex.anisotropy = 8;
+    signMat = new THREE.MeshStandardMaterial({ map: tex, emissiveMap: tex, emissive: 0xffffff, emissiveIntensity: 0.04, roughness: 0.45, metalness: 0.05 });
+    return signMat;
+  }
+  const signUV = (k) => { const c = k % 2, r = Math.floor(k / 2); return [c * 0.5, 1 - (r + 1) / 8, c * 0.5 + 0.5, 1 - r / 8]; };
+  const cTrimStone = C(0xcfc5b2), cTrimDark = C(0x5a4636), cSignBody = C(0x26272a);
+  // Bir dış duvar kenarı için 3D cephe detayları
+  function facadeDetails(fd, sg, e) {
+    const { ax, az, bx, bz, len, cols, u0, y, gh, fh, floors, st, seed, top, wallC } = e;
+    if (st === 2 || st === 4 || len < 1.2) return;
+    const ex = (bx - ax) / len, ez = (bz - az) / len, nx = ez, nz = -ex; // dışa normal
+    const at = (t, off) => [ax + ex * t + nx * off, az + ez * t + nz * off];
+    // kenar boyunca, duvardan dışa 'dep' çıkıntılı kutu: [t0,t1] × [y0,y1]
+    const slab = (t0, t1, y0, y1, dep, col) => { const [cx, cz] = at((t0 + t1) / 2, dep / 2); fd.box(cx, cz, ex, ez, (t1 - t0) / 2, dep / 2, y0, y1, col); };
+    const trim = st === 0 || st === 3 ? cTrimStone : st === 5 ? (seed > 0.5 ? cTrimDark : C(0xd8d1c2)) : wallC.clone().lerp(C(0xe2ddd2), 0.45);
+    // saçak kornişi (modern rezidans hariç): iki kademe
+    if (st !== 7) { slab(-0.18, len + 0.18, top - 0.42, top - 0.22, 0.16, trim); slab(-0.34, len + 0.34, top - 0.22, top + 0.03, 0.32, trim); }
+    // kat silmeleri: tarihi kâgir, taş, ahşap
+    if (st === 0 || st === 3 || st === 5) for (let f = 0; f < floors; f++) { const yl = y + gh + f * fh; slab(0, len, yl - 0.09, yl + 0.07, 0.07, trim); }
+    if (cols < 1) return;
+    const cw = len / cols, bh2 = ghF(f32(seed * f32(37.3)), 8.2), bh3 = pilotBh3(seed); // bh2 yalnız pencere genişliği (sürekli, küçük fark önemsiz)
+    // üst kat pencereleri: denizlik + pervaz (+ tarihi binada alınlık)
+    for (let f = 1; f <= floors; f++) {
+      const by = y + gh + (f - 1) * fh;
+      for (let c = 0; c < cols; c++) {
+        const wnd = upperWindow(st, seed, u0 + c, bh2);
+        if (!wnd) continue;
+        const t0 = (c + wnd[0]) * cw, t1 = (c + wnd[2]) * cw, yb = by + wnd[1] * fh, yt = by + wnd[3] * fh;
+        if (wnd[4] === 0) slab(t0 - 0.16, t1 + 0.16, yb - 0.12, yb - 0.01, 0.13, trim); // denizlik
+        if (st === 0 || st === 1 || st === 5 || st === 3) { // pervaz
+          slab(t0 - 0.10, t0, yb, yt, 0.045, trim); slab(t1, t1 + 0.10, yb, yt, 0.045, trim);
+          slab(t0 - 0.10, t1 + 0.10, yt, yt + 0.10, 0.045, trim);
+        }
+        if (st === 0) slab(t0 - 0.2, t1 + 0.2, yt + 0.10, yt + 0.24, 0.11, trim); // alınlık
+      }
+    }
+    // zemin kat dükkân tabelaları (okunur Türkçe yazı)
+    for (let c = 0; c < cols; c++) {
+      if (!groundShop(st, bh3, seed, u0 + c)) continue;
+      const t0 = (c + 0.02) * cw, t1 = (c + 0.98) * cw, y0 = y + gh * 0.72, y1 = y + gh * 0.94, dep = 0.09;
+      slab(t0, t1, y0, y1, dep - 0.005, cSignBody);
+      const sid = Math.floor((u0 + c) * 0.5 + seed * 7), k = Math.floor(sRand(sid * 3.7 + seed * 11, seed * 5.3) * SIGNS.length);
+      const [u_0, v_0, u_1, v_1] = signUV(k);
+      const A = at(t0, dep), B = at(t1, dep);
+      // dışarıdan bakınca kenar yönü sola akar: t0 sağda (u büyük), t1 solda
+      sg.quad([A[0], y0, A[1]], [A[0], y1, A[1]], [B[0], y1, B[1]], [B[0], y0, B[1]], cSignBody, [u_1, v_0, u_1, v_1, u_0, v_1, u_0, v_0]);
+    }
+  }
+
+  function pitchedRoofDetails(rd, info, rr) {
+    const { ux, uz, u0, u1, vm, hv, rh, top } = info;
+    const P = (u, v) => [u * ux - v * uz, u * uz + v * ux];
+    const roofY = (v) => top + rh * (1 - Math.min(1, Math.abs(v - vm) / hv));
+    // baca: sırta yakın, tuğla
+    if (rr(13) < 0.55) {
+      const u = u0 + (u1 - u0) * (0.25 + rr(14) * 0.5), v = vm + hv * (rr(15) < 0.5 ? -0.35 : 0.35), [x, z] = P(u, v);
+      rd.box(x, z, ux, uz, 0.28, 0.24, roofY(v) - 0.4, top + rh + 0.7, cChim);
+    }
+    // anten (eğim üstünde direk + çanak)
+    if (rr(16) < 0.35) {
+      const u = u0 + (u1 - u0) * (0.2 + rr(17) * 0.6), v = vm + hv * 0.5, [x, z] = P(u, v), y = roofY(v);
+      rd.box(x, z, 1, 0, 0.03, 0.03, y - 0.2, y + 0.7, cMetal);
+      disk(rd, [x, y + 0.8, z + 0.05], 0, 0.57, 0.82, 0.36, cDish);
+    }
   }
 
   // ---------- Kıyı, iskele, sur, göl ----------
@@ -1059,7 +1321,7 @@ export function createWorld(scene, textures, waterMat, treeKit) {
     g.add(hi, lo);
     for (const q of simits) { (sq.simit ||= []).push([q[0], q[1], q[2], q[3], 1]); d.seats.push([q[0] - Math.sin(q[3]) * 0.75, q[1], q[2] - Math.cos(q[3]) * 0.75, q[3], 1, 0.02 + sRand(q[0], q[2]) * 0.4]); }
     const sqg = new THREE.Group();
-    for (const [k, list] of Object.entries(sq)) sqg.add(instanced(sqKit.geo[k], sqKit.mat, list, null, true));
+    for (const [k, list] of Object.entries(sq)) { const m = instanced(sqKit.geo[k], sqKit.mat, list, null, true); m.name = "sq:" + k; sqg.add(m); }
     for (const o of sqg.children) { o.matrixAutoUpdate = false; o.updateMatrix(); }
     d.sqProps = sqg;
     g.add(sqg);
@@ -1127,6 +1389,26 @@ export function createWorld(scene, textures, waterMat, treeKit) {
     return g;
   }
 
+  // Simge yapı zemini: `pad` tanımlı yapıların ayak izinde arazi o kota düzlenir, 14 m'de yumuşakça eski haline döner.
+  // Kaba yükseklik verisi (≈10 m hücre) eğimli olduğunda yapının bir yanı gömülüp öbür yanı havada kalmasın diye.
+  function flattenPads(d) {
+    const PADM = 14;
+    for (const lm of LANDMARKS) {
+      if (lm.pad == null) continue;
+      const [u0, u1, v0, v1] = lm.clear;
+      for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) {
+        const rx = d.ox + i * CELL - lm.x, rz = d.oz + j * CELL - lm.z;
+        if (Math.abs(rx) > 90 || Math.abs(rz) > 90) continue;
+        const u = rx * lm.dir[0] + rz * lm.dir[1], v = rx * lm.vdir[0] + rz * lm.vdir[1];
+        const dist = Math.hypot(Math.max(u0 - u, 0, u - u1), Math.max(v0 - v, 0, v - v1));
+        const k = j * N + i;
+        if (dist >= PADM || d.h[k] <= 0) continue; // deniz hücrelerine dokunma
+        const t = dist / PADM;
+        d.h[k] = lm.pad + (d.h[k] - lm.pad) * t * t * (3 - 2 * t);
+      }
+    }
+  }
+
   // ---------- Karo yaşam döngüsü ----------
   function* tileBuilder(d) {
     d.key = `${d.tx}_${d.tz}`;
@@ -1139,6 +1421,7 @@ export function createWorld(scene, textures, waterMat, treeKit) {
       for (const m of d.g.matchAll(/(\d+)([a-j])/g)) g += String(m[2].charCodeAt(0) - 97).repeat(+m[1]);
       d.g = g;
     }
+    flattenPads(d);
     d.strB = new Buf(false); d.sideB = new Buf();
     d.segs = []; d.cells = []; d.pcells = []; d.decks = []; d.trams = []; d.bl = []; d.roads = [];
     const group = new THREE.Group();
@@ -1169,7 +1452,7 @@ export function createWorld(scene, textures, waterMat, treeKit) {
       let base = 1e9;
       const bo = lm.baseR || 26;
       for (const [ox, oz] of [[0, 0], [bo, 0], [-bo, 0], [0, bo], [0, -bo]]) base = Math.min(base, localH(d, lm.x + ox, lm.z + oz));
-      const by = Math.max(0.2, base);
+      const by = lm.pad ?? Math.max(0.2, base);
       const g = makeLandmark(lm, by);
       group.add(g);
       for (const f of footPolys(lm, by)) addPoly(d, new Float32Array(f.p), f.top);
@@ -1194,6 +1477,7 @@ export function createWorld(scene, textures, waterMat, treeKit) {
     if (d.lineMesh) d.lineMesh.visible = dd <= 1;
     if (d.treeHi) { d.treeHi.visible = dd <= 0; d.treeLo.visible = dd > 0; }
     if (d.sqProps) d.sqProps.visible = dd <= cfg.sqDd;
+    if (d.roofDet) d.roofDet.visible = dd <= cfg.roofDd;
     if (d.balcMeshes) for (const m of d.balcMeshes) m.visible = dd <= 1;
     const sh = dd <= 1;
     d.group.traverse((o) => { if (o.userData.cast) o.castShadow = sh; });
@@ -1229,7 +1513,7 @@ export function createWorld(scene, textures, waterMat, treeKit) {
   async function fetchTile(key) {
     loading.add(key);
     try {
-      const res = await fetch(`${import.meta.env.BASE_URL}tiles/${key}.json`);
+      const res = await fetch(`${TILE_BASE}${key}.json`);
       if (!res.ok) throw new Error(res.status);
       queue.push(await res.json());
     } catch (e) {
@@ -1496,8 +1780,9 @@ export function createWorld(scene, textures, waterMat, treeKit) {
   }
 
   async function init(x, z, onProgress) {
-    const base = `${import.meta.env.BASE_URL}tiles/`;
+    const base = TILE_BASE;
     const idx = await (await fetch(`${base}index.json`)).json();
+    await loadGhsl(base);
     range = idx.range;
     idx.tiles.forEach((k) => available.add(k));
     fetch(`${base}map_overview.json`).then((r) => r.json()).then((d) => { overviewData = d; }).catch(() => {});
@@ -1550,6 +1835,7 @@ export function createWorld(scene, textures, waterMat, treeKit) {
     setLightingState(win, lamp, halos) {
       lightState = { win, lamp, halos };
       G.uNight.value = win;
+      if (signMat) signMat.emissiveIntensity = 0.04 + win * 0.85; // pilot tabelaları gece ışıklı
       G.uLampI.value = lamp * 8;
       lampBulbMat.emissiveIntensity = 0.02 + lamp * 9;
       haloMat.opacity = halos ? Math.min(0.35, lamp * 0.22) : 0;

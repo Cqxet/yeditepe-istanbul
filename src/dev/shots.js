@@ -23,6 +23,12 @@ export const SHOTS = [
   { name: 'levent', tod: 1, from: [41.0745, 29.0040, 45], to: [41.0800, 29.0110, 70] },
   { name: 'bagcilar', tod: 1, from: [41.0360, 28.8530, 45], to: [41.0400, 28.8590, 0] },
   { name: 'beykoz', tod: 1, from: [41.1300, 29.0900, 70], to: [41.1420, 29.1100, 0] },
+  // gerçekçi grafik pilotu (Ortaköy meydanı): meydandan köprüye
+  { name: 'ortakoy-meydan', tod: 1, from: [41.04800, 29.02702, 1.7], to: [41.04971, 29.02941, 45] },
+  // pilot: meydanın batısındaki dükkân cepheleri (yakın)
+  { name: 'ortakoy-cephe', tod: 1, from: [41.04800, 29.02678, 1.7], to: [41.04781, 29.02572, 5] },
+  { name: 'ortakoy-cami', tod: 1, xyz: [4240, 6, -4570, -2.59, 0.12] }, // denizden Ortaköy Camii
+  { name: 'ortakoy-rihtim', tod: 1, xyz: [4140, 6, -4655, 0.25, -0.12] }, // rıhtım, korkuluk, kayıklar
 ];
 
 // requestAnimationFrame/setTimeout sayfa arka plandayken neredeyse durur; MessageChannel durmaz
