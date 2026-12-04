@@ -273,6 +273,15 @@ Test noktaları `kaldirim-sisli`, `kaldirim-kadikoy`, `kaldirim-bakirkoy` (+ `-u
 - [x] **Sonuç** (`__yt.drive`, 90 km/s, 30 sn, taban → son): sahil yolu 33 ms'yi aşan kare 43 → 8, p99 40,3 → 28,3 ms, en uzun 163 → 41 ms; Barbaros 28 → 3, p99 38,0 → 28,9 ms, en uzun 48 → 37,5 ms. Görüntü: 11 gündüz/gece karesi aynı oturumdaki tabanla %0,0–0,8 (trafik); çim zaman zaman çekime yetişmiyor (çekim aracı zamanlaması, iki yönde de görüldü).
 - [ ] Kalan: ara sıra 8–11 ms'lik tek bina grubu adımı; temel kare GPU'da 17–23 ms (görünür pencerede tekrar ölçülmeli; okyanus/bulut güncellemesini seyreltmek, tam çözünürlüklü son işlem geçişi 2,9 ms).
 
+### 0.9j Tünel ve alt geçit ağızları (dal `feat/tunel-agzi`, 2026-12-04)
+- [x] **Sorun:** 233 tünelin 466 ağzı, düz arazinin üstünde duran sabit 8,6 m'lik gri bir kutuydu. Arkası ve üstü boştu, içi düz siyah bir yüzeydi, çift tüplerde iki kutu iç içe geçiyordu. Ölçüm: ağzın üstündeki ve arkasındaki arazi yol seviyesinde (−3…+4 m). Yol tünele inmiyor (geçiş ışınlamayla yapılıyor).
+- [x] **Gömülü ağız (cut-and-cover):** alın duvarı (açıklık 5,4 m, lento 1,3 m, yan ayaklar, koyu harpuşta) ve arkasında tünelin ilk 15–20 m'sini örten toprak tümsek. Tümsek arazi malzemesiyle çizilir (çim, dik şevde kaya geçişi kendiliğinden gelir) ve 2 m ızgarayla araziye oturur. Şev yanlarda ve arkada 1:2 iner. Yol veya bina gelirse önünde dikleşir (uzaklık dönüşümüyle). Alın duvarı yana doğru tümseğin kesitini izleyen eğimli kanatlara dönüşür.
+- [x] **İç kısım:** duvar, tavan ve zemin derine doğru kararır, tavanda ışık bantları var, dipte siyah kapak. Derinlik, tümseğin tavanı örttüğü yere kadar. Tünel gövdesi boyunca arazi tabanın altına indirilir (yoksa tepe içeriden görünüyordu), tümsek oyulmadan önceki yüzeye kadar geri doldurur.
+- [x] **Çift tüpler** (çift yönlü yolun iki ağzı, biri 24 m'ye kadar geride ya da komşu karoda olabilir) başlangıçta gruplanır ve tek alın duvarında birleşir.
+- [x] Yapı artık karo inşasında, zaman bütçesine bağlı adımlarla kurulur (eskiden açılışta tek, kırpılmayan bir ağdı). `portals` dizisi ve ışınlama değişmedi. Barbaros ve Dolmabahçe sürüşünde 6 ms'yi aşan tünel adımı yok.
+- [x] Çekimler `tunel-once` → `tunel-sonra` (8 kare: Taşkışla, Dolmabahçe, Barbaros, Cumhuriyet, Vecdi Diker; kuşbakışı ve sürücü gözü).
+- [ ] Bilinen: üstünden eş seviyede yol geçen alt geçitlerde tümsek alçalır, alın duvarı arkası boş kalabilir (yolun gerçekten inmesi ayrı bir iş). Tümseğin üstünde yürüme/sürüş fiziği yok (yalnız görsel). Çok yakın ikiz tüplerde yolun kenar duvarı komşu tüpün içinde görünebiliyor.
+
 ---
 
 ## Faz 1 — Altyapı: haritanın büyüyebilmesi
