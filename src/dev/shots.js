@@ -43,6 +43,13 @@ export const SHOTS = [
   { name: 'yol-balat', tod: 1, xyz: [-2302.4, 31.7, -2671.8, -2.1112, -0.05] },
   { name: 'yol-balat-ust', tod: 1, xyz: [-2292.5, 48.1, -2665, -2.1112, -0.75] },
   { name: 'yol-kavsak-ust', tod: 1, xyz: [2558.78, 43.1, -4391.2464, -0.1455, -0.5] }, // Barbaros, kavşağa giriş: dur çizgisi, oklar
+  // kaldırımlar: yaya gözü (kaldırım ortası, 1,65 m) ve 7 m yukarıdan
+  { name: 'kaldirim-sisli', tod: 1, xyz: [743.6482, 120.39, -5594.941, 0.025, -0.14] },
+  { name: 'kaldirim-sisli-ust', tod: 1, xyz: [743.5733, 125.6, -5597.9401, 0.025, -0.95] },
+  { name: 'kaldirim-kadikoy', tod: 1, xyz: [4094.5149, 19.99, 1765.6577, -1.7449, -0.14] },
+  { name: 'kaldirim-kadikoy-ust', tod: 1, xyz: [4097.4695, 25.2, 1766.1775, -1.7449, -0.95] },
+  { name: 'kaldirim-bakirkoy', tod: 1, xyz: [-8725.2306, 27.19, 2666.7019, 1.5999, -0.14] },
+  { name: 'kaldirim-bakirkoy-ust', tod: 1, xyz: [-8728.2294, 32.4, 2666.7892, 1.5999, -0.95] },
   { name: 'yol-gece', tod: 5, xyz: [2562, 36.4, -4414, -0.1443, -0.05] }, // Barbaros gece: çizgiler, rögar, lamba ışığı
 ];
 

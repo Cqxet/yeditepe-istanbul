@@ -179,6 +179,35 @@ export function createSquareKit() {
     k.box(0.5, 0.45, 0.6, -1.7, 0.55, 0, 0xe6e2da); // motor kapağı
   }
   geo.kayik = k.done();
+
+  // ---- Sokak eşyası (kaldırım) ----
+  // duba: siyah döküm direk, beyaz yansıtıcı bant
+  k.cyl(0.065, 0.075, 0.82, 0, 0.41, 0, 0x22262a, 10); k.cyl(0.075, 0.065, 0.06, 0, 0.85, 0, 0x22262a, 10);
+  k.cyl(0.071, 0.071, 0.06, 0, 0.68, 0, 0xe8e6df, 10); k.cyl(0.09, 0.1, 0.04, 0, 0.02, 0, 0x22262a, 10);
+  geo.bollard = k.done();
+  // trafik ışığı: yerel +z karşıdan gelen trafiğe bakar; yolun ortası yerel −x yönünde
+  const head = (x, y) => { k.box(0.34, 0.98, 0.24, x, y, 0, 0x1d2023); k.box(0.5, 1.12, 0.03, x, y, -0.13, 0x16181a); for (const yy of [0.3, 0, -0.3]) k.box(0.3, 0.05, 0.16, x, y + yy + 0.14, 0.19, 0x1d2023); };
+  const lensGeo = (pts, hex) => { for (const [x, y] of pts) { const g = new THREE.CircleGeometry(0.105, 14); g.translate(x, y, 0.125); k.raw(g, hex); } return k.done(); };
+  k.cyl(0.07, 0.09, 3.3, 0, 1.65, 0, 0x2b2f33, 8); k.cyl(0.16, 0.18, 0.3, 0, 0.15, 0, 0x2b2f33, 8); head(0, 2.75);
+  k.box(0.22, 0.32, 0.06, 0, 1.45, 0.12, 0x1d2023); // yaya butonu kutusu
+  geo.sigS = k.done();
+  k.cyl(0.09, 0.12, 5.6, 0, 2.8, 0, 0x2b2f33, 8); k.cyl(0.2, 0.22, 0.3, 0, 0.15, 0, 0x2b2f33, 8); k.box(4.6, 0.12, 0.12, -2.3, 5.45, 0, 0x2b2f33); head(0, 2.75); head(-3.6, 4.85);
+  k.box(0.22, 0.32, 0.06, 0, 1.45, 0.12, 0x1d2023);
+  geo.sigL = k.done();
+  for (const [nm, dy] of [['R', 0.3], ['A', 0], ['G', -0.3]]) {
+    geo['sigS_' + nm] = lensGeo([[0, 2.75 + dy]], 0xffffff);
+    geo['sigL_' + nm] = lensGeo([[0, 2.75 + dy], [-3.6, 4.85 + dy]], 0xffffff);
+  }
+  // otobüs durağı: yerel +z yola bakar; arka cam z = −0,68
+  for (const [x, z] of [[-1.75, -0.68], [1.75, -0.68], [-1.75, 0.55], [1.75, 0.55]]) k.box(0.07, 2.45, 0.07, x, 1.225, z, 0x3a3f44);
+  k.box(3.9, 0.09, 1.75, 0, 2.5, -0.05, 0x3a3f44, 0, -0.05); k.box(3.9, 0.16, 0.05, 0, 2.47, 0.83, 0xc8ccd0);
+  k.box(3.4, 1.85, 0.025, 0, 1.25, -0.68, 0x8ea6ae); k.box(3.5, 0.08, 0.05, 0, 0.27, -0.68, 0x3a3f44); k.box(3.5, 0.06, 0.05, 0, 2.2, -0.68, 0x3a3f44);
+  k.box(0.025, 1.85, 1.1, -1.75, 1.25, -0.1, 0x8ea6ae);
+  k.box(0.16, 1.85, 1.2, 1.78, 1.25, -0.05, 0x2f3437); k.box(0.17, 1.6, 1.0, 1.78, 1.27, -0.05, 0xe9e4d6); // ilan panosu (gece ışıklı değil)
+  k.box(2.3, 0.05, 0.4, -0.25, 0.46, -0.42, 0xb7bcc0); k.box(2.3, 0.4, 0.04, -0.25, 0.68, -0.62, 0xb7bcc0);
+  for (const x of [-1.2, 0.7]) k.box(0.06, 0.45, 0.35, x, 0.23, -0.42, 0x3a3f44);
+  k.cyl(0.04, 0.05, 2.9, 2.35, 1.45, 0.65, 0x9aa0a6, 8); k.box(0.62, 0.45, 0.04, 2.35, 2.75, 0.65, 0x1f5fa6); k.box(0.5, 0.12, 0.045, 2.35, 2.85, 0.65, 0xf2f2ee);
+  geo.busStop = k.done();
   for (const g of Object.values(geo)) g.computeBoundingSphere();
   return { geo, mat: new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.72, metalness: 0.04 }) };
 }

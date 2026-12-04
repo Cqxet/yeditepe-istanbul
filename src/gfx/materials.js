@@ -348,11 +348,41 @@ export function shoulderMaterial(mat) {
   }, 'yt-shoulder');
 }
 
+// ---------- Trafik ışığı camı: her kavşak kendi evresinde döner (60 sn: 27 yeşil, 3 sarı, 30 kırmızı) ----------
+export function signalLensMaterial(kind) {
+  const col = { R: 0xff2a1c, A: 0xffa21a, G: 0x26ff7a }[kind];
+  const mat = new THREE.MeshStandardMaterial({ color: 0x111111, emissive: col, emissiveIntensity: 1, roughness: 0.25 });
+  mat.onBeforeCompile = (s) => {
+    s.uniforms.uTime = G.uTime;
+    s.vertexShader = s.vertexShader
+      .replace('#include <common>', '#include <common>\nuniform float uTime; varying float vSig;')
+      .replace('#include <begin_vertex>', `#include <begin_vertex>
+        vec2 ip = vec2(0.0); float xph = 0.0;
+        #ifdef USE_INSTANCING
+          ip = floor(instanceMatrix[3].xz / 40.0);
+          xph = abs(instanceMatrix[0].x) < 0.7071 ? 0.5 : 0.0; // dik yöndeki girişler ters evrede
+        #endif
+        vSig = fract(uTime / 60.0 + fract(sin(dot(ip, vec2(12.9898, 78.233))) * 43758.5453) + xph);`);
+    s.fragmentShader = s.fragmentShader
+      .replace('#include <common>', '#include <common>\nvarying float vSig;')
+      .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
+        float on = ${kind === 'G' ? 'step(vSig, 0.45)' : kind === 'A' ? 'step(0.45, vSig) * step(vSig, 0.5)' : 'step(0.5, vSig)'};
+        totalEmissiveRadiance *= mix(0.025, 7.0, on);`);
+  };
+  mat.customProgramCacheKey = () => 'yt-sig-' + kind;
+  return mat;
+}
+
 // ---------- Kaldırım / arnavut kaldırımı ----------
 export function paverMaterial(mat, key) {
   return chain(mat, (s) => {
     worldVary(s);
     for (const k of ['uPaveA', 'uPaveNRA', 'uPilot']) s.uniforms[k] = G[k];
+    // kaldırım: aRd (world.js buildRoads) = (yol boyunca m, bordürden uzaklık m, 1, yol sınıfı); 0 ise eski dünya eksenli doku
+    s.vertexShader = s.vertexShader
+      .replace('#include <common>', '#include <common>\nattribute vec4 aRd; varying vec4 vRd;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvRd = aRd;');
+    s.fragmentShader = s.fragmentShader.replace('#include <common>', '#include <common>\nvarying vec4 vRd;');
     s.fragmentShader = s.fragmentShader
       .replace('void main() {', `${PILOT_PAVE}\n#define PAVE_ALL ${key === 'cob' ? 'true' : 'false'}
 float pz = 0.0; vec3 pA, pN; float pR, pAO;\nvoid main() {`)
@@ -361,16 +391,42 @@ float pz = 0.0; vec3 pA, pN; float pR, pAO;\nvoid main() {`)
         pz = (PAVE_ALL ? 1.0 - smoothstep(90.0, 160.0, length(cameraPosition - vGW)) : pilotIn(vGW.xz)) * step(0.5, vGN.y);
         if (pz > 0.0) { pilotPave(vGW.xz, pA, pN, pR, pAO); diffuseColor.rgb = mix(diffuseColor.rgb, pA * mix(1.0, pAO, 0.75), pz); }
         float pvD = length(cameraPosition - vGW);
+        float sAl = step(0.5, vRd.z) * (1.0 - pz) * step(0.5, vGN.y); vec2 sTilt = vec2(0.0);
+        if (sAl > 0.0) {
+          // yola hizalı kilit parke: 20×10 cm, sıralar kaydırmalı; ana caddede 30 cm sarı hissedilebilir yüzey (bordürden ~0,8 m)
+          float al = vRd.x, la = vRd.y, fw = max(fwidth(al), fwidth(la)) + 1e-4, det = 1.0 - smoothstep(0.015, 0.05, fw);
+          float tac = step(vRd.w, 1.5) * step(abs(la - 0.8), 0.15);
+          vec2 sz = tac > 0.5 ? vec2(0.3, 0.3) : vec2(0.2, 0.1);
+          float lq = tac > 0.5 ? la - 0.65 : la, row = floor(lq / sz.y);
+          float u = al / sz.x + (tac > 0.5 ? 0.0 : 0.5 * mod(row, 2.0));
+          vec2 cell = vec2(floor(u), row), fm = vec2(fract(u) * sz.x, fract(lq / sz.y) * sz.y);
+          float dj = min(min(fm.x, sz.x - fm.x), min(fm.y, sz.y - fm.y));
+          float joint = (1.0 - smoothstep(0.004, 0.004 + fw * 1.5, dj)) * det;
+          float h1 = gh(cell + 17.0 + tac * 40.0), h2 = gh(cell + 3.3);
+          vec3 pc = vec3(0.53, 0.515, 0.49) * (0.84 + 0.28 * h1);
+          pc = mix(pc, vec3(0.56, 0.4, 0.33) * (0.85 + 0.25 * h1), step(0.94, h2) * 0.7); // ara ara kiremit renkli taş
+          pc *= 1.0 - 0.3 * step(0.985, gh(cell + 9.1)); // kırık / değişmiş taş
+          if (tac > 0.5) {
+            float rib = 1.0 - smoothstep(0.012, 0.02 + fw, abs(fract(fm.y / 0.075) - 0.5) * 0.075); // yürüme yönünde nervürler
+            pc = vec3(0.66, 0.5, 0.1) * (0.82 + 0.22 * h1) * (1.0 - 0.25 * rib * det);
+          }
+          pc = mix(pc, vec3(0.5, 0.49, 0.47), 1.0 - det); // uzakta desen ortalamaya döner
+          diffuseColor.rgb = pc * (1.0 - 0.55 * joint);
+          // bina dibinde ve bordür yanında kir
+          diffuseColor.rgb *= 1.0 - 0.2 * smoothstep(1.1, 1.64, la) * (0.6 + 0.4 * gn(vGW.xz * 0.8)) - 0.1 * (1.0 - smoothstep(0.0, 0.22, la));
+          sTilt = (vec2(h1, h2) - 0.5) * 0.09 * det;
+        }
         diffuseColor.rgb *= 0.74 + 0.42 * gf(vGW.xz * 0.16); diffuseColor.rgb *= 0.92 + 0.16 * gf(vGW.xz * 1.3);
         float gum = smoothstep(0.93, 0.96, gn(vGW.xz * 5.3)); diffuseColor.rgb *= 1.0 - 0.35 * gum * (1.0 - smoothstep(10.0, 40.0, pvD));
         diffuseColor.rgb *= mix(1.0, 0.55, uWet * 0.8);`)
       .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nroughnessFactor = mix(roughnessFactor, pR, pz); roughnessFactor = mix(roughnessFactor, 0.22, uWet * (0.5 + 0.5 * gf(vGW.xz * 0.4)));')
       .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
         #ifdef USE_MAP
-        { float k = (1.0 - smoothstep(12.0, 45.0, pvD)) * (1.0 - pz); vec2 tx = vec2(1.0 / 512.0); float l0 = dot(texture2D(map, vMapUv).rgb, vec3(0.33)), lx = dot(texture2D(map, vMapUv + vec2(tx.x, 0.0)).rgb, vec3(0.33)), ly = dot(texture2D(map, vMapUv + vec2(0.0, tx.y)).rgb, vec3(0.33));
+        { float k = (1.0 - smoothstep(12.0, 45.0, pvD)) * (1.0 - pz) * (1.0 - sAl); vec2 tx = vec2(1.0 / 512.0); float l0 = dot(texture2D(map, vMapUv).rgb, vec3(0.33)), lx = dot(texture2D(map, vMapUv + vec2(tx.x, 0.0)).rgb, vec3(0.33)), ly = dot(texture2D(map, vMapUv + vec2(0.0, tx.y)).rgb, vec3(0.33));
           if (vGN.y > 0.5) normal = normalize(normal + (viewMatrix * vec4((l0 - lx) * 1.6 * k, 0.0, (l0 - ly) * 1.6 * k, 0.0)).xyz); }
         #endif
-        if (pz > 0.0) normal = normalize(mix(normal, (viewMatrix * vec4(pN, 0.0)).xyz, pz));`);
+        if (pz > 0.0) normal = normalize(mix(normal, (viewMatrix * vec4(pN, 0.0)).xyz, pz));
+        if (sAl > 0.0) normal = normalize(normal + (viewMatrix * vec4(sTilt.x, 0.0, sTilt.y, 0.0)).xyz); // taş başına hafif eğiklik`);
   }, 'yt-paver-' + key);
 }
 
