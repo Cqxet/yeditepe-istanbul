@@ -543,6 +543,7 @@ function respawnAtStart() {
 const GEARS = [0, 3.6, 2.1, 1.45, 1.08, 0.86, 0.7];
 
 let groundStuck = 0;
+let carSeg = null, carSegX = 0, carSegZ = 0; // aracın üstündeki yol parçası (süreklilik için, world.roadProbe prefer) ve atandığı konum
 function stepCar(dt) {
   const spec = playerCar.spec || specOf('taxi');
   const locked = Boolean(boarding);
@@ -618,8 +619,10 @@ function stepCar(dt) {
     // yola taşan bina köşesi engel sayılmaz; eşya ve park etmiş araç sayılır
     return !(onRoad && !world.hitsProp(px, pz, carState.y + 0.9) && world.onCarriageway(px, pz, carState.y));
   });
+  // ışınlanma, yeniden doğma, araç değişimi: konum adım dışında değiştiyse eski yol parçası geçersiz
+  if (Math.hypot(carState.x - carSegX, carState.z - carSegZ) > 3) carSeg = null;
   const canStand = (x, z) => {
-    const g = world.groundAt(x, z, carState.y);
+    const g = world.groundAt(x, z, carState.y, carSeg);
     if (!g || (g.water && carState.y < 2.2)) return null;
     // köprü/istinat kenarı: korkuluk aracı tutar
     if (carState.y - g.y > 1.6 && Math.abs(carState.vy) < 0.5 && onRoad && !(g.road && groundStuck > 0.5)) return null;
@@ -627,7 +630,7 @@ function stepCar(dt) {
     if (g.y - carState.y > (g.road && (onRoad || groundStuck > 0.5) ? 1.75 : 1.1)) return null;
     return g;
   };
-  const here = world.groundAt(carState.x, carState.z, carState.y);
+  const here = world.groundAt(carState.x, carState.z, carState.y, carSeg);
   const onRoad = Boolean(here && here.road);
 
   let nx = carState.x + (fx * carState.speed + rx * carState.lat) * dt;
@@ -645,9 +648,10 @@ function stepCar(dt) {
     carState.lat *= 0.4;
     if (slid) carState.speed *= Math.exp(-3.5 * dt);
     else if (hitsAt(carState.x, carState.z)) {
-      // sıkışmış: geri çıkmasına izin ver
+      // sıkışmış: geri çıkmasına izin ver (ama istinat duvarından / setten yukarı değil; araç zaten gömülüyse serbest)
       g = here;
       nx = carState.x + fx * carState.speed * dt * 0.5; nz = carState.z + fz * carState.speed * dt * 0.5;
+      if (here && here.y - carState.y < 1.1 && !canStand(nx, nz)) { nx = carState.x; nz = carState.z; carState.speed *= -0.22; }
       if (Math.abs(carState.speed) > 4) carState.speed *= 0.9;
     } else {
       carState.speed *= -0.22;
@@ -655,6 +659,7 @@ function stepCar(dt) {
     }
   }
   carState.x = nx; carState.z = nz;
+  carSeg = g && g.road ? g.seg : null; carSegX = nx; carSegZ = nz;
 
   // Trafikle çarpışma
   const hit = traffic.collide(carState.x, carState.z, carState.y, carState.heading, spec.L / 2, spec.W / 2);
@@ -731,8 +736,13 @@ function resolveTunnel() {
   const t = pendingTunnel, el = performance.now() - t.t;
   carState.x = t.x; carState.z = t.z;
   if (el < t.wait || (!world.isReadyAt(t.x, t.z) && el < 12000)) return;
-  const n = world.findNearestRoad(t.x, t.z, 25, 3);
-  carState.y = n ? n[1] : t.y;
+  // Çıkış kotu ağzın kotuna göre seçilir: findNearestRoad yatayda en yakını verir, kotu bilmez; ağzın üstündeki
+  // köprüye / yanındaki yüksek yola konup arazinin altında kalıyordu (ör. tünel 88 çıkışı: 128 yerine 121,6).
+  const g = world.groundAt(t.x, t.z, t.y + 1);
+  let y = t.y;
+  if (g && g.road && Math.abs(g.y - t.y) < 2.5) y = g.y;
+  else { const n = world.findNearestRoad(t.x, t.z, 25, 3); if (n && Math.abs(n[1] - t.y) < 3) y = n[1]; }
+  carState.y = y;
   carState.heading = t.heading;
   carState.speed = t.speed; carState.lat = carState.yaw = carState.vy = 0;
   camera.position.set(t.x - Math.sin(t.heading) * 10, carState.y + 4, t.z - Math.cos(t.heading) * 10);
@@ -825,7 +835,7 @@ const carTilt = { p: 0, r: 0 };
 function placeCar(dt = 0.016) {
   playerCar.root.position.set(carState.x, carState.y, carState.z);
   const fx = Math.sin(carState.heading), fz = Math.cos(carState.heading);
-  const at = (a, b) => { const g = world.groundAt(carState.x + fx * a + fz * b, carState.z + fz * a - fx * b, carState.y); return g && Math.abs(g.y - carState.y) < 1.2 ? g.y : carState.y; };
+  const at = (a, b) => { const g = world.groundAt(carState.x + fx * a + fz * b, carState.z + fz * a - fx * b, carState.y, carSeg); return g && Math.abs(g.y - carState.y) < 1.2 ? g.y : carState.y; };
   const pitch = Math.atan2(at(1.5, 0) - at(-1.5, 0), 3), roll = Math.atan2(at(0, 0.8) - at(0, -0.8), 1.6);
   const k = Math.min(1, dt * 10);
   carTilt.p += (pitch - carTilt.p) * k;
@@ -1199,7 +1209,7 @@ if (import.meta.env.DEV) {
     travel: startFastTravel,
     step: (dt) => { if (pendingTp) { const a = getActivePos(); world.updateTiles(a.x, a.z, 30); resolveFastTravel(); } else if (pendingTunnel) { world.updateTiles(carState.x, carState.z, 30); resolveTunnel(); } else if (mode === 'car') { if (boarding) stepBoarding(dt); stepCar(dt); placeCar(dt); } else if (mode === 'foot') { if (boarding) stepBoarding(dt); else stepFoot(dt); } updateCamera(dt); },
     toggleVehicleMode, stepBoarding: (dt) => boarding && stepBoarding(dt), isBoarding: () => Boolean(boarding), playerCar, nearestEnterable,
-    tunnel: () => pendingTunnel, resolveTunnel,
+    tunnel: () => pendingTunnel, resolveTunnel, carSeg: () => carSeg, setCarSeg: (s) => { carSeg = s; carSegX = carState.x; carSegZ = carState.z; },
     isTraveling: () => Boolean(pendingTp),
     // test kareleri için: düşük FPS'te gölgelerin kendiliğinden kapanmasını engelle
     freezePerf: () => { autoDowngraded = true; },
@@ -1228,4 +1238,5 @@ if (import.meta.env.DEV) {
     },
   };
   import('./dev/shots.js').then((m) => m.installShots(window.__yt));
+  import('./dev/maptest.js').then((m) => m.installMapTest(window.__yt));
 }

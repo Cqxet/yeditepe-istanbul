@@ -149,6 +149,7 @@ export function upgradeHQVehicle({ type, color, root, chassis, model, wheels, sp
   const bodyMats = [];
   const heroPaintMats = [];
   const opticsMats = [];
+  const brakeGlow = [], posGlow = [];
   const isHero = Boolean(spec.hero);
 
   // Gerçek GLB materyallerini yüksek kaliteli fiziksel otomotiv materyallerine dönüştür
@@ -170,6 +171,20 @@ export function upgradeHQVehicle({ type, color, root, chassis, model, wheels, sp
           side: THREE.DoubleSide,
         });
         heroPaintMats.push(nm);
+        disposables.push(nm);
+        return nm;
+      }
+      if (rawName === '__HERO_BODY__') { // çok renkli kaporta (DS3): doku + alfada boya maskesi
+        const nm = createHQBodyMaterial(m, paintHex, false);
+        nm.roughness = 0.55; nm.metalness = 0.1;
+        nm.side = THREE.DoubleSide;
+        bodyMats.push(nm);
+        disposables.push(nm);
+        return nm;
+      }
+      if (rawName.startsWith('__HERO_GLOW__')) { // siyah zeminli ışıma kartı: yalnız yanınca görünür
+        const nm = new THREE.MeshBasicMaterial({ map: m.map, blending: THREE.AdditiveBlending, transparent: true, opacity: 0, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
+        (rawName.endsWith('brake') ? brakeGlow : posGlow).push(nm);
         disposables.push(nm);
         return nm;
       }
@@ -288,7 +303,7 @@ export function upgradeHQVehicle({ type, color, root, chassis, model, wheels, sp
     obj.traverse((o) => {
       if (!o.isMesh) return;
       const mn = (o.material?.name || '').toLowerCase();
-      const isGlass = (o.name || '').toLowerCase().includes('glass') || mn.includes('glass') || mn.includes('lens');
+      const isGlass = (o.name || '').toLowerCase().includes('glass') || mn.includes('glass') || mn.includes('lens') || mn.includes('glow');
       o.castShadow = !isGlass;
       o.receiveShadow = true;
       if (Array.isArray(o.material)) o.material = o.material.map(upgradeMeshMat);
@@ -349,16 +364,16 @@ export function upgradeHQVehicle({ type, color, root, chassis, model, wheels, sp
 
   // 3) İnce kabartmalı TR plaka (tampon ön & arka merkezine sıfır)
   const isPol = type === 'polis' || type === 'polissuv';
-  const extraPlates = { polo: '34 PL 2021', astra: '34 OP 2012', crafter: '34 CR 2024' };
+  const extraPlates = { polo: '34 PL 2021', astra: '34 OP 2012', crafter: '34 CR 2024', ds3: '34 DS 2011' };
   const plateText = extraPlates[type] || profile.plate;
   const plateMat = new THREE.MeshStandardMaterial({ map: makeAAAPlateTex(plateText, isPol ? 'police' : 'tr'), roughness: 0.30, metalness: 0.12 });
   disposables.push(plateMat);
   const fz = spec.L * 0.5;
   const fPlate = new THREE.Mesh(new THREE.PlaneGeometry(0.48, 0.11), plateMat);
-  fPlate.position.set(0, Math.min(0.48, spec.H * 0.30), fz + 0.008);
+  fPlate.position.set(0, spec.plateF?.[0] ?? Math.min(0.48, spec.H * 0.30), (spec.plateF?.[1] ?? fz) + 0.008);
   track(chassis, fPlate);
   const rPlate = new THREE.Mesh(new THREE.PlaneGeometry(0.48, 0.11), plateMat);
-  rPlate.position.set(0, Math.min(0.62, spec.H * 0.42), -fz - 0.008);
+  rPlate.position.set(0, spec.plateR?.[0] ?? Math.min(0.62, spec.H * 0.42), (spec.plateR?.[1] ?? -fz) - 0.008);
   rPlate.rotation.y = Math.PI;
   track(chassis, rPlate);
 
@@ -372,6 +387,8 @@ export function upgradeHQVehicle({ type, color, root, chassis, model, wheels, sp
     update(steerAngle, brakeOn, headPower, dt = 0.016) {
       const optGlow = brakeOn ? 1.55 : headPower > 0 ? 1.15 : 0.18;
       for (const om of opticsMats) om.emissiveIntensity = optGlow;
+      for (const g of brakeGlow) g.opacity = brakeOn ? 1 : 0;
+      for (const g of posGlow) g.opacity = headPower > 0 ? 0.9 : 0.15;
       if (signMatLocal) signMatLocal.emissiveIntensity = headPower > 0 ? 1.1 : 0.22;
       if (hasStrobe) {
         strobeT += dt;

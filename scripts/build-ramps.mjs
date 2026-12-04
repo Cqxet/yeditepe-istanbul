@@ -113,21 +113,8 @@ function clearance(po) {
   return Math.round(clear * 10) / 10;
 }
 
-const out = [], clear = [];
-let skipped = 0;
-portals.forEach((po, pi) => {
-  ensure(po.x, po.z, 60);
-  clear.push(clearance(po));
-  // ağızda biten / başlayan, dışarı doğru giden yol ucu
-  let start = null, bd = 1e9;
-  for (const e of near(po.x, po.z, 2.5)) {
-    if (!isEnd(e) || e.r.br || e.r.k > 4 || Math.abs(e.p[1] - po.y) > 1.5) continue;
-    const q = e.r.P[e.i === 0 ? 1 : e.i - 1];
-    const ox = q[0] - e.p[0], oz = q[2] - e.p[2], ol = Math.hypot(ox, oz) || 1;
-    if ((-ox * po.dx - oz * po.dz) / ol < 0.3) continue; // ağızdan dışarı gitmiyor
-    if (e.dd < bd) { bd = e.dd; start = e; }
-  }
-  if (!start) { skipped++; return; }
+// Ağızdan dışarı doğru yol izi: start ucundan ilk kavşağa / LMAX'a kadar
+function trace(po, start) {
   const pts = [[po.x, po.y, po.z]];
   let s = 0, hw = 0, road = start.r, idx = start.i, stop = false;
   const used = new Set();
@@ -145,22 +132,20 @@ portals.forEach((po, pi) => {
       if (interior && near(p[0], p[2], SNAP).some((e) => e.r !== road)) { stop = true; break; } // yan yol kavşağı
     }
     if (stop) break;
-    const end = pts[pts.length - 1];
+    const end = pts[pts.length - 1], prev = pts[pts.length - 2];
     ensure(end[0], end[2]);
     const hits = near(end[0], end[2], SNAP).filter((e) => e.r !== road);
     const conts = hits.filter((e) => isEnd(e) && !used.has(e.r));
     if (hits.length !== 1 || conts.length !== 1 || conts[0].r.br || conts[0].r.k > 4) break; // kavşak, köprü ya da yol sonu
+    // devam geri dönüyorsa başka tünelin ağzındaki çatala gelinmiş: iz orada biter (Topkapı, ağız 19/245 → 26)
+    const q = conts[0].r.P[conts[0].i === 0 ? 1 : conts[0].i - 1], ax = end[0] - prev[0], az = end[2] - prev[2], bx = q[0] - end[0], bz = q[2] - end[2];
+    if (ax * bx + az * bz < 0) break;
     road = conts[0].r; idx = conts[0].i;
   }
-  // derinlik: ağzın arkasındaki arazi zaten yüksekse o kadar az inilir
-  let gs = 0, gn = 0;
-  for (let v = 6; v <= 20; v += 2) { const g = terrainAt(po.x + po.dx * v, po.z + po.dz * v); if (g !== null) { gs += g; gn++; } }
-  const above = gn ? gs / gn - po.y : 0;
-  let D = Math.max(0, Math.min(DEPTH, DEPTH - above));
-  D = Math.min(D, (s * GRADE_MAX) / 1.5);
-  if (D < 0.8) { skipped++; return; }
-  const L = Math.min(s, Math.max(30, (D * 1.5) / GRADE_AIM));
-  // yolu L'de kes
+  return { pts, s, hw };
+}
+// yolu L'de kes
+function cut(pts, L) {
   const p = [];
   let acc = 0;
   for (let i = 0; i < pts.length; i++) {
@@ -175,7 +160,42 @@ portals.forEach((po, pi) => {
     }
     p.push(...pts[i]);
   }
-  out.push({ i: pi, D: Math.round(D * 10) / 10, L: Math.round(L), w: Math.round((hw + 0.3) * 10) / 10, p: p.map((v) => Math.round(v * 10)) });
+  return p;
+}
+
+const out = [], branches = [], clear = [];
+let skipped = 0;
+portals.forEach((po, pi) => {
+  ensure(po.x, po.z, 60);
+  clear.push(clearance(po));
+  // ağızda biten / başlayan, dışarı doğru giden yol uçları; rampa en yakınından iner
+  let start = null, bd = 1e9;
+  const starts = [];
+  for (const e of near(po.x, po.z, 2.5)) {
+    if (!isEnd(e) || e.r.br || e.r.k > 4 || Math.abs(e.p[1] - po.y) > 1.5) continue;
+    const q = e.r.P[e.i === 0 ? 1 : e.i - 1];
+    const ox = q[0] - e.p[0], oz = q[2] - e.p[2], ol = Math.hypot(ox, oz) || 1;
+    if ((-ox * po.dx - oz * po.dz) / ol < 0.3) continue; // ağızdan dışarı gitmiyor
+    starts.push(e);
+    if (e.dd < bd) { bd = e.dd; start = e; }
+  }
+  if (!start) { skipped++; return; }
+  const { pts, s, hw } = trace(po, start);
+  // derinlik: ağzın arkasındaki arazi zaten yüksekse o kadar az inilir
+  let gs = 0, gn = 0;
+  for (let v = 6; v <= 20; v += 2) { const g = terrainAt(po.x + po.dx * v, po.z + po.dz * v); if (g !== null) { gs += g; gn++; } }
+  const above = gn ? gs / gn - po.y : 0;
+  let D = Math.max(0, Math.min(DEPTH, DEPTH - above));
+  D = Math.min(D, (s * GRADE_MAX) / 1.5);
+  if (D < 0.8) { skipped++; return; }
+  const aim = Math.max(30, (D * 1.5) / GRADE_AIM), row = (t, L) => ({ i: pi, D: Math.round(D * 10) / 10, L: Math.round(L), w: Math.round((t.hw + 0.3) * 10) / 10, p: cut(t.pts, L).map((v) => Math.round(v * 10)) });
+  out.push(row({ pts, hw }, Math.min(s, aim)));
+  // ağızda birleşen öteki kollar da aynı derinliğe iner; yoksa son 2-3 m'de basamak kalıyor (Topkapı, ağız 26)
+  for (const e of starts) {
+    if (e === start || e.r === start.r) continue;
+    const t = trace(po, e), L = Math.min(t.s, aim);
+    branches.push({ ...row(t, L), _g: (D * 1.5) / L });
+  }
 });
 
 // ---------------- Geçilebilir tüneller (tüp) ----------------
@@ -337,7 +357,8 @@ const tubesOut = [];
   console.log(`tüp ${tubesOut.length} (${cand.length} tünel; ortak gövdeli ikiz ${twins}; üstten geçen yol / arazi için çukurlaşan yol ${dips}, en derin ${maxDip.toFixed(1)} m: ${deepest})`);
 }
 
-fs.writeFileSync(path.join(DIR, 'ramps.json'), JSON.stringify({ ramps: out, clear, tubes: tubesOut }));
+fs.writeFileSync(path.join(DIR, 'ramps.json'), JSON.stringify({ ramps: [...out, ...branches.map(({ _g, ...b }) => b)], clear, tubes: tubesOut }));
 const ds = out.map((r) => r.D).sort((a, b) => a - b), ls = out.map((r) => r.L).sort((a, b) => a - b);
+console.log(`ağızda ikinci kol: ${branches.length}; en dik ${Math.max(0, ...branches.map((b) => b._g)).toFixed(2)}`);
 console.log(`üstten yol geçen ağız (45 m içinde): ${clear.filter((c) => c < 45).length}`);
 console.log(`rampa ${out.length} / ${portals.length} ağız (atlanan ${skipped}); derinlik medyan ${ds[ds.length >> 1]} m, uzunluk medyan ${ls[ls.length >> 1]} m; ${tiles.size} karo okundu`);

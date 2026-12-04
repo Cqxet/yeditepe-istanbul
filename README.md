@@ -29,6 +29,7 @@ Kaynak veriler (`.cache/`) depoda yoktur; oyunu çalıştırmak için gerekmez.
 - Bina yükseklik düzeltmesi: GHSL GHS-BUILT-H R2023A, Avrupa Komisyonu Ortak Araştırma Merkezi (CC BY 4.0) — `scripts/ghsl-factors.py` → `public/tiles/ghsl.bin`
 - Yükseklik: AWS Terrain Tiles (Terrarium)
 - Araç/tekne modelleri ve gölgelendirici uyarlamaları: [Earth Online](https://github.com/duolahypercho/earthonline) (Apache-2.0), bkz. `public/models/LICENSE-earthonline.txt` ve `NOTICE-earthonline.txt`
+- Citroën DS3 Racing modeli (`public/models/hq/ds3_real.glb`): [amogusstrikesback2, Sketchfab](https://sketchfab.com/3d-models/citroen-ds3-racing-e2b307d999634221a1f2446f1fcff37d); sayfada CC BY 4.0 yazıyor, ancak özgün dokularda Gameloft / Asphalt 8 yazısı var (**hak sahipliği doğrulanmadı**). Değişiklikler: plakalar, kabartma dokusu ve ışık kartlarının bir kısmı çıkarıldı, boya maskesi eklendi
 - İnsan modelleri: Microsoft Rocketbox (MIT), bkz. `public/people/LICENSE-rocketbox.md`
 - Dokular: Poly Haven ve ambientCG (CC0), ez-tree (MIT), bkz. `public/textures/KAYNAK.txt`
 - Three.js (MIT); Basis Universal kod çözücü (`public/basis/`, Apache-2.0)
