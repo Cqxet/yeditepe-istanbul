@@ -1,0 +1,9 @@
+[package]
+name = "yt-physics"
+version = "0.1.0"
+edition = "2024"
+license.workspace = true
+description = "Yedi Tepe Istanbul: pure-Rust fixed-step vehicle physics (rigid body, raycast suspension, Pacejka tyres, Ackermann steering, ABS, 6-speed drivetrain, wall/car contacts)"
+
+[dependencies]
+glam = "0.29"

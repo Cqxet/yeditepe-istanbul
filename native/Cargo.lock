@@ -3759,6 +3759,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "yt-physics"
+version = "0.1.0"
+dependencies = [
+ "glam",
+]
+
+[[package]]
 name = "yt-render"
 version = "0.1.0"
 dependencies = [
