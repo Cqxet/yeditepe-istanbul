@@ -3,6 +3,7 @@ pub mod landmarks;
 pub mod mosques;
 pub mod traffic;
 pub mod transit;
+pub mod uskudar;
 
 pub use collision::{CollisionEdge, CollisionWorld, VehicleContact};
 pub use traffic::TrafficSim;
@@ -1270,6 +1271,11 @@ pub fn build_tile(d: &DecodedTile) -> BuiltTile {
                 }
             }
         }
+    }
+
+    // ---- 8. Uskudar - Salacak - Kiz Kulesi reference zone (street furniture, piers, trees) ----
+    if uskudar::tile_in_zone(d.tx, d.tz) {
+        uskudar::decorate_tile(d, &mut wb, &mut collision_edges);
     }
 
     BuiltTile {

@@ -169,23 +169,271 @@ fn build_galata_tower(buf: &mut MeshBuf, x: f32, base_y: f32, z: f32) {
     add_cyl(buf, x, base_y, z, 1.0, 0.0, 0.0, 64.5, 0.0, 0.22, 0.14, 4.2, 8, gold, MAT_METAL);
 }
 
-fn build_maidens_tower(buf: &mut MeshBuf, x: f32, z: f32) {
-    let stone = srgb_hex(0xe4dccb);
-    let rock = srgb_hex(0x7c766c);
-    let roof = srgb_hex(0x8e4c3a);
-    let lead = srgb_hex(0x626b73);
-    let gold = srgb_hex(0xd9b04a);
+/// Prism around local `(cx, cz)` with per-call rotation `rot`, optional caps
+/// and the `extra` channel (1.0 on `MAT_VEHICLE_GLASS` = night glow).
+#[allow(clippy::too_many_arguments)]
+fn ring(
+    buf: &mut MeshBuf,
+    ox: f32, oz: f32, ca: f32, sa: f32,
+    cx: f32, cz: f32, y0: f32, y1: f32, r0: f32, r1: f32, segs: usize, rot: f32,
+    col: [f32; 3], mat: u32, extra: f32, caps: (bool, bool),
+) {
+    let segs = segs.max(3);
+    let p = |i: usize, r: f32, y: f32| {
+        let t = rot + (i as f32 / segs as f32) * TAU;
+        xform(ox, 0.0, oz, ca, sa, cx + t.cos() * r, y, cz + t.sin() * r)
+    };
+    for i in 0..segs {
+        buf.quad(p(i, r0, y0), p(i, r1, y1), p(i + 1, r1, y1), p(i + 1, r0, y0), col, [0.0; 8], mat, extra);
+    }
+    if caps.1 {
+        let c = xform(ox, 0.0, oz, ca, sa, cx, y1, cz);
+        for i in 0..segs {
+            buf.tri(c, p(i + 1, r1, y1), p(i, r1, y1), col, [0.0; 6], mat, extra);
+        }
+    }
+    if caps.0 {
+        let c = xform(ox, 0.0, oz, ca, sa, cx, y0, cz);
+        for i in 0..segs {
+            buf.tri(c, p(i, r0, y0), p(i + 1, r0, y0), col, [0.0; 6], mat, extra);
+        }
+    }
+}
 
-    // Islet rock & quay platform
-    add_cyl(buf, x, 0.0, z, 1.0, 0.0, 0.0, -2.5, 0.0, 24.0, 21.0, 4.2, 16, rock, MAT_WALL);
-    // Courtyard walls
-    add_box(buf, x, 1.7, z, 1.0, 0.0, 0.0, 0.0, 0.0, 22.0, 5.5, 18.0, stone, MAT_MOSQUE);
-    add_box(buf, x, 7.2, z, 1.0, 0.0, 0.0, 0.0, 0.0, 22.6, 1.2, 18.6, roof, MAT_WALL);
-    // Central white square tower + cupola + spire
-    add_box(buf, x, 1.7, z, 1.0, 0.0, 0.0, 0.0, 0.0, 9.5, 19.0, 9.5, stone, MAT_MOSQUE);
-    add_cyl(buf, x, 20.7, z, 1.0, 0.0, 0.0, 0.0, 0.0, 4.8, 4.8, 3.2, 14, stone, MAT_MOSQUE);
-    add_cone(buf, x, 23.9, z, 1.0, 0.0, 0.0, 0.0, 0.0, 5.0, 6.5, 14, lead, MAT_METAL);
-    add_cyl(buf, x, 30.4, z, 1.0, 0.0, 0.0, 0.0, 0.0, 0.16, 0.12, 3.0, 8, gold, MAT_METAL);
+/// Thin bar between two local points (railings, mullions, braces).
+#[allow(clippy::too_many_arguments)]
+fn bar_local(buf: &mut MeshBuf, ox: f32, oz: f32, ca: f32, sa: f32, a: [f32; 3], b: [f32; 3], half: f32, col: [f32; 3], mat: u32) {
+    let pa = xform(ox, 0.0, oz, ca, sa, a[0], a[1], a[2]);
+    let pb = xform(ox, 0.0, oz, ca, sa, b[0], b[1], b[2]);
+    let (dx, dz) = (pb[0] - pa[0], pb[2] - pa[2]);
+    let l = dx.hypot(dz);
+    let (sx, sz) = if l > 1e-4 { (-dz / l * half, dx / l * half) } else { (half, 0.0) };
+    let q = |p: [f32; 3], s: f32, t: f32| [p[0] + sx * s, p[1] + half * t, p[2] + sz * s];
+    buf.quad(q(pa, -1.0, 1.0), q(pa, 1.0, 1.0), q(pb, 1.0, 1.0), q(pb, -1.0, 1.0), col, [0.0; 8], mat, 0.0);
+    buf.quad(q(pa, 1.0, -1.0), q(pb, 1.0, -1.0), q(pb, 1.0, 1.0), q(pa, 1.0, 1.0), col, [0.0; 8], mat, 0.0);
+    buf.quad(q(pa, -1.0, 1.0), q(pb, -1.0, 1.0), q(pb, -1.0, -1.0), q(pa, -1.0, -1.0), col, [0.0; 8], mat, 0.0);
+    buf.quad(q(pa, 1.0, -1.0), q(pa, -1.0, -1.0), q(pb, -1.0, -1.0), q(pb, 1.0, -1.0), col, [0.0; 8], mat, 0.0);
+}
+
+/// Kız Kulesi (Maiden's Tower) — high-detail procedural model.
+///
+/// Local frame: origin = tower axis at sea level, local `+X` points to the
+/// Salacak shore. Height ≈ 31 m to the finial. Contents:
+/// * irregular islet rock with breakwater boulders,
+/// * octagonal stone quay platform with a parapet and a boat pier (iskele)
+///   towards Salacak with mooring bollards and lanterns,
+/// * two-storey stone hall with arched (warm-lit at night) windows and a
+///   tiled hip roof, plus a small lead-domed annex,
+/// * octagonal stone base (burç) with plinth and string course, octagonal
+///   shaft, corbelled lighthouse gallery with railing, glazed lantern room with
+///   a glowing light core, lead conical cap (kurşun külah) and gilded finial.
+fn build_maidens_tower(buf: &mut MeshBuf, x: f32, z: f32) {
+    use crate::transit::MAT_VEHICLE_GLASS;
+    use crate::{MAT_COBBLE, MAT_ROOF_TILE};
+    use std::f32::consts::{FRAC_PI_8, PI};
+
+    let stone = srgb_hex(0xe6dfcf);
+    let stone_l = srgb_hex(0xf1ebde);
+    let stone_d = srgb_hex(0xb9ae98);
+    let paving = srgb_hex(0xc9bfab);
+    let rock = srgb_hex(0x6f6a61);
+    let roof = srgb_hex(0x9c4f3a);
+    let lead = srgb_hex(0x5f6870);
+    let iron = srgb_hex(0x22262a);
+    let gold = srgb_hex(0xd9b04a);
+    let window = srgb_hex(0x2c3238);
+    let glow = srgb_hex(0xffe9b8);
+    let core = srgb_hex(0xffffff);
+
+    // Orient local +X towards the Salacak shore.
+    let [sx, sz] = yt_data::to_xz(41.0205, 29.0055);
+    let ang = (sz - z).atan2(sx - x);
+    let (ca, sa) = (ang.cos(), ang.sin());
+    let bx = |cx: f32, y0: f32, cz: f32, w: f32, h: f32, d: f32, col: [f32; 3], mat: u32, buf: &mut MeshBuf| {
+        add_box(buf, x, 0.0, z, ca, sa, cx, y0, cz, w, h, d, col, mat);
+    };
+
+    // ---- Islet rock (irregular) + boulders ----
+    let isl_cx = -3.0;
+    let segs = 20usize;
+    let rr = |t: f32| 26.0 + 2.6 * (3.0 * t).sin() + 1.8 * (5.0 * t + 1.3).cos();
+    for i in 0..segs {
+        let t0 = i as f32 / segs as f32 * TAU;
+        let t1 = (i + 1) as f32 / segs as f32 * TAU;
+        let p = |t: f32, r: f32, y: f32| xform(x, 0.0, z, ca, sa, isl_cx + t.cos() * r, y, t.sin() * r * 0.82);
+        buf.quad(p(t0, rr(t0) + 3.0, -3.5), p(t0, rr(t0), 0.9), p(t1, rr(t1), 0.9), p(t1, rr(t1) + 3.0, -3.5), rock, [0.0; 8], MAT_WALL, 0.0);
+    }
+    for k in 0..10 {
+        let t = k as f32 * 0.63 + 0.4;
+        if t.cos() > 0.85 {
+            continue; // keep the pier side clear
+        }
+        let r = rr(t) + 1.6;
+        let (cx, cz) = (isl_cx + t.cos() * r, t.sin() * r * 0.82);
+        let s = 1.6 + 0.9 * ((k * 7 % 5) as f32 / 5.0);
+        bx(cx, -1.5, cz, s * 1.4, s, s, if k % 2 == 0 { rock } else { stone_d }, MAT_WALL, buf);
+    }
+
+    // ---- Octagonal quay platform + parapet ----
+    let plat_r = 22.5;
+    let plat_y0 = 0.9;
+    let plat_y1 = 1.9;
+    ring(buf, x, z, ca, sa, isl_cx, 0.0, plat_y0, plat_y1, plat_r, plat_r, 8, FRAC_PI_8, stone_d, MAT_WALL, 0.0, (false, false));
+    ring(buf, x, z, ca, sa, isl_cx, 0.0, plat_y1, plat_y1, plat_r, 0.0, 8, FRAC_PI_8, paving, MAT_COBBLE, 0.0, (false, false));
+    for i in 0..8 {
+        let t0 = FRAC_PI_8 + i as f32 / 8.0 * TAU;
+        let t1 = FRAC_PI_8 + (i + 1) as f32 / 8.0 * TAU;
+        let mid = 0.5 * (t0 + t1);
+        if mid.cos() > 0.9 {
+            continue; // opening onto the boat pier
+        }
+        let a = [isl_cx + t0.cos() * (plat_r - 0.3), plat_y1 + 0.45, t0.sin() * (plat_r - 0.3)];
+        let b = [isl_cx + t1.cos() * (plat_r - 0.3), plat_y1 + 0.45, t1.sin() * (plat_r - 0.3)];
+        bar_local(buf, x, z, ca, sa, a, b, 0.45, stone_l, MAT_WALL);
+    }
+    // Quay lanterns on short posts around the parapet.
+    for i in 0..8 {
+        let t = i as f32 / 8.0 * TAU;
+        if t.cos() > 0.9 {
+            continue;
+        }
+        let (cx, cz) = (isl_cx + t.cos() * (plat_r - 0.3), t.sin() * (plat_r - 0.3));
+        ring(buf, x, z, ca, sa, cx, cz, plat_y1 + 0.9, plat_y1 + 1.9, 0.07, 0.06, 6, 0.0, iron, MAT_METAL, 0.0, (false, false));
+        ring(buf, x, z, ca, sa, cx, cz, plat_y1 + 1.9, plat_y1 + 2.35, 0.14, 0.2, 6, 0.0, glow, MAT_VEHICLE_GLASS, 1.0, (true, false));
+        ring(buf, x, z, ca, sa, cx, cz, plat_y1 + 2.35, plat_y1 + 2.6, 0.24, 0.02, 6, 0.0, iron, MAT_METAL, 0.0, (false, false));
+    }
+
+    // ---- Boat pier (iskele) towards Salacak ----
+    let pier_x0 = isl_cx + plat_r - 1.5;
+    let pier_x1 = pier_x0 + 15.0;
+    let pier_cx = 0.5 * (pier_x0 + pier_x1);
+    bx(pier_cx, -2.5, 0.0, pier_x1 - pier_x0, 4.0, 6.0, stone_d, MAT_WALL, buf);
+    bx(pier_cx, 1.5, 0.0, pier_x1 - pier_x0, 0.12, 6.2, paving, MAT_COBBLE, buf);
+    for k in 0..4 {
+        let px = pier_x0 + 3.0 + k as f32 * 3.8;
+        for side in [-1.0_f32, 1.0] {
+            let pz = side * 2.6;
+            ring(buf, x, z, ca, sa, px, pz, 1.62, 2.05, 0.16, 0.14, 8, 0.0, iron, MAT_METAL, 0.0, (false, false));
+            ring(buf, x, z, ca, sa, px, pz, 2.05, 2.15, 0.22, 0.2, 8, 0.0, iron, MAT_METAL, 0.0, (true, true));
+        }
+    }
+    for side in [-1.0_f32, 1.0] {
+        let (px, pz) = (pier_x1 - 0.8, side * 2.4);
+        ring(buf, x, z, ca, sa, px, pz, 1.62, 4.6, 0.08, 0.06, 8, 0.0, iron, MAT_METAL, 0.0, (false, false));
+        ring(buf, x, z, ca, sa, px, pz, 4.6, 5.15, 0.16, 0.24, 6, 0.0, glow, MAT_VEHICLE_GLASS, 1.0, (true, false));
+        add_cone(buf, x, 0.0, z, ca, sa, px, 5.15, pz, 0.28, 0.32, 6, iron, MAT_METAL);
+    }
+
+    // ---- Stone hall (two storeys) with arched windows + tiled hip roof ----
+    let (hx, hz, hw, hd) = (-11.0, 0.0, 15.0, 13.0);
+    let hall_y1 = 9.2;
+    bx(hx, plat_y1, hz, hw, hall_y1 - plat_y1, hd, stone, MAT_MOSQUE, buf);
+    bx(hx, plat_y1, hz, hw + 0.5, 0.7, hd + 0.5, stone_d, MAT_WALL, buf);
+    bx(hx, 5.3, hz, hw + 0.3, 0.3, hd + 0.3, stone_l, MAT_WALL, buf);
+    bx(hx, hall_y1, hz, hw + 0.7, 0.45, hd + 0.7, stone_l, MAT_WALL, buf);
+    // Windows: lower floor dark, upper floor warm-lit (restaurant) at night.
+    for floor in 0..2 {
+        let (y0, h, col, mat, extra) = if floor == 0 { (2.9, 1.9, window, MAT_WALL, 0.0) } else { (6.3, 2.1, glow, MAT_VEHICLE_GLASS, 1.0) };
+        for i in 0..5 {
+            let wx = hx - hw * 0.5 + 1.6 + i as f32 * (hw - 3.2) / 4.0;
+            for side in [-1.0_f32, 1.0] {
+                let wz = hz + side * (hd * 0.5 + 0.06);
+                let p = |dx: f32, y: f32| xform(x, 0.0, z, ca, sa, wx + dx, y, wz);
+                let (a, b, c, d) = if side > 0.0 {
+                    (p(-0.5, y0), p(0.5, y0), p(0.5, y0 + h), p(-0.5, y0 + h))
+                } else {
+                    (p(0.5, y0), p(-0.5, y0), p(-0.5, y0 + h), p(0.5, y0 + h))
+                };
+                buf.quad(a, b, c, d, col, [0.0; 8], mat, extra);
+                // Arch head
+                buf.tri(d, c, p(0.0, y0 + h + 0.45), col, [0.0; 6], mat, extra);
+            }
+        }
+    }
+    {
+        let ry = hall_y1 + 0.45;
+        let (rl, rw) = (hw * 0.5 + 0.8, hd * 0.5 + 0.8);
+        let rh = 3.4;
+        let c = |a: f32, b: f32| xform(x, 0.0, z, ca, sa, hx + a * rl, ry, hz + b * rw);
+        let ra = xform(x, 0.0, z, ca, sa, hx - (rl - rw), ry + rh, hz);
+        let rb = xform(x, 0.0, z, ca, sa, hx + (rl - rw), ry + rh, hz);
+        let uv = [0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 0.0];
+        buf.quad(c(-1.0, -1.0), ra, rb, c(1.0, -1.0), roof, uv, MAT_ROOF_TILE, 0.0);
+        buf.quad(c(1.0, 1.0), rb, ra, c(-1.0, 1.0), roof, uv, MAT_ROOF_TILE, 0.0);
+        buf.tri(c(-1.0, 1.0), ra, c(-1.0, -1.0), roof, [0.0, 0.0, 0.5, 1.0, 1.0, 0.0], MAT_ROOF_TILE, 0.0);
+        buf.tri(c(1.0, -1.0), rb, c(1.0, 1.0), roof, [0.0, 0.0, 0.5, 1.0, 1.0, 0.0], MAT_ROOF_TILE, 0.0);
+    }
+    // Lead-domed annex on the north-east corner.
+    let (ax, az) = (5.5, 8.0);
+    bx(ax, plat_y1, az, 7.0, 4.6, 6.0, stone, MAT_MOSQUE, buf);
+    bx(ax, plat_y1 + 4.6, az, 7.4, 0.35, 6.4, stone_l, MAT_WALL, buf);
+    ring(buf, x, z, ca, sa, ax, az, plat_y1 + 4.95, plat_y1 + 5.6, 2.4, 2.4, 12, 0.0, stone_l, MAT_MOSQUE, 0.0, (false, false));
+    ring(buf, x, z, ca, sa, ax, az, plat_y1 + 5.6, plat_y1 + 7.0, 2.5, 1.7, 12, 0.0, lead, MAT_METAL, 0.0, (false, false));
+    ring(buf, x, z, ca, sa, ax, az, plat_y1 + 7.0, plat_y1 + 7.7, 1.7, 0.2, 12, 0.0, lead, MAT_METAL, 0.0, (false, false));
+    ring(buf, x, z, ca, sa, ax, az, plat_y1 + 7.7, plat_y1 + 8.6, 0.06, 0.03, 4, 0.0, gold, MAT_METAL, 0.0, (false, false));
+
+    // ---- Tower: octagonal stone base (burç) ----
+    let oct = FRAC_PI_8;
+    ring(buf, x, z, ca, sa, 0.0, 0.0, plat_y1, plat_y1 + 0.8, 6.3, 6.1, 8, oct, stone_d, MAT_WALL, 0.0, (false, true));
+    ring(buf, x, z, ca, sa, 0.0, 0.0, plat_y1 + 0.8, 11.6, 5.7, 5.35, 8, oct, stone, MAT_MOSQUE, 0.0, (false, false));
+    ring(buf, x, z, ca, sa, 0.0, 0.0, 11.6, 12.1, 5.8, 5.8, 8, oct, stone_l, MAT_WALL, 0.0, (true, true));
+    // Octagonal shaft
+    ring(buf, x, z, ca, sa, 0.0, 0.0, 12.1, 18.4, 4.5, 4.3, 8, oct, stone, MAT_MOSQUE, 0.0, (false, false));
+    // Windows on alternating faces of base and shaft (face normals at k·π/4).
+    for k in 0..8 {
+        let t = k as f32 * PI / 4.0;
+        let (c, s) = (t.cos(), t.sin());
+        for (r, y0, h, w) in [(5.55, 5.2, 2.4, 1.1), (4.42, 13.6, 2.8, 0.9)] {
+            if (k % 2 == 1 && r > 5.0) || (k % 2 == 0 && r < 5.0) {
+                continue;
+            }
+            let (tx, tz) = (-s, c);
+            let p = |u: f32, y: f32| xform(x, 0.0, z, ca, sa, c * (r + 0.05) + tx * u, y, s * (r + 0.05) + tz * u);
+            let (a, b, cc, d) = (p(w * 0.5, y0), p(-w * 0.5, y0), p(-w * 0.5, y0 + h), p(w * 0.5, y0 + h));
+            buf.quad(a, b, cc, d, window, [0.0; 8], MAT_WALL, 0.0);
+            buf.tri(d, cc, p(0.0, y0 + h + w * 0.5), window, [0.0; 6], MAT_WALL, 0.0);
+        }
+    }
+    // Corbels under the gallery
+    for k in 0..16 {
+        let t = (k as f32 + 0.5) / 16.0 * TAU;
+        let (cx, cz) = (t.cos() * 4.55, t.sin() * 4.55);
+        bar_local(buf, x, z, ca, sa, [cx, 17.7, cz], [cx * 1.18, 18.4, cz * 1.18], 0.16, stone_l, MAT_WALL);
+    }
+    // Lighthouse gallery (balcony) slab + railing
+    ring(buf, x, z, ca, sa, 0.0, 0.0, 18.4, 18.8, 5.7, 5.7, 8, oct, stone_l, MAT_WALL, 0.0, (true, true));
+    let rail_r = 5.45;
+    let corners: Vec<[f32; 2]> = (0..8).map(|i| {
+        let t = oct + i as f32 / 8.0 * TAU;
+        [t.cos() * rail_r, t.sin() * rail_r]
+    }).collect();
+    for i in 0..8 {
+        let a = corners[i];
+        let b = corners[(i + 1) % 8];
+        for j in 0..3 {
+            let f = j as f32 / 3.0;
+            let p = [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f];
+            bar_local(buf, x, z, ca, sa, [p[0], 18.8, p[1]], [p[0], 19.85, p[1]], 0.035, iron, MAT_METAL);
+        }
+        bar_local(buf, x, z, ca, sa, [a[0], 19.85, a[1]], [b[0], 19.85, b[1]], 0.045, iron, MAT_METAL);
+        bar_local(buf, x, z, ca, sa, [a[0], 19.3, a[1]], [b[0], 19.3, b[1]], 0.025, iron, MAT_METAL);
+    }
+    // Glazed lantern room + mullions + glowing light core (the beacon)
+    ring(buf, x, z, ca, sa, 0.0, 0.0, 18.8, 19.3, 3.5, 3.5, 8, oct, stone_l, MAT_WALL, 0.0, (false, false));
+    ring(buf, x, z, ca, sa, 0.0, 0.0, 19.3, 21.9, 3.3, 3.3, 8, oct, glow, MAT_VEHICLE_GLASS, 1.0, (false, false));
+    for i in 0..8 {
+        let t = oct + i as f32 / 8.0 * TAU;
+        let (cx, cz) = (t.cos() * 3.34, t.sin() * 3.34);
+        bar_local(buf, x, z, ca, sa, [cx, 19.3, cz], [cx, 21.9, cz], 0.07, iron, MAT_METAL);
+    }
+    ring(buf, x, z, ca, sa, 0.0, 0.0, 19.6, 21.4, 0.9, 0.9, 8, 0.0, core, MAT_VEHICLE_GLASS, 1.0, (true, true));
+    // Cornice + lead conical cap (kurşun külah) + gilded finial
+    ring(buf, x, z, ca, sa, 0.0, 0.0, 21.9, 22.4, 3.95, 3.95, 8, oct, iron, MAT_METAL, 0.0, (true, false));
+    ring(buf, x, z, ca, sa, 0.0, 0.0, 22.4, 22.9, 3.95, 3.7, 16, 0.0, lead, MAT_METAL, 0.0, (false, false));
+    add_cone(buf, x, 0.0, z, ca, sa, 0.0, 22.9, 0.0, 3.7, 6.0, 16, lead, MAT_METAL);
+    ring(buf, x, z, ca, sa, 0.0, 0.0, 28.6, 29.0, 0.12, 0.34, 8, 0.0, gold, MAT_METAL, 0.0, (false, false));
+    ring(buf, x, z, ca, sa, 0.0, 0.0, 29.0, 29.5, 0.34, 0.08, 8, 0.0, gold, MAT_METAL, 0.0, (false, false));
+    ring(buf, x, z, ca, sa, 0.0, 0.0, 29.5, 31.2, 0.07, 0.03, 6, 0.0, gold, MAT_METAL, 0.0, (false, true));
 }
 
 fn build_camlica_tower(buf: &mut MeshBuf, x: f32, base_y: f32, z: f32) {
@@ -227,4 +475,42 @@ pub fn build_global_landmarks() -> (Vec<crate::WorldVertex>, Vec<u32>) {
     build_camlica_tower(&mut buf, 7455.0, 218.0, -1213.0);
 
     (buf.verts, buf.indices)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::transit::MAT_VEHICLE_GLASS;
+
+    #[test]
+    fn maidens_tower_is_detailed_and_lit() {
+        let [kx, kz] = yt_data::to_xz(41.0211, 29.0041);
+        let mut buf = MeshBuf::new();
+        build_maidens_tower(&mut buf, kx, kz);
+        assert!(buf.verts.len() > 2500, "detail: {} verts", buf.verts.len());
+        assert!(buf.indices.iter().all(|&i| (i as usize) < buf.verts.len()));
+        let mut top: f32 = 0.0;
+        let mut max_r: f32 = 0.0;
+        for v in &buf.verts {
+            assert!(v.pos.iter().chain(v.normal.iter()).all(|c| c.is_finite()));
+            top = top.max(v.pos[1]);
+            max_r = max_r.max((v.pos[0] - kx).hypot(v.pos[2] - kz));
+        }
+        assert!((29.0..34.0).contains(&top), "finial height {top}");
+        assert!(max_r < 40.0, "footprint radius {max_r}");
+        // Glowing beacon high up + lit windows / lanterns lower down.
+        let glow: Vec<f32> = buf.verts.iter().filter(|v| v.mat_id == MAT_VEHICLE_GLASS && v.extra > 0.5).map(|v| v.pos[1]).collect();
+        assert!(glow.iter().any(|&y| y > 19.0 && y < 22.5), "lantern room glows");
+        assert!(glow.iter().any(|&y| y < 10.0), "windows / quay lanterns glow");
+        // Lead cap above the lantern, octagonal stone base below it.
+        assert!(buf.verts.iter().any(|v| v.mat_id == MAT_METAL && v.pos[1] > 25.0));
+        assert!(buf.verts.iter().any(|v| v.mat_id == MAT_MOSQUE && v.pos[1] > 11.0 && v.pos[1] < 12.0));
+    }
+
+    #[test]
+    fn global_landmarks_still_build() {
+        let (v, i) = build_global_landmarks();
+        assert!(!v.is_empty() && i.len() % 3 == 0);
+        assert!(i.iter().all(|&k| (k as usize) < v.len()));
+    }
 }
