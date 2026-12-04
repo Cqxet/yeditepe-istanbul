@@ -6,7 +6,7 @@ import { CATALOG, pickType, boatModels } from './vehicleModels.js';
 import { vehicleGeometries } from './vehicles.js';
 import { createFarCity } from './farCity.js';
 import { createSquareKit, fillOpenAreas, themeAt, SQUARE_ZONES, zoneAt } from './squares.js';
-import { G, facadeMaterial, roadMaterial, paverMaterial, terrainMaterial, roofMaterial, masonryMaterial } from './gfx/materials.js';
+import { G, facadeMaterial, roadMaterial, lineMaterial, shoulderMaterial, paverMaterial, terrainMaterial, roofMaterial, masonryMaterial } from './gfx/materials.js';
 
 const TILE = 500;
 const SEG_CELL = 16;
@@ -53,6 +53,7 @@ const cConc = C(0xa7a49d);
 const cConcD = C(0x8c8983);
 const cStone = C(0xb8ab95);
 const cCurb = C(0xd0ccc3);
+const cCurbS = C(0x8f8c86); // bordür taşı (eskimiş beton)
 const ROAD_TINT = [0xb8bac0, 0xc2c4c9, 0xcdced1, 0xd6cfc3, 0xe4dccd, 0xdcd3c2].map(C);
 
 function inPoly(x, z, p) {
@@ -66,13 +67,14 @@ function inPoly(x, z, p) {
 
 // ---------- Geometri biriktirici ----------
 class Buf {
-  constructor(uv = true) { this.p = []; this.n = []; this.u = uv ? [] : null; this.c = []; this.i = []; this.f = null; this.fv = null; }
+  constructor(uv = true) { this.p = []; this.n = []; this.u = uv ? [] : null; this.c = []; this.i = []; this.f = null; this.fv = null; this.r = null; this.rv = null; }
   v(x, y, z, nx, ny, nz, u, w, c) {
     this.p.push(x, y, z);
     this.n.push(nx, ny, nz);
     if (this.u) this.u.push(u, w);
     this.c.push(c.r, c.g, c.b);
     if (this.f) this.f.push(this.fv[0], this.fv[1], this.fv[2], this.fv[3]);
+    if (this.r) this.r.push(this.rv[0], this.rv[1], this.rv[2], this.rv[3]);
     return this.p.length / 3 - 1;
   }
   // a,b,c,d saat yönünün tersine (dışarıdan bakınca) dörtgen; düz normal
@@ -118,6 +120,7 @@ class Buf {
     g.setAttribute('normal', new THREE.Float32BufferAttribute(this.n, 3));
     if (this.u) g.setAttribute(this.f ? 'fuv' : 'uv', new THREE.Float32BufferAttribute(this.u, 2));
     if (this.f) g.setAttribute('aF', new THREE.Float32BufferAttribute(this.f, 4));
+    if (this.r) g.setAttribute('aRd', new THREE.Float32BufferAttribute(this.r, 4));
     g.setAttribute('color', new THREE.Float32BufferAttribute(this.c, 3));
     g.setIndex(this.p.length / 3 > 65535 ? new THREE.Uint32BufferAttribute(this.i, 1) : new THREE.Uint16BufferAttribute(this.i, 1));
     const m = new THREE.Mesh(g, mat);
@@ -216,7 +219,8 @@ export function createWorld(scene, textures, waterMat, treeKit) {
   const asphaltMat = roadMaterial(std({ map: textures.roadAsphalt, roughness: 0.9, ...po(-2) }));
   const cobbleMat = paverMaterial(std({ map: textures.roadCobble, roughness: 0.9, ...po(-1) }), 'cob');
   const sidewalkMat = paverMaterial(std({ map: textures.sidewalkTex, roughness: 0.92, ...po(-3) }), 'side');
-  const lineMat = std({ roughness: 0.7, ...po(-6) });
+  const lineMat = lineMaterial(std({ roughness: 0.7, ...po(-6) }));
+  const shoulderMat = shoulderMaterial(std({ roughness: 0.97, metalness: 0, side: THREE.DoubleSide, ...po(-1) }));
   const structMat = masonryMaterial(std({ roughness: 0.85, side: THREE.DoubleSide }), 0, 0, 0.75);
   const cityWallMat = masonryMaterial(std({ roughness: 0.92 }), 0.8, 0.36, 1, 1);
   const tramTrackMat = new THREE.MeshStandardMaterial({ map: textures.tramTrackTex, vertexColors: true, transparent: true, roughness: 0.5, metalness: 0.35, depthWrite: false, ...po(-8) });
@@ -410,6 +414,10 @@ export function createWorld(scene, textures, waterMat, treeKit) {
       if (r.g) for (let q = 0; q < r.g.length; q += 3) { gr[r.g[q] * 2] = r.g[q + 1] / 1000; gr[r.g[q] * 2 + 1] = r.g[q + 2] / 1000; }
       const road = { w: r.w, k: r.k, br: r.br || 0, ow: r.ow || 0, n: r.n || '', P, f, L, gr };
       d.roads.push(road);
+    }
+    weldRoadEnds(d.roads);
+    for (const road of d.roads) {
+      const { P, f } = road, n = P.length / 3, r = road;
       for (let i = 0; i < n - 1; i++) {
         const ax = P[i * 3], ay = P[i * 3 + 1], az = P[i * 3 + 2], bx = P[i * 3 + 3], by = P[i * 3 + 4], bz = P[i * 3 + 5];
         const len = Math.hypot(bx - ax, bz - az);
@@ -424,8 +432,43 @@ export function createWorld(scene, textures, waterMat, treeKit) {
     }
   }
 
+  // Veri dikişi: uç uca bağlanan iki yol (ör. yaklaşım yolu → viyadük) farklı kotta başlayabiliyor; aradaki basamak
+  // yolda havada duran bir levha gibi görünür. Yatayda 0,6 m içindeki uçlar ortak kota çekilir, fark 20 m'ye yayılır.
+  function weldRoadEnds(roads) {
+    const ends = [];
+    for (const r of roads) { const n = r.P.length / 3; if (r.k <= 2) ends.push([r, 0], [r, n - 1]); }
+    const shift = new Map();
+    for (const e of ends) {
+      const [r, ie] = e, x = r.P[ie * 3], y = r.P[ie * 3 + 1], z = r.P[ie * 3 + 2];
+      let sum = y, cnt = 1, far = false;
+      for (const o of ends) {
+        if (o === e || o[0] === r) continue;
+        const q = o[1] * 3, P = o[0].P;
+        if (Math.hypot(P[q] - x, P[q + 2] - z) > 0.6) continue;
+        const dy = P[q + 1] - y;
+        if (Math.abs(dy) > 2.2) continue; // üst/alt geçit: ayrı kotlar doğru
+        if (Math.abs(dy) >= 0.15) far = true;
+        sum += P[q + 1]; cnt++;
+      }
+      if (far) shift.set(e, sum / cnt - y);
+    }
+    for (const [[r, ie], dy] of shift) {
+      const P = r.P, n = P.length / 3, st = ie === 0 ? 1 : -1;
+      let dist = 0;
+      for (let i = ie; i >= 0 && i < n; i += st) {
+        if (i !== ie) dist += Math.hypot(P[i * 3] - P[(i - st) * 3], P[i * 3 + 2] - P[(i - st) * 3 + 2]);
+        if (dist >= 20) break;
+        const t = dist / 20;
+        P[i * 3 + 1] += dy * (1 - t * t * (3 - 2 * t));
+      }
+    }
+  }
+
   function buildRoads(d) {
     const asp = new Buf(), cob = new Buf(), side = d.sideB, line = new Buf(false), str = d.strB;
+    d.shB = new Buf(false); d.shB.r = []; d.shB.rv = [0, 0, 0, 0];
+    // asfalt köşe verisi aRd: (yol boyunca m, yanal m (+ sol), yarı genişlik, şerit sayısı + 0,5 tek yön); kavşak dolgusu 0
+    asp.r = []; asp.rv = [0, 0, 0, 0];
     const white = C(0xe9e6dc), yellow = C(0xd8b24a);
     const sk = (x, z) => localH(d, x, z);
 
@@ -449,10 +492,15 @@ export function createWorld(scene, textures, waterMat, treeKit) {
 
       // yüzey
       const base = buf.p.length / 3;
+      const lanesR = Math.max(1, Math.round((r.w - 0.8) / 3.3)) + (r.ow ? 0.5 : 0);
+      let along = sRand(P[0], P[2]) * 40;
       for (let i = 0; i < n; i++) {
+        if (i) along += Math.hypot(P[i * 3] - P[i * 3 - 3], P[i * 3 + 2] - P[i * 3 - 1]);
         const l = at(i, hw, lift), q = at(i, -hw, lift);
         col.copy(baseCol).multiplyScalar(0.9 + 0.16 * sRand(Math.round(P[i * 3] / 9), Math.round(P[i * 3 + 2] / 9)));
+        buf.rv = [along, hw, hw, lanesR];
         buf.v(l[0], l[1], l[2], 0, 1, 0, l[0] / S, l[2] / S, col);
+        buf.rv = [along, -hw, hw, lanesR];
         buf.v(q[0], q[1], q[2], 0, 1, 0, q[0] / S, q[2] / S, col);
         if (i) { const a = base + (i - 1) * 2; buf.i.push(a, a + 1, a + 3, a, a + 3, a + 2); }
       }
@@ -478,7 +526,12 @@ export function createWorld(scene, textures, waterMat, treeKit) {
             const b0 = at(i, sg * hw, h0), b1 = at(i + 1, sg * hw, h1);
             const c0 = at(i, sg * (hw + SIDEWALK_W), h0), c1 = at(i + 1, sg * (hw + SIDEWALK_W), h1);
             const uv = (p, q, r2, t) => [p[0] / 3, p[2] / 3, q[0] / 3, q[2] / 3, r2[0] / 3, r2[2] / 3, t[0] / 3, t[2] / 3];
-            if (sg > 0) { side.quad(a0, a1, b1, b0, cCurb, [0, 0, 1, 0, 1, 0.1, 0, 0.1]); side.quad(c0, b0, b1, c1, cCurb, uv(c0, b0, b1, c1)); } else { side.quad(a1, a0, b0, b1, cCurb, [0, 0, 1, 0, 1, 0.1, 0, 0.1]); side.quad(b0, c0, c1, b1, cCurb, uv(b0, c0, c1, b1)); }
+            // bordür taşı (16 cm, pahlı üst kenar) ayrı beton parça; kaldırım taşı bordürün arkasından başlar
+            const CW = 0.16, cc = h0 > 0.1 || h1 > 0.1 ? cCurbS : cCurb;
+            const bp0 = at(i, sg * (hw + 0.025), h0), bp1 = at(i + 1, sg * (hw + 0.025), h1);
+            const bf0 = at(i, sg * hw, h0 - 0.022), bf1 = at(i + 1, sg * hw, h1 - 0.022);
+            const k0 = at(i, sg * (hw + CW), h0), k1 = at(i + 1, sg * (hw + CW), h1);
+            if (sg > 0) { str.quad(a0, a1, bf1, bf0, cc); str.quad(bf0, bf1, bp1, bp0, cc); str.quad(k0, bp0, bp1, k1, cc); side.quad(c0, k0, k1, c1, cCurb, uv(c0, k0, k1, c1)); } else { str.quad(a1, a0, bf0, bf1, cc); str.quad(bf1, bf0, bp0, bp1, cc); str.quad(bp0, k0, k1, bp1, cc); side.quad(k0, c0, c1, k1, cCurb, uv(k0, c0, c1, k1)); }
             edge = hw + SIDEWALK_W;
           }
           const e0 = at(i, sg * edge, walk ? h0 : 0), e1 = at(i + 1, sg * edge, walk ? h1 : 0);
@@ -497,6 +550,18 @@ export function createWorld(scene, textures, waterMat, treeKit) {
             }
           } else {
             const t0 = sk(e0[0], e0[2]), t1 = sk(e1[0], e1[2]);
+            // banket: kaldırımsız asfalt yolun kenarında araziye yayılan toprak/çakıl şeridi (dış kenarı düzensiz)
+            if (!walk && r.k <= 2 && !(fl & 8) && segL > 1 && e0[1] - t0 > -0.4 && e0[1] - t0 < 0.7 && e1[1] - t1 > -0.4 && e1[1] - t1 < 0.7) {
+              const SW = r.k <= 1 ? 1.5 : 1.0;
+              const o0 = at(i, sg * (hw + SW), 0), o1 = at(i + 1, sg * (hw + SW), 0);
+              if (!onCarriageway(o0[0], o0[2], e0[1], null, -0.2) && !onCarriageway(o1[0], o1[2], e1[1], null, -0.2)) {
+                const g0 = [o0[0], sk(o0[0], o0[2]) + 0.04, o0[2]], g1 = [o1[0], sk(o1[0], o1[2]) + 0.04, o1[2]];
+                const i0 = [e0[0], e0[1] - 0.006, e0[2]], i1 = [e1[0], e1[1] - 0.006, e1[2]];
+                const sh = d.shB, bi = sh.p.length / 3;
+                for (const [pp, ac] of [[i0, 0], [g0, 1], [i1, 0], [g1, 1]]) { sh.rv = [ac, 0, 0, 0]; sh.v(pp[0], pp[1], pp[2], 0, 1, 0, 0, 0, cConc); }
+                if (sg > 0) sh.i.push(bi, bi + 2, bi + 3, bi, bi + 3, bi + 1); else sh.i.push(bi, bi + 1, bi + 3, bi, bi + 3, bi + 2);
+              }
+            }
             if (r.k >= 4 && e0[1] - t0 < 0.5 && e1[1] - t1 < 0.5) continue;
             const y0 = Math.min(e0[1] - 0.35, t0 - 0.3), y1 = Math.min(e1[1] - 0.35, t1 - 0.3);
             const c = e0[1] - t0 > 0.9 || e1[1] - t1 > 0.9 ? cStone : cConcD;
@@ -529,6 +594,27 @@ export function createWorld(scene, textures, waterMat, treeKit) {
             for (let o = -hw + 0.5; o < hw - 0.6; o += 1.05) strip(line, i, t0, t1, o + 0.55, o, 0.04, white);
           }
         }
+        // ---- dur çizgisi + yön okları (kavşağa giren şeritlerde; sağdan trafik: a→b yönü o < 0 tarafında) ----
+        if ((r.k <= 1 || (r.k === 2 && r.w >= 8)) && r.w >= 5.6 && !r.br && fl & 4 && !(fl & 8) && segL > 7) {
+          const before = i > 0 && f[i - 1] & 8, after = i < n - 2 && f[i + 1] & 8;
+          const pt = (t, o) => mix(at(i, o, 0.04), at(i + 1, o, 0.04), t);
+          const upQ = (a, b, c, d) => { const ny = (b[2] - a[2]) * (d[0] - a[0]) - (b[0] - a[0]) * (d[2] - a[2]); if (ny >= 0) line.quad(a, b, c, d, white); else line.quad(a, d, c, b, white); };
+          const upT = (a, b, c) => { const ny = (b[2] - a[2]) * (c[0] - a[0]) - (b[0] - a[0]) * (c[2] - a[2]); if (ny >= 0) line.tri(a, b, c, white); else line.tri(a, c, b, white); };
+          for (const end of after ? (before && !r.ow ? [1, 0] : [1]) : before && !r.ow ? [0] : []) {
+            // end 1: kavşak b ucunda, giriş a→b (o < 0; tek yönde tüm genişlik). end 0: kavşak a ucunda, giriş b→a (o > 0)
+            const tw = !r.ow, oA = end ? (tw ? -hw + 0.25 : -hw + 0.25) : 0.15, oB = end ? (tw ? -0.15 : hw - 0.25) : hw - 0.25;
+            const T = (m) => (end ? 1 - m / segL : m / segL); // kavşak ucundan m metre
+            upQ(pt(T(4.0), oA), pt(T(4.0), oB), pt(T(4.5), oB), pt(T(4.5), oA));
+            if (r.k <= 1 && segL > 10.5) {
+              const per = tw ? Math.max(1, Math.floor(lanesTot / 2)) : lanesTot, lw2 = (oB - oA) / per;
+              for (let q = 0; q < per; q++) {
+                const o = oA + (q + 0.5) * lw2;
+                upQ(pt(T(7.0), o - 0.08), pt(T(7.0), o + 0.08), pt(T(10.2), o + 0.08), pt(T(10.2), o - 0.08));
+                upT(pt(T(7.05), o - 0.36), pt(T(7.05), o + 0.36), pt(T(5.8), o));
+              }
+            }
+          }
+        }
         // ---- köprü ayağı ----
         if (r.br && run > 26) {
           run = 0;
@@ -549,16 +635,22 @@ export function createWorld(scene, textures, waterMat, treeKit) {
     for (let q = 0; q < j.length; q += 7) {
       const x = d.ox + j[q] / 10, y = j[q + 1] / 10, z = d.oz + j[q + 2] / 10, rad = j[q + 3] / 10, k = j[q + 4], gx = j[q + 5] / 1000, gz = j[q + 6] / 1000;
       const cobble = k >= 3, buf = cobble ? cob : asp, S = cobble ? 5 : 7, col = ROAD_TINT[Math.min(5, k)], dy = cobble ? -0.004 : 0.016;
+      if (buf.r) buf.rv = [0, 0, 0, 0];
+      // veri hatası: rampa birleşiminde dolgu, altından geçen yoldan belirgin yüksekse havada disk gibi kalır → çizme
+      const arr = segHash.get(hkey(Math.floor(x / SEG_CELL), Math.floor(z / SEG_CELL)));
+      if (arr && arr.some((s) => { const t = clamp((x - s.ax) * s.dx + (z - s.az) * s.dz, 0, s.len); const yy = s.ay + ((s.by - s.ay) * t) / s.len; return Math.hypot(x - s.ax - s.dx * t, z - s.az - s.dz * t) < s.hw && yy < y - 0.2 && yy > y - 3; })) continue;
       const c0 = buf.v(x, y + dy, z, 0, 1, 0, x / S, z / S, col);
-      for (let a = 0; a <= 10; a++) {
-        const t = (a / 10) * Math.PI * 2, ex = Math.cos(t) * rad, ez = Math.sin(t) * rad;
+      for (let a = 0; a <= 24; a++) {
+        const t = (a / 24) * Math.PI * 2, ex = Math.cos(t) * rad, ez = Math.sin(t) * rad;
         buf.v(x + ex, y + dy + gx * ex + gz * ez, z + ez, 0, 1, 0, (x + ex) / S, (z + ez) / S, col);
         if (a) buf.i.push(c0, c0 + a + 1, c0 + a);
       }
     }
     const lm = line.mesh(lineMat);
     d.lineMesh = lm;
-    return [asp.mesh(asphaltMat), cob.mesh(cobbleMat), lm];
+    const shm = d.shB.mesh(shoulderMat);
+    d.shB = null;
+    return [asp.mesh(asphaltMat), cob.mesh(cobbleMat), lm, shm];
   }
   function roadBelow(x, z, y) {
     const arr = segHash.get(hkey(Math.floor(x / SEG_CELL), Math.floor(z / SEG_CELL)));
@@ -1421,6 +1513,42 @@ export function createWorld(scene, textures, waterMat, treeKit) {
     }
   }
 
+  // Arazi ızgarası 10,4 m; rampa aralarında ve yamaçta üçgenler yolun/kaldırımın üstüne taşabiliyor.
+  // Yol (ve kaldırım) üzerinde örnek noktalar alınır; arazi yolun 12 cm altına inene kadar o üçgenin köşeleri alçaltılır.
+  // Karo kenarındaki köşelere dokunulmaz (komşu karoyla dikiş açılmasın); 2,5 m'den derin taşma tünel/alt geçit sayılır.
+  function conformTerrain(d) {
+    const h = d.h;
+    for (let pass = 0; pass < 2; pass++) for (const r of d.roads) {
+      if (r.br || r.k > 4) continue;
+      const { P, f } = r, n = P.length / 3, hw = r.w / 2;
+      for (let i = 0; i < n - 1; i++) {
+        const ax = P[i * 3], ay = P[i * 3 + 1], az = P[i * 3 + 2], bx = P[i * 3 + 3], by = P[i * 3 + 4], bz = P[i * 3 + 5];
+        const len = Math.hypot(bx - ax, bz - az);
+        if (len < 0.05) continue;
+        const lx = (bz - az) / len, lz = -(bx - ax) / len;
+        const sw = r.k >= 1 && r.k <= 2;
+        const eL = hw + (sw && f[i] & 1 ? SIDEWALK_W : 0.3), eR = hw + (sw && f[i] & 2 ? SIDEWALK_W : 0.3);
+        const steps = Math.max(1, Math.ceil(len / 2.5)), oc = Math.max(2, Math.ceil((eL + eR) / 1.6));
+        for (let q = 0; q <= steps; q++) {
+          const t = q / steps, cx = ax + (bx - ax) * t, cy = ay + (by - ay) * t, cz = az + (bz - az) * t;
+          for (let w = 0; w <= oc; w++) {
+            const o = -eR + ((eL + eR) * w) / oc, x = cx + lx * o, z = cz + lz * o;
+            const u = (x - d.ox) / CELL, v = (z - d.oz) / CELL;
+            if (u < 0 || v < 0 || u >= CELLS || v >= CELLS) continue;
+            const e = triH(h, u, v) - (cy - 0.12);
+            if (e <= 0 || e > 2.5) continue;
+            const i0 = u | 0, j0 = v | 0, k = j0 * N + i0, fu = u - i0, fv = v - j0;
+            for (const kk of fu + fv <= 1 ? [k, k + 1, k + N] : [k + N + 1, k + 1, k + N]) {
+              const ii = kk % N, jj = (kk / N) | 0;
+              if (ii === 0 || jj === 0 || ii === N - 1 || jj === N - 1 || h[kk] <= 0) continue;
+              h[kk] = Math.max(h[kk] - e, Math.min(h[kk], cy - 0.6));
+            }
+          }
+        }
+      }
+    }
+  }
+
   // ---------- Karo yaşam döngüsü ----------
   function* tileBuilder(d) {
     d.key = `${d.tx}_${d.tz}`;
@@ -1442,6 +1570,7 @@ export function createWorld(scene, textures, waterMat, treeKit) {
     loaded.set(d.key, d);
     const add = (list) => list.forEach((m) => { if (m) { m.matrixAutoUpdate = false; m.updateMatrix(); group.add(m); } });
     prepareRoads(d);
+    conformTerrain(d);
     add([buildTerrain(d)]);
     scene.add(group);
     yield;

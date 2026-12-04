@@ -223,6 +223,28 @@ Amaç: küçük bir bölgede "oyun gibi" görünümden gerçekçiliğe; beğenil
 - [ ] **İstanbul sokak yoğunluğu:** kavşak trafik ışıkları, İETT otobüs durakları, çöp konteynerleri, kaldırım dubaları, park çalıları ve sahil/meydan detayları.
 - [ ] **Performans kuralı:** tüm yeni geometri karo içi birleştirilmiş (`merged`) / `InstancedMesh` olacak ve 1080p Orta ayarda ≥ 60 FPS korunacak.
 
+### 0.9f Yolları güzelleştirme (her yerde) (dal `feat/yol-guzellestirme`, 2026-12-04)
+Test noktaları `yol-*` (`src/dev/shots.js`; otoyol, Barbaros, sahil yolu, Kadıköy/Bağcılar dar sokak, Balat arnavut kaldırımı; sürücü gözü + 18 m yukarıdan). Önce kareleri `.shots/yol-once/`.
+- [x] **1. Asfalt yüzeyi:**
+  - Asfalta yola hizalı köşe verisi (`aRd`: yol boyunca m, yanal m, yarı genişlik, şerit sayısı). Kavşak dolgusunda 0 (eski desen).
+  - Gölgelendirici (`roadMaterial`): şerit başına iki koyu, cilalı tekerlek izi; şerit ortasında kesik yağ izi; bordür dibinde koyu oluk (yağmurda su birikir), kenardan ~1,2 m içeriye toz ve döküntü; yola hizalı enine kazı yamaları ve kenara yakın uzun kanal dolguları (katran derzli); şerit sınırlarında dalgalı katran yılanı; enine çatlaklar (bazıları dolgulu). Eski dünya eksenli yamalar ve örümcek ağı çatlaklar kaldırıldı/hafifletildi. Fotoğraf dokusu döndürülmüş ikinci örnekle karıştırılıyor (tekrar kırıcı). Ton hafif sıcak (mavimsi değil).
+  - Maliyet (orta, 1920×1080, 60 kare ortalama GPU): `yol-otoyol-ust` 21,24 → 21,62 ms, `yol-barbaros` 22,75 → 20,28 ms → gürültü içinde. Kareler `.shots/yol-sonra2/`.
+- [x] **2. Yol çizgileri** (`lineMaterial`, `buildRoads`):
+  - Boya aşınıyor: geniş bölgelerde seyrelir, kenarları kırık (yakında delik delik); hafif sararma ve kir; ıslakta koyulaşır.
+  - Gece far ışığında geri yansıma (cam boncuklu boya): farın aydınlattığı çizgi sürücüye parlak döner (`uHeadPos/uHeadDir/uHeadPow`).
+  - Kavşağa giren şeritlerde 45 cm dur çizgisi (ana cadde, 8 m'den geniş sokak); ana caddelerde her giriş şeridine düz ok. Sağdan trafik: a→b yönü yolun sağ yarısı, tek yönlüde tüm genişlik. Test noktası `yol-kavsak-ust`.
+- [x] **3. Bordür, ızgara, rögar:**
+  - Bordür taşı ayrı beton parça (16 cm, pahlı üst kenar, eskimiş gri); kaldırım taşı bordürün arkasından başlar.
+  - Asfalt gölgelendiricisinde (geometri yok): bordür dibinde ~34 m'de bir 90×48 cm döküm yağmur ızgarası (çerçeve + yarıklar), şeritlerde ~47 m'de bir Ø 66 cm kabartma desenli rögar kapağı ve etrafında onarım halkası. Metal pürüzlülüğü ayrı.
+- [x] **4. Yol kenarları ve kavşaklar:**
+  - Banket: kaldırımsız asfalt yolun kenarında 1–1,5 m toprak/çakıl şeridi (`shoulderMaterial`), dış kenarı düzensiz (gürültüyle kesilir), dışa doğru seyrek ot. Kavşakta ve başka yolun üstüne taşacaksa çizilmez.
+  - Arazi yolu/kaldırımı delmesin (`conformTerrain`): 10,4 m'lik arazi ızgarası rampa aralarında yolun üstüne çıkıyordu (otoyoldaki düz yeşil alan). Yol üstündeki örnek noktalarda arazi yolun 12 cm altına inene kadar üçgen köşeleri alçaltılır; karo kenarına dokunulmaz, 2,5 m'den derin taşma tünel sayılır. Not: test kameraları araziye göre konumlandığı için yol kenarındaki noktalarda kamera biraz aşağı indi (Ortaköy, Galata karelerinde fark bundan).
+  - Yol uçlarının kot kaynağı (`weldRoadEnds`): yatayda 0,6 m içinde buluşan yol uçlarının kotu ortalanır, fark 20 m'ye yayılır (0,15–2,2 m arası basamaklar).
+  - Kavşak dolgusu 10 yerine 24 kenarlı; altındaki yoldan 0,2–3 m yüksekte kalacaksa çizilmez.
+  - Bilinen: `yol-otoyol`'da Çevre Yolu kolu ile Mecidiyeköy Viyadüğü yatayda üst üste biniyor, aralarında 1 m kot farkı var (OSM verisi); genel kuralla düzeltilmedi.
+- [x] **5. Arnavut kaldırımı ve yaya yolları:** pilotta kullanılan fotoğraf tabanlı taş (Poly Haven `cobblestone_square`) artık tüm arnavut kaldırımlı yollarda (servis, yaya caddesi, patika; `paverMaterial` 'cob'), 90–160 m arasında eski dokuya geçer.
+- [x] **Kontrol:** 15 yol noktası (`.shots/yol-son/`), yol dışı 12 noktada taban ↔ son (`.shots/fark-taban-yol-son/`): 9 noktada %0,1–1,6 (gürültü), Ortaköy meydan/cephe ve Galata'da kamera kayması. GPU (orta, 1920×1080, 60 kare ortalama), taban → son: `yol-barbaros` 20,85 → 20,96, `yol-balat` 26,03 → 25,59, `yol-otoyol-ust` 20,53 → 21,30, `yol-bagcilar` 23,69 → 23,72 ms → gürültü içinde. Konsol temiz.
+
 ---
 
 ## Faz 1 — Altyapı: haritanın büyüyebilmesi

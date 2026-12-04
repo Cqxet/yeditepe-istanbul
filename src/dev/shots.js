@@ -29,6 +29,21 @@ export const SHOTS = [
   { name: 'ortakoy-cephe', tod: 1, from: [41.04800, 29.02678, 1.7], to: [41.04781, 29.02572, 5] },
   { name: 'ortakoy-cami', tod: 1, xyz: [4240, 6, -4570, -2.59, 0.12] }, // denizden Ortaköy Camii
   { name: 'ortakoy-rihtim', tod: 1, xyz: [4140, 6, -4655, 0.25, -0.12] }, // rıhtım, korkuluk, kayıklar
+  // yollar: sürücü gözü (1,6 m) ve 18 m yukarıdan; otoyol, ana cadde, sahil yolu, dar sokak, arnavut kaldırımı
+  { name: 'yol-otoyol', tod: 1, xyz: [1463, 125.2, -6769.1, 1.5019, -0.05] },
+  { name: 'yol-otoyol-ust', tod: 1, xyz: [1451, 141.6, -6769.9, 1.5019, -0.75] },
+  { name: 'yol-barbaros', tod: 1, xyz: [2562, 36.4, -4414, -0.1443, -0.05] },
+  { name: 'yol-barbaros-ust', tod: 1, xyz: [2563.7, 52.8, -4425.9, -0.1443, -0.75] },
+  { name: 'yol-sahil', tod: 1, xyz: [-1871.2, 4, 260.1, 1.8856, -0.05] },
+  { name: 'yol-sahil-ust', tod: 1, xyz: [-1882.6, 20.4, 263.8, 1.8856, -0.75] },
+  { name: 'yol-kadikoy', tod: 1, xyz: [4224.3, 33.1, 1917, -0.3597, -0.05] },
+  { name: 'yol-kadikoy-ust', tod: 1, xyz: [4228.5, 49.5, 1905.8, -0.3597, -0.75] },
+  { name: 'yol-bagcilar', tod: 1, xyz: [-10158.4, 102.8, -3611.8, -0.2545, -0.05] },
+  { name: 'yol-bagcilar-ust', tod: 1, xyz: [-10154.7, 119.2, -3623.2, -0.2545, -0.75] },
+  { name: 'yol-balat', tod: 1, xyz: [-2302.4, 31.7, -2671.8, -2.1112, -0.05] },
+  { name: 'yol-balat-ust', tod: 1, xyz: [-2292.5, 48.1, -2665, -2.1112, -0.75] },
+  { name: 'yol-kavsak-ust', tod: 1, xyz: [2558.78, 43.1, -4391.2464, -0.1455, -0.5] }, // Barbaros, kavşağa giriş: dur çizgisi, oklar
+  { name: 'yol-gece', tod: 5, xyz: [2562, 36.4, -4414, -0.1443, -0.05] }, // Barbaros gece: çizgiler, rögar, lamba ışığı
 ];
 
 // requestAnimationFrame/setTimeout sayfa arka plandayken neredeyse durur; MessageChannel durmaz
