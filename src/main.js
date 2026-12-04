@@ -66,9 +66,10 @@ const textures = createTextures();
 const env = createEnvironment(renderer, scene);
 post = createPost(renderer, env.atmo.sky, env.ocean);
 applyGraphicsSettings();
-const lampMap = createLampMap();
+const lampMap = createLampMap(renderer);
 world = createWorld(scene, textures, env.waterMat, createTrees());
 world.setQuality(settings.quality);
+world.setWarmup(renderer, camera);
 const playerCar = createPlayerCar(scene, settings.vehicleStyle);
 const cockpit = createCockpit(playerCar);
 const playerChar = createPlayerCharacter(scene);
@@ -1115,7 +1116,10 @@ function frame(now) {
 
   // Güneş gölge kutusu & gökyüzü/Boğaz suyu güncellemesi
   env.update(elapsed, frozenElapsed === null ? dt : 0, camera.position);
-  if (frameNo++ % 10 === 0) { lampMap.update(active.x, active.z, world.getLoadedTiles().values(), world.getLampVersion()); world.updateGrass(camera.position.x, camera.position.z, settings.quality !== 'low'); }
+  // lamba haritası ve çim ayrı karelerde (aynı kareye binince takılma büyüyordu)
+  const fn = frameNo++ % 10;
+  if (fn === 0) lampMap.update(active.x, active.z, world.getLoadedTiles().values(), world.getLampVersion());
+  else if (fn === 5) world.updateGrass(camera.position.x, camera.position.z, settings.quality !== 'low');
 
   // Yavaş cihazlarda otomatik gölge optimizasyonu
   if (playing && !ui.isPaused() && settings.shadows && !autoDowngraded && !world.isPending()) {

@@ -1009,36 +1009,97 @@ export function loadMaterialTextures(renderer) {
 }
 
 // ---------- Lamba ışık haritası (oyuncu çevresinde 1 km) ----------
-export function createLampMap() {
-  const S = 512, EXT = 1024, px = EXT / S;
-  const data = new Float32Array(S * S * 4);
-  const tex = new THREE.DataTexture(data, S, S, THREE.RGBAFormat, THREE.FloatType);
-  tex.minFilter = tex.magFilter = THREE.LinearFilter;
-  tex.needsUpdate = true;
-  G.uLampMap.value = tex;
+// Her lamba ekran kartında toplamalı bir kare olarak çizilir (eskiden işlemcide 512×512 tabloya tek tek basılıp 4 MB
+// doku olarak yükleniyordu: her yenilemede 7–9 ms takılma). Düşüş formülü ve piksel merkezleri aynı: sonuç birebir.
+// R: Σk, G: Σk·lamba yüksekliği (gölgelendirici ağırlıklı ortalama yüksekliği G/R ile bulur).
+export function createLampMap(renderer) {
+  const S = 512, EXT = 1024, R = 19;
+  const floatBlend = renderer.extensions.has('EXT_float_blend');
+  const rt = new THREE.WebGLRenderTarget(S, S, {
+    type: floatBlend ? THREE.FloatType : THREE.HalfFloatType, format: THREE.RGBAFormat,
+    minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, depthBuffer: false, generateMipmaps: false,
+  });
+  G.uLampMap.value = rt.texture;
   G.uLampC.value.z = EXT;
-  let cx = 1e9, cz = 1e9, ver = -1;
+
+  // Kapasite aşılınca geometri baştan kurulur: three.js örnekli geometrinin ilk tamponunu (ve örnek sayısı sınırını)
+  // önbelleğe alıyor; aynı geometride tamponu değiştirmek haritayı boş bırakıyordu.
+  let geo = null, cap = 0, inst = null, mesh = null;
+  const grow = (n) => {
+    cap = Math.max(n, cap * 2, 16384);
+    const g = new THREE.InstancedBufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(new Float32Array([-1, -1, 0, 1, -1, 0, 1, 1, 0, -1, 1, 0]), 3));
+    g.setIndex([0, 1, 2, 0, 2, 3]);
+    inst = new THREE.InstancedBufferAttribute(new Float32Array(cap * 3), 3);
+    inst.setUsage(THREE.DynamicDrawUsage);
+    g.setAttribute('aLamp', inst);
+    if (geo) geo.dispose();
+    geo = g;
+    if (mesh) mesh.geometry = g;
+  };
+  grow(0);
+  const mat = new THREE.ShaderMaterial({
+    uniforms: { uC: { value: new THREE.Vector2() } },
+    vertexShader: `
+      attribute vec3 aLamp; uniform vec2 uC; varying vec2 vOff; flat varying float vH;
+      void main() {
+        vH = aLamp.y;
+        vOff = position.xy * ${R.toFixed(1)};
+        gl_Position = vec4((aLamp.xz + vOff - uC) / ${(EXT / 2).toFixed(1)}, 0.0, 1.0);
+      }`,
+    fragmentShader: `
+      varying vec2 vOff; flat varying float vH;
+      void main() {
+        float d = length(vOff);
+        if (d > ${R.toFixed(1)}) discard;
+        float q = 1.0 - (d / ${R.toFixed(1)}) * (d / ${R.toFixed(1)});
+        float k = q * q / (1.0 + d * d * 0.02);
+        gl_FragColor = vec4(k, k * vH, 0.0, 0.0);
+      }`,
+    blending: THREE.CustomBlending, blendEquation: THREE.AddEquation, blendSrc: THREE.OneFactor, blendDst: THREE.OneFactor,
+    blendEquationAlpha: THREE.AddEquation, blendSrcAlpha: THREE.OneFactor, blendDstAlpha: THREE.OneFactor,
+    depthTest: false, depthWrite: false,
+  });
+  mesh = new THREE.Mesh(geo, mat);
+  mesh.frustumCulled = false;
+  const scene = new THREE.Scene();
+  scene.add(mesh);
+  const cam = new THREE.Camera();
+  const clear = new THREE.Color();
+
+  let cx = 1e9, cz = 1e9, ver = -1, nLamps = 0;
   return {
+    rt, getGeometry: () => geo, // geliştirme: içerik okumak için
     update(x, z, tiles, version) {
       const nx = Math.round(x / 128) * 128, nz = Math.round(z / 128) * 128;
       if (nx === cx && nz === cz && version === ver) return;
-      cx = nx; cz = nz; ver = version;
-      data.fill(0);
-      const R = 19;
-      for (const t of tiles) {
-        for (const l of t.lampPos || []) {
-          const u = (l[0] - cx) / px + S / 2, v = (l[2] - cz) / px + S / 2, r = R / px;
-          if (u < -r || v < -r || u > S + r || v > S + r) continue;
-          for (let j = Math.max(0, Math.floor(v - r)); j <= Math.min(S - 1, Math.ceil(v + r)); j++) for (let i = Math.max(0, Math.floor(u - r)); i <= Math.min(S - 1, Math.ceil(u + r)); i++) {
-            const d = Math.hypot(i + 0.5 - u, j + 0.5 - v) * px;
-            if (d > R) continue;
-            const k = (1 - (d / R) ** 2) ** 2 / (1 + d * d * 0.02), o = (j * S + i) * 4;
-            data[o] += k; data[o + 1] += k * l[1];
-          }
-        }
+      cx = nx; cz = nz;
+      if (version !== ver) {
+        ver = version;
+        const all = [];
+        for (const t of tiles) if (t.lampPos) all.push(t.lampPos);
+        let n = 0;
+        for (const a of all) n += a.length;
+        if (n > cap) grow(n);
+        const arr = inst.array;
+        let o = 0;
+        for (const a of all) for (const l of a) { arr[o++] = l[0]; arr[o++] = l[1]; arr[o++] = l[2]; }
+        inst.needsUpdate = true;
+        nLamps = n;
       }
+      geo.instanceCount = nLamps;
+      mat.uniforms.uC.value.set(cx, cz);
+      const prevRT = renderer.getRenderTarget(), prevA = renderer.getClearAlpha(), prevAuto = renderer.autoClear;
+      renderer.getClearColor(clear);
+      renderer.setRenderTarget(rt);
+      renderer.setClearColor(0x000000, 0);
+      renderer.clear(true, false, false);
+      renderer.autoClear = false;
+      if (nLamps) renderer.render(scene, cam);
+      renderer.autoClear = prevAuto;
+      renderer.setClearColor(clear, prevA);
+      renderer.setRenderTarget(prevRT);
       G.uLampC.value.x = cx; G.uLampC.value.y = cz;
-      tex.needsUpdate = true;
     },
   };
 }

@@ -197,6 +197,10 @@ export function createWorld(scene, textures, waterMat, treeKit) {
   const queue = [];
   let building = null; // { it, d }
   let stage = ''; const stepLog = []; // geliştirme: uzun karo adımları (aşama, ms)
+  // Karo inşası kare bütçesine bağlı: döngüler bütçe dolunca (over) bir sonraki kareye bırakır
+  let sliceEnd = 0, removeWait = 0;
+  const over = () => performance.now() > sliceEnd;
+  let warmR = null, warmCam = null, asyncWarm = false; // açılışta (yükleme ekranı arkasında) beklemeden derlenir // yeni karonun gölgelendiricilerini göstermeden önce derlemek için (main.js setWarmup)
   const segHash = new Map();
   const polyHash = new Map();
   const navNodes = new Map();
@@ -227,6 +231,7 @@ export function createWorld(scene, textures, waterMat, treeKit) {
   const tramTrackMat = new THREE.MeshStandardMaterial({ map: textures.tramTrackTex, vertexColors: true, transparent: true, roughness: 0.5, metalness: 0.35, depthWrite: false, ...po(-8) });
   const railTrackMat = std({ map: textures.railTrackTex, ...po(-4) });
   const poleMat = new THREE.MeshStandardMaterial({ color: 0x2b3038, roughness: 0.55, metalness: 0.5 });
+  const tunnelLightMat = new THREE.MeshBasicMaterial({ color: 0xfff1d6 });
   const lampBulbMat = new THREE.MeshStandardMaterial({ color: 0xfff0cf, emissive: C(0xffc062), emissiveIntensity: 0.8, roughness: 0.3 });
   const trunkMat = new THREE.MeshStandardMaterial({ color: 0x6a5442, roughness: 0.95 });
   const crownMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.9, flatShading: true });
@@ -466,7 +471,7 @@ export function createWorld(scene, textures, waterMat, treeKit) {
     }
   }
 
-  function buildRoads(d) {
+  function* buildRoads(d) {
     const asp = new Buf(), cob = new Buf(), side = d.sideB, line = new Buf(false), str = d.strB;
     d.shB = new Buf(false); d.shB.r = []; d.shB.rv = [0, 0, 0, 0];
     // asfalt köşe verisi aRd: (yol boyunca m, yanal m (+ sol), yarı genişlik, şerit sayısı + 0,5 tek yön); kavşak dolgusu 0
@@ -474,7 +479,9 @@ export function createWorld(scene, textures, waterMat, treeKit) {
     const white = C(0xe9e6dc), yellow = C(0xd8b24a);
     const sk = (x, z) => localH(d, x, z);
 
+    let rc = 0;
     for (const r of d.roads) {
+      if ((++rc & 3) === 0 && over()) yield;
       const { P, L, f, gr } = r, n = P.length / 3, hw = r.w / 2;
       const cobble = r.k >= 3;
       const buf = cobble ? cob : asp, S = cobble ? 5 : 7;
@@ -641,6 +648,7 @@ export function createWorld(scene, textures, waterMat, treeKit) {
     // kavşak dolguları
     const j = d.j || [];
     for (let q = 0; q < j.length; q += 7) {
+      if ((++rc & 15) === 0 && over()) yield;
       const x = d.ox + j[q] / 10, y = j[q + 1] / 10, z = d.oz + j[q + 2] / 10, rad = j[q + 3] / 10, k = j[q + 4], gx = j[q + 5] / 1000, gz = j[q + 6] / 1000;
       const cobble = k >= 3, buf = cobble ? cob : asp, S = cobble ? 5 : 7, col = ROAD_TINT[Math.min(5, k)], dy = cobble ? -0.004 : 0.016;
       if (buf.r) buf.rv = [0, 0, 0, 0];
@@ -654,6 +662,7 @@ export function createWorld(scene, textures, waterMat, treeKit) {
         if (a) buf.i.push(c0, c0 + a + 1, c0 + a);
       }
     }
+    if (over()) yield;
     const lm = line.mesh(lineMat);
     d.lineMesh = lm;
     const shm = d.shB.mesh(shoulderMat);
@@ -778,7 +787,7 @@ export function createWorld(scene, textures, waterMat, treeKit) {
     d.bl = [];
     let cnt = 0;
     for (const b of d.b || []) {
-      if (++cnt % 60 === 0) yield;
+      if ((++cnt & 3) === 0 && over()) yield;
       let p = new Float32Array(b.p.length);
       for (let i = 0; i < p.length; i += 2) { p[i] = d.ox + b.p[i] / 10; p[i + 1] = d.oz + b.p[i + 1] / 10; }
       const n = p.length / 2;
@@ -918,7 +927,9 @@ export function createWorld(scene, textures, waterMat, treeKit) {
       addPoly(d, p, top);
       d.bl.push(p);
     }
+    if (over()) yield;
     out.push(wb.mesh(facadeMat, true), pas.mesh(structMat, true));
+    if (over()) yield;
     out.push(tileR.mesh(roofTileMat, true), flatR.mesh(roofFlatMat, true));
     d.roofDet = rd.mesh(roofDetMat, false);
     if (d.roofDet) { d.roofDet.userData.roofDet = true; out.push(d.roofDet); }
@@ -1338,8 +1349,9 @@ export function createWorld(scene, textures, waterMat, treeKit) {
       rec.poly = poly;
     };
     let cnt = 0;
+    stage = 'donati-yol';
     for (const s of d.segs) {
-      if (++cnt % 250 === 0) yield;
+      if ((++cnt & 31) === 0 && over()) yield;
       if (s.k > 4 || s.len < 3) continue;
       const mx = (s.ax + s.bx) / 2, mz = (s.az + s.bz) / 2, my = (s.ay + s.by) / 2;
       const rr = sRand(mx, mz);
@@ -1367,8 +1379,9 @@ export function createWorld(scene, textures, waterMat, treeKit) {
       }
     }
     // yeşil alan ağaçları
+    stage = 'donati-agac';
     for (let j = 0; j < CELLS; j += 2) {
-      if (j % 6 === 4) yield;
+      if (over()) yield;
       for (let i = 0; i < CELLS; i += 2) {
         const cls = d.g.charCodeAt(j * N + i) - 48;
         const cnt2 = cls === 2 ? 1.15 : cls === 3 ? 0.9 : cls === 1 ? 0.42 : cls === 7 ? 0.1 : cls === 0 ? 0.13 : 0;
@@ -1386,12 +1399,15 @@ export function createWorld(scene, textures, waterMat, treeKit) {
         }
       }
     }
-    const sq = yield* fillOpenAreas(d, TILE, { classAt, localH, free, nearestRoadDist, inClear, place, sRand, addPoly, trees, lamps, park });
+    stage = 'donati-meydan';
+    const sq = yield* fillOpenAreas(d, TILE, { over, classAt, localH, free, nearestRoadDist, inClear, place, sRand, addPoly, trees, lamps, park });
+    stage = 'donati-sokak';
     // ---- sokak eşyası: kavşak dubaları, trafik ışığı, otobüs durağı, çöp kutusu (kaldırımlı caddeler) ----
     {
       const add2 = (k, e) => (sq[k] ||= []).push(e);
       const nearAny = (list, x, z, r) => list.some((q) => (q[0] - x) ** 2 + (q[2] - z) ** 2 < r * r);
       for (const s of d.segs) {
+        if ((++cnt & 31) === 0 && over()) yield;
         if (s.k < 1 || s.k > 2 || s.br || s.len < 3 || s.f & 8) continue;
         const juncA = s.a.nb.some((q) => q !== s && q.f & 8), juncB = s.b.nb.some((q) => q !== s && q.f & 8);
         for (const [bit, sg] of [[1, 1], [2, -1]]) {
@@ -1433,6 +1449,8 @@ export function createWorld(scene, textures, waterMat, treeKit) {
         }
       }
     }
+    if (over()) yield;
+    stage = 'donati-lamba';
     const g = new THREE.Group();
     const add = (m) => m && g.add(m);
     const green = (h0, l0) => (c, e) => c.setHSL(h0 + (sRand(e[0], e[2]) - 0.5) * 0.05, 0.38, l0 + sRand(e[2], e[0]) * 0.1, THREE.SRGBColorSpace);
@@ -1463,6 +1481,8 @@ export function createWorld(scene, textures, waterMat, treeKit) {
     }
     d.lampPos = sqL.length ? lamps.concat(sqL) : lamps;
     lampVersion++;
+    if (over()) yield;
+    stage = 'donati-agacmesh';
     const hi = new THREE.Group(), lo = new THREE.Group();
     const byKind = { plane: [], oak: [], ash: [], pine: pines, cypress: cyp };
     for (const e of trees) { const q = sRand(e[0] * 0.7, e[2] * 1.3); byKind[q < 0.5 ? 'plane' : q < 0.78 ? 'oak' : 'ash'].push(e); }
@@ -1478,17 +1498,21 @@ export function createWorld(scene, textures, waterMat, treeKit) {
     d.treeHi = hi; d.treeLo = lo;
     g.add(hi, lo);
     for (const q of simits) { (sq.simit ||= []).push([q[0], q[1], q[2], q[3], 1]); d.seats.push([q[0] - Math.sin(q[3]) * 0.75, q[1], q[2] - Math.cos(q[3]) * 0.75, q[3], 1, 0.02 + sRand(q[0], q[2]) * 0.4]); }
+    if (over()) yield;
+    stage = 'donati-meydanmesh';
     const sqg = new THREE.Group();
     for (const [k, list] of Object.entries(sq)) { const glass = k === 'lampOldGlass', lens = sigLens[k.slice(-1)] && k.startsWith('sig') && k.includes('_') ? sigLens[k.slice(-1)] : null; const m = instanced(sqKit.geo[k], glass ? lampBulbMat : lens || sqKit.mat, list, null, !glass && !lens); m.name = "sq:" + k; sqg.add(m); }
     for (const o of sqg.children) { o.matrixAutoUpdate = false; o.updateMatrix(); }
     d.sqProps = sqg;
     g.add(sqg);
     // balkonlar
+    if (over()) yield;
+    stage = 'donati-balkon';
     if (d.balc && d.balc.length) {
       const list = [];
       let bc = 0;
       for (const [bx, bz, nx, nz, bw, y0, fh, nf] of d.balc) {
-        if (++bc % 120 === 0) yield;
+        if ((++bc & 15) === 0 && over()) yield;
         if (hitsBuilding(bx + nx * 1.5, bz + nz * 1.5, -99, true) || nearestRoadDist(bx, bz, 18) > 15) continue;
         for (let f = 0; f < nf && list.length < 2400; f++) list.push([bx, y0 + f * fh, bz, Math.atan2(nx, nz), bw * 0.94]);
       }
@@ -1520,6 +1544,8 @@ export function createWorld(scene, textures, waterMat, treeKit) {
       add(p); add(q);
     }
     // iskelelere bağlı tekneler
+    if (over()) yield;
+    stage = 'donati-tekne';
     if (boatModels.length && d.pi) {
       const by = boatModels.map(() => []);
       for (const pr of d.pi) {
@@ -1570,9 +1596,11 @@ export function createWorld(scene, textures, waterMat, treeKit) {
   // Arazi ızgarası 10,4 m; rampa aralarında ve yamaçta üçgenler yolun/kaldırımın üstüne taşabiliyor.
   // Yol (ve kaldırım) üzerinde örnek noktalar alınır; arazi yolun 12 cm altına inene kadar o üçgenin köşeleri alçaltılır.
   // Karo kenarındaki köşelere dokunulmaz (komşu karoyla dikiş açılmasın); 2,5 m'den derin taşma tünel/alt geçit sayılır.
-  function conformTerrain(d) {
+  function* conformTerrain(d) {
     const h = d.h;
+    let rc = 0;
     for (let pass = 0; pass < 2; pass++) for (const r of d.roads) {
+      if ((++rc & 7) === 0 && over()) yield;
       if (r.br || r.k > 4) continue;
       const { P, f } = r, n = P.length / 3, hw = r.w / 2;
       for (let i = 0; i < n - 1; i++) {
@@ -1623,16 +1651,22 @@ export function createWorld(scene, textures, waterMat, treeKit) {
     group.matrixAutoUpdate = false;
     d.group = group;
     loaded.set(d.key, d);
-    const add = (list) => list.forEach((m) => { if (m) { m.matrixAutoUpdate = false; m.updateMatrix(); group.add(m); } });
+    const add = (list) => list.forEach((m) => { if (m) { m.matrixAutoUpdate = false; m.updateMatrix(); group.add(m); guard(m); } });
     stage = 'yol-hazirlik';
     prepareRoads(d);
-    conformTerrain(d);
+    yield;
+    stage = 'arazi-uyum';
+    yield* conformTerrain(d);
+    carvePortals(d);
+    yield;
     stage = 'arazi';
     add([buildTerrain(d)]);
     scene.add(group);
     yield;
     stage = 'yollar';
-    add(buildRoads(d));
+    add(yield* buildRoads(d));
+    yield;
+    stage = 'raylar';
     add(buildRails(d));
     yield;
     stage = 'kiyi';
@@ -1643,6 +1677,9 @@ export function createWorld(scene, textures, waterMat, treeKit) {
     yield* buildBuildings(d, bm);
     add(bm);
     yield;
+    stage = 'tunel';
+    add(yield* buildPortals(d));
+    yield;
     stage = 'cami-simge';
     if (d.m) {
       const { mesh, feet } = buildMosques(d.m, d.ox, d.oz, inClear);
@@ -1651,12 +1688,15 @@ export function createWorld(scene, textures, waterMat, treeKit) {
     }
     for (const lm of LANDMARKS) {
       if (lm.alwaysMount || Math.floor(lm.x / TILE) !== d.tx || Math.floor(lm.z / TILE) !== d.tz) continue;
+      if (over()) yield;
+      stage = 'simge:' + (lm.name || lm.id || '?');
       let base = 1e9;
       const bo = lm.baseR || 26;
       for (const [ox, oz] of [[0, 0], [bo, 0], [-bo, 0], [0, bo], [0, -bo]]) base = Math.min(base, localH(d, lm.x + ox, lm.z + oz));
       const by = lm.pad ?? Math.max(0.2, base);
       const g = makeLandmark(lm, by);
       group.add(g);
+      guard(g);
       for (const f of footPolys(lm, by)) addPoly(d, new Float32Array(f.p), f.top);
     }
     yield;
@@ -1665,16 +1705,36 @@ export function createWorld(scene, textures, waterMat, treeKit) {
     d.props.matrixAutoUpdate = false;
     for (const o of d.props.children) { o.matrixAutoUpdate = false; o.updateMatrix(); }
     group.add(d.props);
+    guard(d.props);
     d.b = d.r = d.j = d.rl = d.cl = d.wl = d.wa = d.pi = null; // ham veriyi bırak
     if (far) far.setTileLoaded(d.tx, d.tz, true);
     d.done = true;
     applyLOD(d);
   }
 
+  // Henüz derlenmemiş malzemeli nesne ilk çizildiği karede gölgelendirici derlemesiyle takılma yapıyordu.
+  // Böyle nesneler derleme bitene kadar çizilmez (katman 1; ana ve gölge geçişleri yalnız katman 0'ı çizer),
+  // arka planda derlenir (KHR_parallel_shader_compile) ve hazır olunca katman 0'a döner. Görünürlüğe (LOD) dokunulmaz.
+  function guard(obj) {
+    if (!warmR || !asyncWarm) return;
+    obj.traverse((o) => {
+      if (!o.material || o.layers.mask !== 1) return;
+      let need = false;
+      for (const m of [].concat(o.material)) if (!warmR.properties.get(m).currentProgram) { need = true; break; }
+      if (!need) return;
+      o.layers.set(1);
+      let p;
+      try { p = warmR.compileAsync(o, warmCam, scene); } catch { p = Promise.resolve(); }
+      p.catch(() => {}).then(() => o.layers.set(0));
+    });
+  }
+
   let lodC = [0, 0];
-  function applyLOD(d) {
+  function applyLOD(d, force = true) {
     const cfg = Q_WORLD[quality];
     const dd = Math.max(Math.abs(d.tx - lodC[0]), Math.abs(d.tz - lodC[1]));
+    if (!force && d.lodDd === dd) return; // uzaklık sınıfı değişmediyse dokunma (karo sınırı geçişinde tarama hafiflesin)
+    d.lodDd = dd;
     if (d.props) d.props.visible = dd <= 2;
     if (d.lampMeshes) for (const m of d.lampMeshes) m.visible = dd <= cfg.lampDd;
     if (d.lineMesh) d.lineMesh.visible = dd <= 1;
@@ -1728,9 +1788,12 @@ export function createWorld(scene, textures, waterMat, treeKit) {
 
   function updateTiles(x, z, budgetMs = 5) {
     const ctx = Math.floor(x / TILE), ctz = Math.floor(z / TILE);
+    const l0 = performance.now();
     if (ctx !== lodC[0] || ctz !== lodC[1]) {
       lodC = [ctx, ctz];
-      for (const t of loaded.values()) if (t.done) applyLOD(t);
+      for (const t of loaded.values()) if (t.done) applyLOD(t, false);
+      const lm = performance.now() - l0;
+      if (lm > 3 && stepLog.length < 2000) stepLog.push(['lod-tarama', +lm.toFixed(1)]);
     }
     // yakından uzağa iste
     if (loading.size < 8) {
@@ -1742,8 +1805,8 @@ export function createWorld(scene, textures, waterMat, treeKit) {
       want.sort((a, b) => a[0] - b[0]);
       for (const [, k] of want) { if (loading.size >= 8) break; fetchTile(k); }
     }
-    for (const t of [...loaded.values()]) if (t.done && (Math.abs(t.tx - ctx) > LOAD_R + 1 || Math.abs(t.tz - ctz) > LOAD_R + 1)) removeTile(t.key);
     const t0 = performance.now();
+    sliceEnd = t0 + budgetMs;
     while (performance.now() - t0 < budgetMs) {
       if (!building) {
         if (!queue.length) break;
@@ -1757,6 +1820,18 @@ export function createWorld(scene, textures, waterMat, treeKit) {
       if (building.next().done) building = null;
       const sm = performance.now() - s0;
       if (sm > 6 && stepLog.length < 2000) stepLog.push([st === stage ? st : st + '>' + stage, +sm.toFixed(1)]);
+    }
+    // uzaklaşan karolar: karede en fazla bir tane; kare doluysa ertelenir ama en geç 15 karede bir (6'dan fazla birikmişse her kare) silinir
+    // (toplu silme tek karede takılma yapıyordu; hiç silmemek de karoları biriktirir)
+    let stale = null, nStale = 0;
+    for (const t of loaded.values()) if (t.done && (Math.abs(t.tx - ctx) > LOAD_R + 1 || Math.abs(t.tz - ctz) > LOAD_R + 1)) { stale ||= t; nStale++; }
+    if (!stale) removeWait = 0;
+    else if (nStale > 6 || performance.now() - t0 < budgetMs * 0.5 || (!building && !queue.length) || ++removeWait > 15) {
+      removeWait = 0;
+      const r0 = performance.now();
+      removeTile(stale.key);
+      const rm = performance.now() - r0;
+      if (rm > 3 && stepLog.length < 2000) stepLog.push(['karo-silme', +rm.toFixed(1)]);
     }
     updateDynamicLOD(x, z);
     if (far) far.update(x, z);
@@ -1963,26 +2038,226 @@ export function createWorld(scene, textures, waterMat, treeKit) {
     return out;
   }
 
-  // Tünel ağızları: beton kemer + karanlık derinlik. Geçiş main.js'te yapılır.
+  // Tünel ağızları. Geçiş main.js'te ışınlamayla yapılır; burada yalnız giriş noktaları toplanır,
+  // görünen yapı (alın duvarı, kanatlar, toprak örtü, iç kısım) karo inşasında buildPortals ile kurulur.
   const portals = [];
-  function buildTunnelPortals() {
-    const str = new Buf(false), dark = C(0x050506), black = new Buf(false);
+  function collectTunnelPortals() {
     for (const t of lines.tunnels || []) {
       for (const [k, o] of [['a', 'b'], ['b', 'a']]) {
         const e = t[k], f = t[o];
         const x = e[0] / 10, y = e[1] / 10, z = e[2] / 10, dx = e[3] / 1000, dz = e[4] / 1000; // içeri yön
-        const hw = t.k === 0 ? 7.2 : t.ow ? 5.6 : 6.2, H = 6.2;
-        const P = (u, v, h) => [x + dx * v - dz * u, y + h, z + dz * v + dx * u];
-        // kanatlar + alın
-        for (const s of [-1, 1]) str.box(x + dx * 7 - dz * s * (hw + 0.6), z + dz * 7 + dx * s * (hw + 0.6), dx, dz, 8, 0.6, y - 1, y + H + 1.2, cConc);
-        str.box(x + dx * 7, z + dz * 7, dx, dz, 8, hw + 1.2, y + H, y + H + 1.4, cConcD);
-        str.box(x - dx * 1.2, z - dz * 1.2, dx, dz, 0.5, hw + 2.2, y + H - 0.2, y + H + 2.4, cConc);
-        for (const q of [1, -1]) black.quad(P(-hw * q, 1.1, -0.6), P(hw * q, 1.1, -0.6), P(hw * q, 1.1, H), P(-hw * q, 1.1, H), dark);
+        const hw = t.k === 0 ? 7.2 : t.ow ? 5.6 : 6.2;
         portals.push({ x, y, z, dx, dz, hw, name: t.n, L: t.L, open: !(t.ow && k === 'b'), exit: { x: f[0] / 10, y: f[1] / 10, z: f[2] / 10, dx: -f[3] / 1000, dz: -f[4] / 1000 } });
       }
     }
-    const a = str.mesh(structMat, false), b = black.mesh(structMat, false);
-    for (const m of [a, b]) if (m) { m.frustumCulled = false; scene.add(m); }
+    // yan yana tüpler (çift yönlü yolun iki ağzı, biri geride olabilir) tek alın duvarında birleşir;
+    // grup, ilk ağzın karosunda kurulur (komşu karoya düşen ikiz de dahil)
+    const used = new Set();
+    for (const p0 of portals) {
+      if (used.has(p0)) continue;
+      used.add(p0);
+      const fx = p0.dx, fz = p0.dz, lx = -fz, lz = fx;
+      const ops = [{ c: 0, v: 0, hw: p0.hw + 0.3, y: p0.y, L: p0.L }];
+      for (const q of portals) {
+        if (used.has(q) || q.dx * fx + q.dz * fz < 0.9 || Math.abs(q.y - p0.y) > 3) continue;
+        const rx = q.x - p0.x, rz = q.z - p0.z, u = rx * lx + rz * lz, v = rx * fx + rz * fz;
+        if (Math.abs(v) > 24 || Math.abs(u) > p0.hw + q.hw + 8) continue;
+        used.add(q);
+        ops.push({ c: u, v, hw: q.hw + 0.3, y: q.y, L: q.L });
+      }
+      portalGroups.push({ p0, ops, tx: Math.floor(p0.x / TILE), tz: Math.floor(p0.z / TILE) });
+    }
+  }
+  const portalGroups = [];
+
+  // Ağız ölçüleri (m): açıklık yüksekliği, lento, yan ayak, toprak şevi, iç derinlik
+  const PT = { Hc: 5.4, lintel: 1.3, pier: 2.4, slope: 0.5, capSlope: 0.85, step: 2 };
+  const PSPAN = (PT.Hc + PT.lintel - 0.35) / PT.slope + 2;
+  const portalLp = (L) => clamp(L * 0.5 - PSPAN, 6, 18); // toprak örtünün düz kısmı (ağız düzleminden)
+  const portalDepth = (L) => portalLp(L) + 2.4; // iç kısım: tavan örtünün içinde kalsın
+  // Tünel gövdesi boyunca araziyi tabanın altına indir: tepe tünelin içinden geçmesin (üstünü toprak örtü kapatır)
+  function carvePortals(d) {
+    const h = d.h;
+    for (const p of portals) {
+      const dep = portalDepth(p.L) + CELL, lim = p.hw + 0.3 + CELL * 1.2, R = dep + lim;
+      if (p.x < d.ox - R || p.x > d.ox + TILE + R || p.z < d.oz - R || p.z > d.oz + TILE + R) continue;
+      const fy = p.y - 0.5;
+      for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) {
+        const rx = d.ox + i * CELL - p.x, rz = d.oz + j * CELL - p.z, v = rx * p.dx + rz * p.dz;
+        if (v < -CELL || v > dep || Math.abs(rz * p.dx - rx * p.dz) > (v < 0 ? p.hw + 0.3 + CELL * 0.75 : lim)) continue;
+        const k = j * N + i;
+        if (h[k] > fy) { d.h0 ||= h.slice(); h[k] = fy; } // oyulmadan önceki yüzey: toprak örtü onu geri doldurur
+      }
+    }
+  }
+  // oyulmamış arazi yüksekliği (komşu karo yüklü değilse kendi kenarına sıkıştır)
+  function origH(d, x, z) {
+    const tx = Math.floor(x / TILE), tz = Math.floor(z / TILE), t = loaded.get(`${tx}_${tz}`);
+    if (t && t.h instanceof Float32Array) return triH(t.h0 || t.h, (x - tx * TILE) / CELL, (z - tz * TILE) / CELL);
+    return triH(d.h0 || d.h, clamp((x - d.ox) / CELL, 0, CELLS - 0.001), clamp((z - d.oz) / CELL, 0, CELLS - 0.001));
+  }
+  const cTunWall = C(0xb4b0a6), cTunCeil = C(0x8e8b85), cTunFloor = C(0x2a2a2c), cTunBlack = C(0x030304);
+  function* buildPortals(d) {
+    const mine = portalGroups.filter((g) => g.tx === d.tx && g.tz === d.tz);
+    if (!mine.length) return [];
+    const str = new Buf(false), lit = new Buf(false);
+    const mp = [], mc = [], mi = [];
+    const mu = [];
+    const tint = (c, k) => new THREE.Color(c.r * k, c.g * k, c.b * k);
+    for (const grp of mine) {
+      if (over()) yield;
+      const p0 = grp.p0, fx = p0.dx, fz = p0.dz, lx = -fz, lz = fx;
+      const ops = grp.ops.map((o) => ({ ...o }));
+      ops.sort((a, b) => a.c - b.c);
+      for (const o of ops) { o.u0 = o.c - o.hw; o.u1 = o.c + o.hw; }
+      for (let i = 1; i < ops.length; i++) { // üst üste binen açıklıklar arasında en az 1.2 m ayak
+        const a = ops[i - 1], b = ops[i];
+        if (b.u0 < a.u1 + 1.2) { const m = (a.u1 + b.u0) / 2; a.u1 = m - 0.6; b.u0 = m + 0.6; }
+      }
+      const W = (u, v) => [p0.x + fx * v + lx * u, p0.z + fz * v + lz * u];
+      const gAt = (u, v) => { const [x, z] = W(u, v); return localH(d, x, z); };
+      const gOAt = (u, v) => { const [x, z] = W(u, v); return origH(d, x, z); };
+      const vf = Math.min(...ops.map((o) => o.v));
+      const yb = Math.min(...ops.map((o) => o.y)), yt = Math.max(...ops.map((o) => o.y));
+      const top0 = yt + PT.Hc + PT.lintel, soil = top0 - 0.35;
+      const pu0 = ops[0].u0 - PT.pier, pu1 = ops[ops.length - 1].u1 + PT.pier;
+      const minL = Math.min(...ops.map((o) => o.L));
+      const span = Math.max(0, (soil - yb) / PT.slope) + 2;
+      const lp = portalLp(minL), pv1 = vf + 0.6 + lp;
+      let depth = portalDepth(minL);
+      // ---- toprak örtü: ızgara, yollara/binalara doğru dik şevle iner ----
+      const st = PT.step, gu0 = pu0 - span - CELL, gv0 = vf + 0.6;
+      const nu = Math.ceil((pu1 + span + CELL - gu0) / st) + 1, nv = Math.ceil((pv1 + span + CELL - gv0) / st) + 1;
+      const gH = new Float32Array(nu * nv), gG = new Float32Array(nu * nv), gO = new Float32Array(nu * nv), cap = new Float32Array(nu * nv);
+      for (let j = 0; j < nv; j++) for (let i = 0; i < nu; i++) {
+        if (i === 0 && j % 6 === 5 && over()) yield;
+        const k = j * nu + i, u = gu0 + i * st, v = gv0 + j * st, [x, z] = W(u, v), g = localH(d, x, z);
+        gG[k] = g; gO[k] = origH(d, x, z);
+        const inBore = ops.some((o) => v <= o.v + 2 && u > o.u0 - 1 && u < o.u1 + 1); // geride kalan ikizin yaklaşım yolu örtüyü delmesin
+        cap[k] = !inBore && (onCarriageway(x, z, g, null, -1.5) || hitsBuilding(x, z, -99) || g < 0.3) ? g - 0.3 : Infinity;
+      }
+      if (over()) yield;
+      const cs = PT.capSlope * st, cd = cs * Math.SQRT2;
+      for (let pass = 0; pass < 2; pass++) { // iki geçişli uzaklık dönüşümü: engelden uzaklaştıkça yükselebilir
+        const r = pass === 0;
+        for (let jj = 0; jj < nv; jj++) for (let ii = 0; ii < nu; ii++) {
+          const j = r ? jj : nv - 1 - jj, i = r ? ii : nu - 1 - ii, s = r ? -1 : 1, k = j * nu + i;
+          let m = cap[k];
+          if (i + s >= 0 && i + s < nu) m = Math.min(m, cap[k + s] + cs);
+          if (j + s >= 0 && j + s < nv) {
+            const kk = k + s * nu;
+            m = Math.min(m, cap[kk] + cs);
+            if (i - s >= 0 && i - s < nu) m = Math.min(m, cap[kk - s] + cd);
+            if (i + s >= 0 && i + s < nu) m = Math.min(m, cap[kk + s] + cd);
+          }
+          cap[k] = m;
+        }
+      }
+      for (let j = 0; j < nv; j++) for (let i = 0; i < nu; i++) {
+        const k = j * nu + i, u = gu0 + i * st, v = gv0 + j * st;
+        const out = Math.hypot(Math.max(0, pu0 - u, u - pu1), Math.max(0, v - pv1));
+        gH[k] = Math.max(gO[k] - 0.3, Math.min(soil - PT.slope * out, cap[k]));
+      }
+      const gS = (u, v) => { // ızgaradan çift doğrusal örnek
+        const fu = clamp((u - gu0) / st, 0, nu - 1.001), fv = clamp((v - gv0) / st, 0, nv - 1.001), i = fu | 0, j = fv | 0, a = fu - i, b = fv - j, k = j * nu + i;
+        return (gH[k] * (1 - a) + gH[k + 1] * a) * (1 - b) + (gH[k + nu] * (1 - a) + gH[k + nu + 1] * a) * b;
+      };
+      // iç kısım yalnız örtünün tavanı aştığı yere kadar (arkadaki yola inen şev tünele girmesin)
+      for (const o of ops) {
+        const ceil = o.y + PT.Hc + 0.3;
+        for (let v = vf + 1; v <= vf + depth; v += 1) {
+          if (gS(o.u0 + 0.5, v) < ceil || gS(o.c, v) < ceil || gS(o.u1 - 0.5, v) < ceil) { depth = Math.max(3, v - vf - 1); break; }
+        }
+      }
+      for (let j = 0; j < nv; j++) for (let i = 0; i < nu; i++) { // tünel gövdesinin üstü her durumda örtülü
+        const u = gu0 + i * st, v = gv0 + j * st;
+        for (const o of ops) if (v <= vf + depth + st && u > o.u0 - 1.5 && u < o.u1 + 1.5) gH[j * nu + i] = Math.max(gH[j * nu + i], o.y + PT.Hc + 0.5);
+      }
+      const rowH = (u) => { // ön sıranın (duvar arkası) yüksekliği, u boyunca doğrusal
+        const f = clamp((u - gu0) / st, 0, nu - 1.001), i = f | 0, t = f - i;
+        return gH[i] * (1 - t) + gH[i + 1] * t;
+      };
+      const base = mp.length / 3, cGr = CLASS_COL[1];
+      for (let j = 0; j < nv; j++) for (let i = 0; i < nu; i++) {
+        const k = j * nu + i, [x, z] = W(gu0 + i * st, gv0 + j * st), r = sRand(x * 0.13, z * 0.17) * 0.2 + 0.9;
+        mp.push(x, gH[k], z); mu.push(x / 9, z / 9); mc.push(cGr.r * r, cGr.g * r, cGr.b * r);
+      }
+      for (let j = 0; j < nv - 1; j++) for (let i = 0; i < nu - 1; i++) {
+        const a = j * nu + i, b = a + 1, e = a + nu, f = e + 1;
+        if (gH[a] - gG[a] < 0.05 && gH[b] - gG[b] < 0.05 && gH[e] - gG[e] < 0.05 && gH[f] - gG[f] < 0.05) continue;
+        mi.push(base + a, base + b, base + e, base + b, base + f, base + e); // (u,v) çerçevesi aynalı: sarım ters
+      }
+      if (over()) yield;
+      // ---- alın duvarı + kanatlar: şerit şerit, üstü toprağın ön kesitini izler ----
+      const P = (u, v, y) => { const [x, z] = W(u, v); return [x, y, z]; };
+      const cuts = new Set([pu0, pu1]);
+      for (const o of ops) { cuts.add(o.u0); cuts.add(o.u1); }
+      for (let i = 0; i < nu; i++) cuts.add(gu0 + i * st);
+      const us = [...cuts].sort((a, b) => a - b);
+      const vF = vf - 0.15, vB = vf + 0.9;
+      const topAt = (u) => {
+        const h = rowH(u) + 0.35;
+        return u >= pu0 - 1e-3 && u <= pu1 + 1e-3 ? Math.max(top0, h) : h;
+      };
+      const opAt = (u) => ops.find((o) => u > o.u0 && u < o.u1);
+      let prev = false;
+      for (let n = 0; n < us.length - 1; n++) {
+        const ua = us[n], ub = us[n + 1];
+        const ta = topAt(ua), tb = topAt(ub), ga = gAt(ua, vf), gb = gAt(ub, vf);
+        const on = ta > gOAt(ua, vf) + 0.3 || tb > gOAt(ub, vf) + 0.3;
+        const o = opAt((ua + ub) / 2);
+        const ba = o ? o.y + PT.Hc : Math.min(ga, yb) - 0.6, bb = o ? o.y + PT.Hc : Math.min(gb, yb) - 0.6;
+        if (on) {
+          str.quad(P(ua, vF, ba), P(ub, vF, bb), P(ub, vF, tb), P(ua, vF, ta), cConc);
+          str.quad(P(ub, vB, bb), P(ua, vB, ba), P(ua, vB, ta), P(ub, vB, tb), cConcD);
+          if (o) str.quad(P(ua, vF, ba), P(ua, vB, ba), P(ub, vB, bb), P(ub, vF, bb), tint(cConcD, 0.8)); // lento altı
+          // başlık (harpuşta): hafif taşkın, koyu
+          str.quad(P(ua, vF - 0.18, ta), P(ub, vF - 0.18, tb), P(ub, vF - 0.18, tb + 0.28), P(ua, vF - 0.18, ta + 0.28), cConcD);
+          str.quad(P(ua, vF - 0.18, ta + 0.28), P(ub, vF - 0.18, tb + 0.28), P(ub, vB + 0.12, tb + 0.28), P(ua, vB + 0.12, ta + 0.28), cConcD);
+          if (!prev) str.quad(P(ua, vF - 0.18, ba), P(ua, vB + 0.12, ba), P(ua, vB + 0.12, ta + 0.28), P(ua, vF - 0.18, ta + 0.28), cConcD);
+        } else if (prev) {
+          const tp = topAt(ua);
+          str.quad(P(ua, vF - 0.18, Math.min(ga, yb) - 0.6), P(ua, vB + 0.12, Math.min(ga, yb) - 0.6), P(ua, vB + 0.12, tp + 0.28), P(ua, vF - 0.18, tp + 0.28), cConcD);
+        }
+        prev = on;
+      }
+      if (prev) { const ue = us[us.length - 1], tp = topAt(ue), g = gAt(ue, vf); str.quad(P(ue, vB + 0.12, Math.min(g, yb) - 0.6), P(ue, vF - 0.18, Math.min(g, yb) - 0.6), P(ue, vF - 0.18, tp + 0.28), P(ue, vB + 0.12, tp + 0.28), cConcD); }
+      if (over()) yield;
+      // ---- iç kısım: duvar, tavan, zemin derine doğru kararır; tavanda ışık bandı; dipte siyah ----
+      for (const o of ops) {
+        const y0 = o.y + 0.01, y1 = o.y + PT.Hc;
+        for (const ua of [o.u0, o.u1]) str.quad(P(ua, vF, o.y - 0.6), P(ua, vf + 0.05, o.y - 0.6), P(ua, vf + 0.05, y1), P(ua, vF, y1), cConc); // ağız yanakları
+        for (let v = vf; v < vf + depth - 1e-3; v += 3) {
+          const v2 = Math.min(v + 3, vf + depth), k1 = Math.max(0.04, Math.exp(-(v - vf) / 7)), k2 = Math.max(0.04, Math.exp(-(v2 - vf) / 7));
+          const L0 = tint(cTunWall, k1), L1 = tint(cTunWall, k2);
+          const seg = (a, b, c, e, c1, c2) => { const i = str.p.length / 3; str.quad(a, b, c, e, c1); str.c.splice(i * 3 + 3, 6, c2.r, c2.g, c2.b, c2.r, c2.g, c2.b); };
+          seg(P(o.u0, v, y0), P(o.u0, v2, y0), P(o.u0, v2, y1), P(o.u0, v, y1), L0, L1);
+          seg(P(o.u1, v2, y0), P(o.u1, v, y0), P(o.u1, v, y1), P(o.u1, v2, y1), L1, L0);
+          seg(P(o.u0, v, y1), P(o.u0, v2, y1), P(o.u1, v2, y1), P(o.u1, v, y1), tint(cTunCeil, k1), tint(cTunCeil, k2));
+          if (v2 > o.v + 0.05) { const va = Math.max(v, o.v + 0.05); seg(P(o.u1, va, y0), P(o.u1, v2, y0), P(o.u0, v2, y0), P(o.u0, va, y0), tint(cTunFloor, k1), tint(cTunFloor, k2)); }
+        }
+        str.quad(P(o.u0, vf + depth, y0), P(o.u1, vf + depth, y0), P(o.u1, vf + depth, y1), P(o.u0, vf + depth, y1), cTunBlack);
+        const rows = o.u1 - o.u0 > 10 ? [o.u0 + (o.u1 - o.u0) * 0.3, o.u0 + (o.u1 - o.u0) * 0.7] : [(o.u0 + o.u1) / 2];
+        for (const ru of rows) for (let v = vf + 2.5; v < vf + depth - 1.5; v += 5) {
+          const [x, z] = W(ru, v + 0.8);
+          lit.box(x, z, fx, fz, 0.8, 0.14, y1 - 0.08, y1 - 0.01, cConc);
+        }
+      }
+    }
+    const out = [str.mesh(structMat, true), lit.mesh(tunnelLightMat)];
+    if (mi.length) {
+      const g = new THREE.BufferGeometry();
+      g.setAttribute('position', new THREE.Float32BufferAttribute(mp, 3));
+      g.setAttribute('uv', new THREE.Float32BufferAttribute(mu, 2));
+      g.setAttribute('color', new THREE.Float32BufferAttribute(mc, 3));
+      g.setAttribute('aPave', new THREE.Float32BufferAttribute(new Float32Array(mp.length / 3), 1));
+      g.setIndex(mi);
+      g.computeVertexNormals();
+      const m = new THREE.Mesh(g, terrainMat);
+      m.castShadow = true; m.userData.cast = true; m.receiveShadow = true;
+      out.push(m);
+    }
+    return out;
   }
 
   async function init(x, z, onProgress) {
@@ -2000,7 +2275,7 @@ export function createWorld(scene, textures, waterMat, treeKit) {
     far = createFarCity(scene, range, base);
     far.setQuality(quality);
     await far.init();
-    buildTunnelPortals();
+    collectTunnelPortals();
     const ctx = Math.floor(x / TILE), ctz = Math.floor(z / TILE);
     const target = [...available].filter((k) => { const [tx, tz] = k.split('_').map(Number); return Math.abs(tx - ctx) <= 1 && Math.abs(tz - ctz) <= 1; });
     const t0 = performance.now();
@@ -2011,6 +2286,7 @@ export function createWorld(scene, textures, waterMat, treeKit) {
       if (done >= target.length) break;
       await new Promise((r) => setTimeout(r, 4));
     }
+    asyncWarm = true;
   }
 
   function isReadyAt(x, z) {
@@ -2031,6 +2307,7 @@ export function createWorld(scene, textures, waterMat, treeKit) {
     getOverview: () => overviewData,
     getOverviewImage: () => overviewImg,
     getLoadedTiles: () => loaded,
+    setWarmup(r, cam) { warmR = r; warmCam = cam; },
     stepLog,
     isPending: () => Boolean(building || queue.length || loading.size),
     setQuality(q) {

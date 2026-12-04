@@ -262,11 +262,25 @@ Test noktaları `kaldirim-sisli`, `kaldirim-kadikoy`, `kaldirim-bakirkoy` (+ `-u
 - [x] **Sebep:** oyuncu aracının far ışığı (`SpotLight`) far kapalıyken gizleniyordu (`entities.js`). Yaya moduna geçince sahnedeki spot ışık sayısı değişiyor, three.js bu yüzden sahnedeki **tüm** malzemelerin gölgelendiricilerini yeniden derliyordu. Ölçüm: ilk inişte tek kare 15.977 ms (49 program).
 - [x] **Düzeltme:** far ışığı hep görünür, kapalıyken şiddeti 0. Kokpit ve yürüyen karakter açılışta (yükleme ekranı arkasında) arka planda derleniyor (`prewarm`, `renderer.compileAsync`).
 - [x] **Sonuç** (`__yt.vehicleEvents()`, ilk tur, en uzun kare): iniş 15.977 → 105 ms, iç kamera 256 → 70 ms, biniş 374 → 97 ms. İkinci turda hepsi < 30 ms. Kalan tek seferlik 1–3 program: karakterin gölge (derinlik) gölgelendiricisi, içeriden görülen çift yüzlü cam.
-- [ ] **Sürüşteki takılmalar** (`__yt.drive()`, sahil yolu 90 km/s, 30 sn; p50 14 ms, p95 27 ms):
-  - Lamba ışık haritası her 128 m'de ve her karo bitişinde baştan çiziliyor: 7–9 ms + 4 MB doku yükleme → GPU'da çizilmeli.
-  - Karo adımları 7–10 ms (5 ms bütçe yalnız adımlar arasında kontrol ediliyor) → büyük adımlar bölünmeli.
-  - Çim ve lamba haritası aynı karede (her 10 karede bir) → farklı karelere dağıtılmalı.
-  - Temel kare GPU'da 21–25 ms (orta, 1080p) → dinamik çözünürlük ya da sabit 30 fps seçeneği.
+- [x] Sürüşteki takılmalar → 0.9i.
+
+### 0.9i Sürüşteki takılmalar, grafik düşürmeden (dal `fix/surus-kasma`, 2026-12-04)
+- [x] **Lamba ışık haritası GPU'da:** her lamba toplamalı bir kare olarak 512×512 hedefe çizilir (aynı düşüş formülü, aynı piksel merkezleri). Eskiden işlemcide tabloya basılıp 4 MB doku yükleniyordu: Barbaros'ta karo yüklenirken tek karede 15–16 ms → ~0. Not: three.js örnekli geometrinin ilk tamponunu önbelleğe alıyor; kapasite aşılınca geometri baştan kurulmalı (aynı geometride tampon değiştirmek haritayı boş bırakıyordu).
+- [x] **Çim ve lamba haritası ayrı karelerde** (her 10 karede 0. ve 5. kare).
+- [x] **Karo inşası kare bütçesine bağlı:** döngüler sabit sayaç yerine süreye bakar (`over()`, 5 ms). `buildRoads` ve `conformTerrain` adım adım çalışır; yol hazırlığı, arazi uyumu, arazi, yollar, raylar ayrı adımlar; bina birleştirme, donatı bölümleri, simge yapılar arasında bekleme noktası.
+- [x] **Karo silme ve LOD:** karede en fazla bir karo silinir, kare doluysa ertelenir (en geç 15 karede bir, 6'dan fazla birikmişse her kare). Karo sınırı geçişinde LOD yalnız uzaklık sınıfı değişen karolara uygulanır.
+- [x] **Yeni malzemeler arka planda derlenir:** henüz derlenmemiş malzemeli nesne derleme bitene kadar katman 1'de bekler (çizilmez), hazır olunca katman 0'a döner (`guard`). Karonun tamamını gizlemek denendi ve bırakıldı: bütün geometri tek karede GPU'ya yüklenip 70–120 ms takılma yapıyordu.
+- [x] **Sonuç** (`__yt.drive`, 90 km/s, 30 sn, taban → son): sahil yolu 33 ms'yi aşan kare 43 → 8, p99 40,3 → 28,3 ms, en uzun 163 → 41 ms; Barbaros 28 → 3, p99 38,0 → 28,9 ms, en uzun 48 → 37,5 ms. Görüntü: 11 gündüz/gece karesi aynı oturumdaki tabanla %0,0–0,8 (trafik); çim zaman zaman çekime yetişmiyor (çekim aracı zamanlaması, iki yönde de görüldü).
+- [ ] Kalan: ara sıra 8–11 ms'lik tek bina grubu adımı; temel kare GPU'da 17–23 ms (görünür pencerede tekrar ölçülmeli; okyanus/bulut güncellemesini seyreltmek, tam çözünürlüklü son işlem geçişi 2,9 ms).
+
+### 0.9j Tünel ve alt geçit ağızları (dal `feat/tunel-agzi`, 2026-12-04)
+- [x] **Sorun:** 233 tünelin 466 ağzı, düz arazinin üstünde duran sabit 8,6 m'lik gri bir kutuydu. Arkası ve üstü boştu, içi düz siyah bir yüzeydi, çift tüplerde iki kutu iç içe geçiyordu. Ölçüm: ağzın üstündeki ve arkasındaki arazi yol seviyesinde (−3…+4 m). Yol tünele inmiyor (geçiş ışınlamayla yapılıyor).
+- [x] **Gömülü ağız (cut-and-cover):** alın duvarı (açıklık 5,4 m, lento 1,3 m, yan ayaklar, koyu harpuşta) ve arkasında tünelin ilk 15–20 m'sini örten toprak tümsek. Tümsek arazi malzemesiyle çizilir (çim, dik şevde kaya geçişi kendiliğinden gelir) ve 2 m ızgarayla araziye oturur. Şev yanlarda ve arkada 1:2 iner. Yol veya bina gelirse önünde dikleşir (uzaklık dönüşümüyle). Alın duvarı yana doğru tümseğin kesitini izleyen eğimli kanatlara dönüşür.
+- [x] **İç kısım:** duvar, tavan ve zemin derine doğru kararır, tavanda ışık bantları var, dipte siyah kapak. Derinlik, tümseğin tavanı örttüğü yere kadar. Tünel gövdesi boyunca arazi tabanın altına indirilir (yoksa tepe içeriden görünüyordu), tümsek oyulmadan önceki yüzeye kadar geri doldurur.
+- [x] **Çift tüpler** (çift yönlü yolun iki ağzı, biri 24 m'ye kadar geride ya da komşu karoda olabilir) başlangıçta gruplanır ve tek alın duvarında birleşir.
+- [x] Yapı artık karo inşasında, zaman bütçesine bağlı adımlarla kurulur (eskiden açılışta tek, kırpılmayan bir ağdı). `portals` dizisi ve ışınlama değişmedi. Barbaros ve Dolmabahçe sürüşünde 6 ms'yi aşan tünel adımı yok.
+- [x] Çekimler `tunel-once` → `tunel-sonra` (8 kare: Taşkışla, Dolmabahçe, Barbaros, Cumhuriyet, Vecdi Diker; kuşbakışı ve sürücü gözü).
+- [ ] Bilinen: üstünden eş seviyede yol geçen alt geçitlerde tümsek alçalır, alın duvarı arkası boş kalabilir (yolun gerçekten inmesi ayrı bir iş). Tümseğin üstünde yürüme/sürüş fiziği yok (yalnız görsel). Çok yakın ikiz tüplerde yolun kenar duvarı komşu tüpün içinde görünebiliyor.
 
 ---
 

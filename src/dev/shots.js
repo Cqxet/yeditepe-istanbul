@@ -51,6 +51,15 @@ export const SHOTS = [
   { name: 'kaldirim-bakirkoy', tod: 1, xyz: [-8725.2306, 27.19, 2666.7019, 1.5999, -0.14] },
   { name: 'kaldirim-bakirkoy-ust', tod: 1, xyz: [-8728.2294, 32.4, 2666.7892, 1.5999, -0.95] },
   { name: 'yol-gece', tod: 5, xyz: [2562, 36.4, -4414, -0.1443, -0.05] }, // Barbaros gece: çizgiler, rögar, lamba ışığı
+  // Tünel ağızları (world.portals sırası): alt geçitler ve otoyol tüneli, üstten açılı + sürücü gözü
+  { name: 'tunel-56', tod: 1, xyz: [1182.1, 81.3, -4362.4, -2.0284, -0.268] }, // Taşkışla Caddesi alt geçidi (Taksim)
+  { name: 'tunel-117', tod: 1, xyz: [1454.8, 30.3, -3660.4, -2.0878, -0.268] }, // Dolmabahçe Gazhane Caddesi
+  { name: 'tunel-159', tod: 1, xyz: [2920.8, 140.8, -6248.8, -3.0954, -0.268] }, // Barbaros Bulvarı alt geçidi
+  { name: 'tunel-128', tod: 1, xyz: [774.2, 99.9, -3827.2, -0.0327, -0.268] }, // Cumhuriyet Caddesi
+  { name: 'tunel-8', tod: 1, xyz: [7044.4, 158.2, -1969.8, 1.3608, -0.268] }, // Vecdi Diker Tüneli (otoyol)
+  { name: 'tunel-9', tod: 1, xyz: [7769.5, 173.2, -1612.2, -1.7807, -0.268] },
+  { name: 'tunel-56-yol', tod: 1, xyz: [1169.6, 70.3, -4357.5, -2.3067, -0.06] },
+  { name: 'tunel-8-yol', tod: 1, xyz: [7055.3, 147.2, -1977.6, 1.0825, -0.06] },
 ];
 
 // requestAnimationFrame/setTimeout sayfa arka plandayken neredeyse durur; MessageChannel durmaz
