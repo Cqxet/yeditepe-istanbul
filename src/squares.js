@@ -130,11 +130,13 @@ export function createSquareKit() {
   k.cyl(0.06, 0.08, 3.4, 0, 2.4, 0, 0x1f2a24, 8); k.cyl(0.1, 0.07, 0.25, 0, 4.15, 0, 0x1f2a24, 8);
   for (const s of [-1, 1]) {
     k.box(0.7, 0.04, 0.04, s * 0.35, 4.2, 0, 0x1f2a24);
-    k.box(0.26, 0.42, 0.26, s * 0.7, 3.95, 0, 0xf3e3b0); // fener camı
     for (const [u, v] of [[-0.13, -0.13], [0.13, -0.13], [-0.13, 0.13], [0.13, 0.13]]) k.box(0.025, 0.44, 0.025, s * 0.7 + u, 3.95, v, 0x1f2a24);
     k.cone(0.22, 0.2, s * 0.7, 4.26, 0, 0x1f2a24, 4);
   }
   geo.lampOld = k.done();
+  // fener camları ayrı: gece yanan ampul malzemesiyle çizilir (world.js → lampBulbMat)
+  for (const s of [-1, 1]) k.box(0.24, 0.4, 0.24, s * 0.7, 3.95, 0, 0xffffff);
+  geo.lampOldGlass = k.done();
   // tezgâh (bijuteri / hediyelik): örtülü masa, çizgili tente, renkli ürünler
   for (const [name, c1, c2] of [['stallA', 0xb4322a, 0xf1ead8], ['stallB', 0x2b5f8a, 0xf1ead8], ['stallC', 0x2f6a45, 0xe8d9a8]]) {
     k.box(2.0, 0.06, 0.9, 0, 0.85, 0, 0x6b4a2e); k.box(2.04, 0.5, 0.94, 0, 0.6, 0, c1);
@@ -186,6 +188,9 @@ export function* fillOpenAreas(d, TILE, ctx) {
   const { classAt, localH, free, nearestRoadDist, inClear, place, sRand, addPoly, trees, lamps, park } = ctx;
   const out = {}, seats = (d.seats = []);
   const add = (type, x, y, z, h, s = 1) => (out[type] ||= []).push([x, y, z, h, s]);
+  // klasik lamba: gövde + yanan cam + zemini aydınlatan ışık kaydı (d.sqLights → lamba haritası ve hale)
+  const lights = (d.sqLights = []);
+  const oldLamp = (x, y, z, h) => { add('lampOld', x, y, z, h); add('lampOldGlass', x, y, z, h); lights.push([x, y, z, h]); };
   const poly = (x, z, h, w, l, top) => { const c = Math.cos(h), s = Math.sin(h), p = []; for (const [u, v] of [[-w, -l], [w, -l], [w, l], [-w, l]]) p.push(x + u * c + v * s, z - u * s + v * c); const q = addPoly(d, new Float32Array(p), top); q.prop = true; };
   const flat = (x, z, r) => { const y = localH(d, x, z); return Math.abs(localH(d, x + r, z) - y) < r * 0.09 + 0.1 && Math.abs(localH(d, x - r, z) - y) < r * 0.09 + 0.1 && Math.abs(localH(d, x, z + r) - y) < r * 0.09 + 0.1 && Math.abs(localH(d, x, z - r) - y) < r * 0.09 + 0.1; };
   const bench = (x, z, h, y = localH(d, x, z)) => {
@@ -227,7 +232,7 @@ export function* fillOpenAreas(d, TILE, ctx) {
           const ry = Math.max(QY, localH(d, rx, rz));
           add('rail', rx, ry, rz, rot); poly(rx, rz, rot, 1.0, 0.06, ry + 1.05);
           const lx = px + lx0 * 0.9, lz = pz + lz0 * 0.9;
-          if (w >= 1.5 && !near(lampsP, lx, lz, 14) && free(lx, lz, 0.6)) { const ly = yAt(lx, lz, 0.9); lampsP.push([lx, lz]); add('lampOld', lx, ly, lz, rot); poly(lx, lz, 0, 0.3, 0.3, ly + 4.4); }
+          if (w >= 1.5 && !near(lampsP, lx, lz, 14) && free(lx, lz, 0.6)) { const ly = yAt(lx, lz, 0.9); lampsP.push([lx, lz]); oldLamp(lx, ly, lz, rot); poly(lx, lz, 0, 0.3, 0.3, ly + 4.4); }
           const bx = px + lx0 * 2.4, bz = pz + lz0 * 2.4;
           if (w >= 3.5 && !near(benchesP, bx, bz, 7) && !near(lampsP, bx, bz, 2.5) && free(bx, bz, 1.2)) { benchesP.push([bx, bz]); bench(bx, bz, rot, yAt(bx, bz, 2.4)); }
           // demirli kayık: kıyıdan 6–10 m açıkta, derin suda
@@ -293,7 +298,7 @@ export function* fillOpenAreas(d, TILE, ctx) {
         } else if (k2 === 2 || k2 === 6) { // ağaç + iki bank
           add('pit', x, y, z, 0); trees.push([x, y - 0.1, z, r * 6.28, 0.8 + r2 * 0.35]);
           bench(x + 1.7, z, Math.PI / 2); bench(x - 1.7, z, -Math.PI / 2);
-        } else if (free(x, z, 0.8)) { add('lampOld', x, y, z, hd); poly(x, z, 0, 0.3, 0.3, y + 4.4); add('bin', x + 0.9, y, z, 0); }
+        } else if (free(x, z, 0.8)) { oldLamp(x, y, z, hd); poly(x, z, 0, 0.3, 0.3, y + 4.4); add('bin', x + 0.9, y, z, 0); }
         continue;
       }
       const near = rd < 14;
