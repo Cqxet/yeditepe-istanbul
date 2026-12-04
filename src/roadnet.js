@@ -183,6 +183,32 @@ export function connector(a, ta, b, tb, u, out) {
   return out;
 }
 
+// ---------- Tam sayı dizisi ↔ kısa metin (kavşak poligonları; kayıpsız) ----------
+// Her bileşen (step aralıklı) bir öncekinden farkla yazılır. Fark z = zigzag; ilk karakter a (0–90):
+// a < 60 → z = a; a < 90 → z = 60 + (a − 60)·91 + b; a = 90 → üç karakter daha (z < 753.571).
+const A91 = Array.from({ length: 92 }, (_, i) => String.fromCharCode(35 + i)).filter((c) => c.charCodeAt(0) !== 92).join(''); // ters bölü JSON'da iki karakter tutar
+const D91 = new Uint8Array(128); for (let i = 0; i < 91; i++) D91[A91.charCodeAt(i)] = i;
+export function packInts(a, step = 1) {
+  let s = '';
+  for (let i = 0; i < a.length; i++) {
+    const d = a[i] - (i >= step ? a[i - step] : 0), z = d < 0 ? -d * 2 - 1 : d * 2;
+    if (z < 60) s += A91[z]; else if (z < 2790) s += A91[60 + Math.floor((z - 60) / 91)] + A91[(z - 60) % 91]; else if (z < 753571) s += A91[90] + A91[Math.floor(z / 8281)] + A91[Math.floor(z / 91) % 91] + A91[z % 91]; else throw new Error('packInts: ' + d);
+  }
+  return s;
+}
+export function unpackInts(s, step = 1) {
+  const o = [];
+  for (let i = 0; i < s.length;) {
+    let z = D91[s.charCodeAt(i++)];
+    if (z === 90) { z = D91[s.charCodeAt(i)] * 8281 + D91[s.charCodeAt(i + 1)] * 91 + D91[s.charCodeAt(i + 2)]; i += 3; } else if (z >= 60) z = 60 + (z - 60) * 91 + D91[s.charCodeAt(i++)];
+    const d = z & 1 ? -(z + 1) / 2 : z / 2;
+    o.push(d + (o.length >= step ? o[o.length - step] : 0));
+  }
+  return o;
+}
+export const packJunc = (J) => ({ ...J, p: packInts(J.p, 3), t: packInts(J.t), b: J.b.map((r) => packInts(r)) });
+export const unpackJunc = (J) => (typeof J.p === 'string' ? { ...J, p: unpackInts(J.p, 3), t: unpackInts(J.t), b: J.b.map((r) => unpackInts(r)) } : J);
+
 // ---------- Trafik ışığı altyapısı ----------
 // Sinyalli kavşağın kolları yön eksenine göre iki gruba ayrılır; durum yalnız zamandan ve kavşak numarasından hesaplanır
 // (saklanan durum yok, her karo ve her araç aynı sonucu bulur).

@@ -7,7 +7,7 @@ import { vehicleGeometries } from './vehicles.js';
 import { createFarCity } from './farCity.js';
 import { createSquareKit, fillOpenAreas, themeAt, SQUARE_ZONES, zoneAt } from './squares.js';
 import { G, facadeMaterial, roadMaterial, lineMaterial, shoulderMaterial, signalLensMaterial, paverMaterial, terrainMaterial, roofMaterial, masonryMaterial } from './gfx/materials.js';
-import { META, isLink, roadsHash, applyNet, section, saneLanes, parseTurns, T_LEFT, T_RIGHT, T_THROUGH, T_SLIGHT_L, T_SLIGHT_R } from './roadnet.js';
+import { META, isLink, roadsHash, applyNet, section, saneLanes, unpackJunc, parseTurns, T_LEFT, T_RIGHT, T_THROUGH, T_SLIGHT_L, T_SLIGHT_R } from './roadnet.js';
 
 const TILE = 500;
 const SEG_CELL = 16;
@@ -525,7 +525,7 @@ export function createWorld(scene, textures, waterMat, treeKit) {
       }
     }
     roadVer++;
-    if (net && net.J) for (const J of net.J) { // kavşak poligonları: çizim ve fizik aynı üçgenleri kullanır
+    if (net && net.J) for (const J0 of net.J) { const J = unpackJunc(J0); // kavşak poligonları: çizim ve fizik aynı üçgenleri kullanır
       const n = J.p.length / 3, p = new Float32Array(n * 3);
       let x0 = 1e9, x1 = -1e9, z0 = 1e9, z1 = -1e9;
       for (let i = 0; i < n; i++) { const x = p[i * 3] = d.ox + J.p[i * 3] / 100, z = p[i * 3 + 2] = d.oz + J.p[i * 3 + 2] / 100; p[i * 3 + 1] = J.p[i * 3 + 1] / 100; x0 = Math.min(x0, x); x1 = Math.max(x1, x); z0 = Math.min(z0, z); z1 = Math.max(z1, z); }

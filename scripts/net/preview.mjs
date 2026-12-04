@@ -1,7 +1,7 @@
 // Yol ağı v2 kuşbakışı önizleme: node scripts/net/preview.mjs x z yarıçap çıktı.png [--v1]
 import fs from 'node:fs';
 import sharp from 'sharp';
-import { applyNet, normals, META, laneCenter } from '../../src/roadnet.js';
+import { applyNet, normals, META, laneCenter, unpackJunc } from '../../src/roadnet.js';
 const [x, z, R] = process.argv.slice(2, 5).map(Number), out = process.argv[5], v1 = process.argv.includes('--v1'), T = 500, S = 1400 / (2 * R);
 const X = (v) => ((v - x + R) * S).toFixed(1), Z = (v) => ((v - z + R) * S).toFixed(1);
 const o = [], top = [];
@@ -22,6 +22,6 @@ for (let a = Math.floor((x - R) / T); a <= Math.floor((x + R) / T); a++) for (le
     }
   });
   if (v1) for (let i = 0; i < (d.j || []).length; i += 7) o.push(`<circle cx="${X(ox + d.j[i] / 10)}" cy="${Z(oz + d.j[i + 2] / 10)}" r="${(d.j[i + 3] / 10) * S}" fill="#a33" fill-opacity=".35"/>`);
-  for (const J of net.J || []) for (let i = 0; i < J.t.length; i += 3) o.push(`<polygon points="${[0, 1, 2].map((c) => `${X(ox + J.p[J.t[i + c] * 3] / 100)},${Z(oz + J.p[J.t[i + c] * 3 + 2] / 100)}`).join(' ')}" fill="${J.s ? '#d9822b' : '#c94f4f'}" fill-opacity=".55" stroke="#611" stroke-width=".25"/>`);
+  for (const J of (net.J || []).map(unpackJunc)) for (let i = 0; i < J.t.length; i += 3) o.push(`<polygon points="${[0, 1, 2].map((c) => `${X(ox + J.p[J.t[i + c] * 3] / 100)},${Z(oz + J.p[J.t[i + c] * 3 + 2] / 100)}`).join(' ')}" fill="${J.s ? '#d9822b' : '#c94f4f'}" fill-opacity=".55" stroke="#611" stroke-width=".25"/>`);
 }
 await sharp(Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="1400" height="1400"><rect width="1400" height="1400" fill="#eee8dc"/>${o.join('')}${top.join('')}</svg>`)).png().toFile(out);

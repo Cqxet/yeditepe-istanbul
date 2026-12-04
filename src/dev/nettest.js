@@ -207,6 +207,23 @@ export function installNetTest(yt) {
     S.msOrt = r2(ms / steps); S.ortHiz = r2(S.yol / S.aracSn); S.aracSn = Math.round(S.aracSn); S.yol = Math.round(S.yol);
     return out(`${tag}-trafik`, S);
   };
+  // ---------- karo maliyeti: kurma süresi, geometri baytı, yığın (kare süresi için __yt.profile) ----------
+  T.cost = async (places, tag) => {
+    const R = [];
+    yt.pauseLoop(true);
+    for (const [name, x, z] of places) {
+      T.progress = `maliyet ${name}`;
+      const t00 = performance.now(), L = []; let build = 0;
+      while (performance.now() - t00 < 120000 && !(world.isReadyAt(x, z) && !world.isPending())) { const t0 = performance.now(); world.updateTiles(x, z, 8); const d = performance.now() - t0; build += d; L.push(d); await new Promise((r) => setTimeout(r, 0)); }
+      const seen = new Set(); let bytes = 0, tris = 0;
+      yt.scene.traverse((o) => { const g = o.geometry; if (!g || seen.has(g)) return; seen.add(g); for (const b of [...Object.values(g.attributes), g.index]) if (b) bytes += (b.array || b.data?.array)?.byteLength || 0; tris += (g.index ? g.index.count : g.attributes.position?.count || 0) / 3; });
+      L.sort((a, b) => b - a);
+      R.push({ ad: name, kurmaMs: Math.round(build), enUzunMs: r2(L[0] || 0), karo: world.getLoadedTiles().size, geoMB: r2(bytes / 1048576), ucgenK: Math.round(tris / 1000), heapMB: performance.memory ? Math.round(performance.memory.usedJSHeapSize / 1048576) : null });
+    }
+    yt.pauseLoop(false);
+    return out(`${tag}-maliyet`, R);
+  };
+
   yt.netTest = T;
   return T;
 }

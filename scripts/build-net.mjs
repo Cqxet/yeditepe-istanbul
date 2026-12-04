@@ -1,6 +1,7 @@
 // Yol ağı v2 üretici. Mevcut karolara (public/tiles) dokunmaz; yanlarına public/tiles/net/{karo}.json yazar.
 //   node --max-old-space-size=6000 scripts/build-net.mjs --range x0,x1,z0,z1   → yalnız bu karolar (pilot)
-//   node --max-old-space-size=12000 scripts/build-net.mjs --all                → bütün harita
+//   node scripts/build-net-all.mjs                                              → bütün harita (paralel bloklar; bunu --pad 2 ile çağırır)
+//   --pad n                                                                    → çevredeki n karo da hesaplanır ama yazılmaz (blok sınırı v1 kalmasın)
 //   --meta                                                                     → yalnız kimlik/katman/şerit, geometri yok
 // Önce build-tiles, build-decks ve build-ramps çalışmış olmalı (rampaya inen yolların geometrisi değiştirilmez).
 // Kaynak: .cache/osm/Istanbul.osm.pbf (karolarla aynı veri). Biçim: src/roadnet.js başı, YEDI_TEPE_ASAMA_3_RAPOR.md.
@@ -8,7 +9,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { readRoads, makeMatcher, listTiles, TILE } from './net/osm.mjs';
 import { junctionShape, finishShape } from './net/shape.mjs';
-import { CLASSES, isLink, roadsHash, normals, insertStations, guessLanes } from '../src/roadnet.js';
+import { CLASSES, isLink, roadsHash, normals, insertStations, guessLanes, packJunc } from '../src/roadnet.js';
 
 const argv = process.argv.slice(2), opt = (k) => { const i = argv.indexOf('--' + k); return i >= 0 ? argv[i + 1] ?? true : null; };
 const DIR = 'public/tiles', OUT = process.env.OUT || path.join(DIR, 'net'), PBF = '.cache/osm/Istanbul.osm.pbf';
@@ -27,11 +28,12 @@ else {
   if (![a, b, c, d].every(Number.isFinite)) { console.error('Kullanım: --range x0,x1,z0,z1 ya da --all'); process.exit(1); }
   target = all.filter((k) => { const [x, z] = k.split('_').map(Number); return x >= a && x <= b && z >= c && z <= d; });
 }
-const targetSet = new Set(target);
+const around = (list, n) => { const o = new Set(list); for (const k of list) { const [x, z] = k.split('_').map(Number); for (let i = -n; i <= n; i++) for (let j = -n; j <= n; j++) if (have.has(`${x + i}_${z + j}`)) o.add(`${x + i}_${z + j}`); } return o; };
+const targetSet = around(target, Number(opt('pad')) || 0); // v2 hesaplanan karolar; yazılanlar yalnız target
 // Komşu karolar da okunur: sınırdaki kavşak ve şerit geçişleri eksiksiz hesaplansın. Yalnız hedef karolar yazılır;
 // hedef dışına uzanan değişiklik o karoda uygulanamayacağı için sınıra değen öğeler v1'de bırakılır (inTarget).
-const load = new Set(target);
-if (!argv.includes('--all')) for (const k of target) { const [x, z] = k.split('_').map(Number); for (let i = -1; i <= 1; i++) for (let j = -1; j <= 1; j++) if (have.has(`${x + i}_${z + j}`)) load.add(`${x + i}_${z + j}`); }
+// Sıra hep karo listesinin sırası: komşu bloklar aynı kavşağı aynı sonuçla üretir.
+const near1 = around([...targetSet], 1), load = all.filter((k) => near1.has(k));
 
 log('OSM okunuyor…');
 const osm = readRoads(PBF), match = makeMatcher(osm);
@@ -593,8 +595,12 @@ if (!metaOnly) for (;;) {
       if (h === h && mine !== g) { if (!to) to = [p.s, h, mine]; continue; }
       if (!to) g.dy.push([v, NaN, false, p.s]);
     }
+    // kavşak düğümü sabittir: oradaki öteki yollar kendi kotunda kalır, bağlantı da düğüme farksız girer
+    const W = g.B, e0 = W[0], e1 = W[W.length - 1], hAt = (p) => { const v = p.next || p, h = v.R.dyH ? v.R.dyH[v.i] : NaN; return h === h ? h : 0; };
+    if (Math.abs(hAt(e0)) > 0.12 || (W.endNode >= 0 && Math.abs(hAt(e1)) > 0.12)) { bad = g; break; }
+    if (!to && W.endNode >= 0 && e1.s > g.shareEnd) to = [e1.s, 0, g];
     const D = to ? to[0] - ls : 1e9;
-    if (to && Math.abs(to[1] - last) > 0.2 && Math.abs(to[1] - last) / Math.max(D, 0.5) > 0.12) { bad = g.shareEnd < to[2].shareEnd ? g : to[2]; break; }
+    if (to && Math.abs(to[1] - last) > 0.2 && Math.abs(to[1] - last) / Math.max(D, 0.5) > 0.12) { bad = g.shareEnd <= to[2].shareEnd ? g : to[2]; break; }
     for (const e of g.dy) if (!e[2]) e[1] = D < 70 ? last + (to[1] - last) * smooth((e[3] - ls) / D) : last * (1 - smooth((e[3] - ls) / 35));
   }
   if (!bad) break;
@@ -679,8 +685,16 @@ if (!metaOnly) {
 // ---------- 10) Kavşak poligonları ----------
 const yTri = (res, x, z) => { for (let t = 0; t < res.tri.length; t += 3) { const [a, b, d] = [0, 1, 2].map((k) => res.pts[res.tri[t + k]]), D = (b[0] - a[0]) * (d[2] - a[2]) - (d[0] - a[0]) * (b[2] - a[2]), u = ((x - a[0]) * (d[2] - a[2]) - (d[0] - a[0]) * (z - a[2])) / D, v = ((b[0] - a[0]) * (z - a[2]) - (x - a[0]) * (b[2] - a[2])) / D; if (u >= -1e-3 && v >= -1e-3 && u + v <= 1.002) return a[1] + (b[1] - a[1]) * u + (d[1] - a[1]) * v; } return NaN; };
 if (!metaOnly) {
+  // ayrım bölgeleri kotu değiştirdi: kol çizgileri çözülen kotla yeniden (yüzey ve güvenceler bunu kullanır)
+  const lift = (A) => {
+    const W2 = walk({ R: A.a.R, i: A.i1, d: A.a.d }, A.W[A.W.length - 1].s + 0.01);
+    if (!W2.some((p) => p.R.dy)) return;
+    for (const p of W2) if (p.R.dy) p.y += p.R.dy[p.i];
+    W2.endNode = A.W.endNode; A.W = W2;
+  };
   for (const c of clusters.values()) {
     if (!c.shape) continue;
+    for (const A of [...c.arms, ...c.inner]) lift(A);
     const ends = c.arms.map((A) => {
       const R = A.cR, i = A.cv, l = edge(R, i, 1), r = edge(R, i, -1), dir = A.W.length && A.cut ? null : null;
       return { A, R, i, l, r, y: R.P[i * 3 + 1] + (R.dy ? R.dy[i] : 0), dir };
@@ -690,7 +704,7 @@ if (!metaOnly) {
     // güvence: poligon, içinde kalan yol eksenlerinin tamamını örtmeli (kıvrılıp geri dönen kollarda kesim düzlemi yanlış yeri kesebilir)
     const inT = (x, z) => { for (let t = 0; t < res.tri.length; t += 3) { const [a, b, d] = [0, 1, 2].map((k) => res.pts[res.tri[t + k]]), s1 = (b[0] - a[0]) * (z - a[2]) - (b[2] - a[2]) * (x - a[0]), s2 = (d[0] - b[0]) * (z - b[2]) - (d[2] - b[2]) * (x - b[0]), s3 = (a[0] - d[0]) * (z - d[2]) - (a[2] - d[2]) * (x - d[0]); if ((s1 >= -0.02 && s2 >= -0.02 && s3 >= -0.02) || (s1 <= 0.02 && s2 <= 0.02 && s3 <= 0.02)) return true; } return false; };
     let hole = false;
-    for (const A of [...c.arms, ...c.inner]) { const e = A.cut ? A.trim : A.W[A.W.length - 1].s; for (let s = 0.5; s < e - 0.3 && !hole; s += 1) { const q = ptAt(A.W, s); hole = !inT(q[0], q[1]); } if (hole) break; }
+    for (const A of [...c.arms, ...c.inner]) { const e = A.cut ? A.trim : A.W[A.W.length - 1].s; for (let s = 0.3; s < e - 0.3 && !hole; s += 0.12) { const q = ptAt(A.W, s); hole = !inT(q[0], q[1]); } if (hole) break; }
     if (hole) { c.fail = 'eksen_disi'; c.shape = null; inc('kavsak_v1_eksen_disi'); continue; }
     // güvence: yüzey, kollarının kotunda olmalı (kolları farklı katlara giden düğümde tek yüzey olmaz)
     let gap = 0;
@@ -787,7 +801,7 @@ for (const key of target) {
     for (let i = 0; i < q.pts.length; i++) p.push(cm(q.pts[i][0] - T.ox), cm(q.pts[i][1]), cm(q.pts[i][2] - T.oz));
     const e = { i: cid.get(c.id), k: q.k, p, t: q.tri, b: q.rings };
     if (q.sig) e.s = 1;
-    J.push(e);
+    J.push(packJunc(e));
   }
   if (J.length) o.J = J;
   const s = JSON.stringify(o);
@@ -796,9 +810,11 @@ for (const key of target) {
   netTiles.push(key);
 }
 // hangi karolarda v2 var
+if (!argv.includes('--no-index')) {
 const idxF = path.join(OUT, 'index.json'), old = fs.existsSync(idxF) && !argv.includes('--all') ? JSON.parse(fs.readFileSync(idxF, 'utf8')).tiles : [];
 fs.writeFileSync(idxF, JSON.stringify({ v: 2, tiles: [...new Set([...old, ...netTiles])].sort() }));
+}
 for (const k in ST) ST[k] = Math.round(ST[k] * 10) / 10;
 log(`${files} dosya, ${(bytes / 1e6).toFixed(2)} MB, bellek ${(process.memoryUsage().rss / 1e6).toFixed(0)} MB`);
-console.log(ST);
+if (argv.includes('--json')) console.log('JSON ' + JSON.stringify({ ...ST, dosya: files, bayt: bytes, rssMB: Math.round(process.memoryUsage().rss / 1e6) })); else console.log(ST);
 if (argv.includes('--debug')) fs.writeFileSync(path.join('.shots', 'net-debug.json'), JSON.stringify({ gores, tapers: tapers.length, fails: [...clusters.values()].filter((c) => c.fail && c.fail !== 'disarida').map((c) => [c.fail, c.nodes.size, c.arms[0] && Math.round(c.arms[0].W[0].x), c.arms[0] && Math.round(c.arms[0].W[0].z)]) }));

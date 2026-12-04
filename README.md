@@ -18,6 +18,7 @@ Derleme: `npm run build` (çıktı `dist/`).
 - `public/tiles/` — üretilmiş harita karoları
 - `public/models/`, `public/people/`, `public/textures/` — araç, insan ve doku dosyaları
 - `scripts/build-tiles.mjs` — karo üretici (`npm run tiles`; `.cache/` içinde OSM PBF, DEM ve bina verisi ister)
+- `scripts/build-net-all.mjs` — yol ağı v2 üretici (`npm run net`, ~30 dk; `public/tiles/net/`). Karolara dokunmaz; `.cache/osm/Istanbul.osm.pbf` ister. Tek bölge: `node scripts/build-net.mjs --range x0,x1,z0,z1`
 - `scripts/build-vehicles.mjs` — araç GLB üretici (`.cache/veh/` içinde kaynak modelleri ister)
 
 Kaynak veriler (`.cache/`) depoda yoktur; oyunu çalıştırmak için gerekmez.

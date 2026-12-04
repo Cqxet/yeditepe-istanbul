@@ -7,7 +7,7 @@
 //   dikis     kavşak poligonunun kol ağzı ile yol ucu arasında en büyük uzaklık (x, y, z), yalnız v2
 //   kayip     v1 kaplamasının v2'de boş kalan kısmı, m²; eksen: yol ekseninde kaplamasız kalan 1 m'lik örnekler (yanlışlıkla silinen yol)
 import fs from 'node:fs';
-import { applyNet, normals, META, isLink } from '../roadnet.js';
+import { applyNet, normals, META, isLink, unpackJunc } from '../roadnet.js';
 
 const T = 500, H = 0.25, M = T / H, DIR = 'public/tiles';
 const [X0, X1, Z0, Z1] = (process.argv[2] || '').split(',').map(Number), tag = process.argv[3] || 'son';
@@ -40,7 +40,7 @@ function load(a, b, v2) {
     for (let q = 0; q < 24; q++) c.push([x + Math.cos((q / 12) * Math.PI) * rad, y, z + Math.sin((q / 12) * Math.PI) * rad]);
     polys.push(c); c.disk = true;
   }
-  for (const J of net?.J || []) {
+  for (const J0 of net?.J || []) { const J = unpackJunc(J0);
     const v = []; for (let i = 0; i < J.p.length; i += 3) v.push([ox + J.p[i] / 100, J.p[i + 1] / 100, oz + J.p[i + 2] / 100]);
     const t = []; for (let i = 0; i < J.t.length; i += 3) { const q = [v[J.t[i]], v[J.t[i + 1]], v[J.t[i + 2]]]; q.jid = J.i; polys.push(q); t.push(q); }
     jn.push({ J, v });
