@@ -6,7 +6,7 @@ import { CATALOG, pickType, boatModels } from './vehicleModels.js';
 import { vehicleGeometries } from './vehicles.js';
 import { createFarCity } from './farCity.js';
 import { createSquareKit, fillOpenAreas, themeAt, SQUARE_ZONES, zoneAt } from './squares.js';
-import { G, facadeMaterial, roadMaterial, lineMaterial, shoulderMaterial, paverMaterial, terrainMaterial, roofMaterial, masonryMaterial } from './gfx/materials.js';
+import { G, facadeMaterial, roadMaterial, lineMaterial, shoulderMaterial, signalLensMaterial, paverMaterial, terrainMaterial, roofMaterial, masonryMaterial } from './gfx/materials.js';
 
 const TILE = 500;
 const SEG_CELL = 16;
@@ -233,6 +233,7 @@ export function createWorld(scene, textures, waterMat, treeKit) {
   const carPaintMat = new THREE.MeshStandardMaterial({ roughness: 0.35, metalness: 0.3 });
   const carDetailMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.4, metalness: 0.25 });
   const sqKit = createSquareKit();
+  const sigLens = { R: signalLensMaterial('R'), A: signalLensMaterial('A'), G: signalLensMaterial('G') };
   const propGeos = buildPropGeometries();
   const sharedGeos = new Set([...Object.values(propGeos), ...Object.values(sqKit.geo)]);
   let lampVersion = 0;
@@ -494,8 +495,10 @@ export function createWorld(scene, textures, waterMat, treeKit) {
       const base = buf.p.length / 3;
       const lanesR = Math.max(1, Math.round((r.w - 0.8) / 3.3)) + (r.ow ? 0.5 : 0);
       let along = sRand(P[0], P[2]) * 40;
+      const AL = new Float32Array(n);
       for (let i = 0; i < n; i++) {
         if (i) along += Math.hypot(P[i * 3] - P[i * 3 - 3], P[i * 3 + 2] - P[i * 3 - 1]);
+        AL[i] = along;
         const l = at(i, hw, lift), q = at(i, -hw, lift);
         col.copy(baseCol).multiplyScalar(0.9 + 0.16 * sRand(Math.round(P[i * 3] / 9), Math.round(P[i * 3 + 2] / 9)));
         buf.rv = [along, hw, hw, lanesR];
@@ -531,7 +534,11 @@ export function createWorld(scene, textures, waterMat, treeKit) {
             const bp0 = at(i, sg * (hw + 0.025), h0), bp1 = at(i + 1, sg * (hw + 0.025), h1);
             const bf0 = at(i, sg * hw, h0 - 0.022), bf1 = at(i + 1, sg * hw, h1 - 0.022);
             const k0 = at(i, sg * (hw + CW), h0), k1 = at(i + 1, sg * (hw + CW), h1);
+            const sv = side.p.length / 3, LW = SIDEWALK_W - CW, kc = r.k;
             if (sg > 0) { str.quad(a0, a1, bf1, bf0, cc); str.quad(bf0, bf1, bp1, bp0, cc); str.quad(k0, bp0, bp1, k1, cc); side.quad(c0, k0, k1, c1, cCurb, uv(c0, k0, k1, c1)); } else { str.quad(a1, a0, bf0, bf1, cc); str.quad(bf1, bf0, bp0, bp1, cc); str.quad(bp0, k0, k1, bp1, cc); side.quad(k0, c0, c1, k1, cCurb, uv(k0, c0, c1, k1)); }
+            // kaldırım köşe verisi: yol boyunca konum ve bordürden uzaklık (taş deseni yola hizalı olsun)
+            const rvs = sg > 0 ? [[AL[i], LW], [AL[i], 0], [AL[i + 1], 0], [AL[i + 1], LW]] : [[AL[i], 0], [AL[i], LW], [AL[i + 1], LW], [AL[i + 1], 0]];
+            for (let q = 0; q < 4; q++) side.r.splice((sv + q) * 4, 4, rvs[q][0], rvs[q][1], 1, kc);
             edge = hw + SIDEWALK_W;
           }
           const e0 = at(i, sg * edge, walk ? h0 : 0), e1 = at(i + 1, sg * edge, walk ? h1 : 0);
@@ -1379,6 +1386,52 @@ export function createWorld(scene, textures, waterMat, treeKit) {
       }
     }
     const sq = yield* fillOpenAreas(d, TILE, { classAt, localH, free, nearestRoadDist, inClear, place, sRand, addPoly, trees, lamps, park });
+    // ---- sokak eşyası: kavşak dubaları, trafik ışığı, otobüs durağı, çöp kutusu (kaldırımlı caddeler) ----
+    {
+      const add2 = (k, e) => (sq[k] ||= []).push(e);
+      const nearAny = (list, x, z, r) => list.some((q) => (q[0] - x) ** 2 + (q[2] - z) ** 2 < r * r);
+      for (const s of d.segs) {
+        if (s.k < 1 || s.k > 2 || s.br || s.len < 3 || s.f & 8) continue;
+        const juncA = s.a.nb.some((q) => q !== s && q.f & 8), juncB = s.b.nb.some((q) => q !== s && q.f & 8);
+        for (const [bit, sg] of [[1, 1], [2, -1]]) {
+          if (!(s.f & bit)) continue;
+          const lx = s.dz * sg, lz = -s.dx * sg;
+          const P = (t, o) => [s.ax + s.dx * t + lx * o, s.ay + ((s.by - s.ay) * t) / s.len + SIDEWALK_H, s.az + s.dz * t + lz * o];
+          // dubalar: kavşağa bakan uçta, bordürden 0,3 m içeride, 1,5 m arayla (ana caddede ve geniş sokakta)
+          if (s.k === 1 || s.w >= 7) for (const [jn, fromB] of [[juncA, false], [juncB, true]]) {
+            if (!jn) continue;
+            for (let m = 1.4; m < Math.min(s.len - 0.3, 9.5); m += 1.5) {
+              const p = P(fromB ? s.len - m : m, s.hw + 0.3);
+              if (free(p[0], p[2], 0.15) && !nearAny(lamps, p[0], p[2], 0.6)) add2('bollard', [p[0], p[1], p[2], 0, 1]);
+            }
+          }
+          // trafik ışığı: giriş yönünün sağındaki kaldırımda, dur çizgisinin hemen gerisinde
+          if (s.k === 1 && s.f & 4 && s.w >= 5.6 && s.len > 5.5) {
+            const inB = juncB && sg < 0, inA = juncA && sg > 0 && !s.ow;
+            if (inB || inA) {
+              const p = P(inB ? Math.max(0.5, s.len - 4.9) : Math.min(s.len - 0.5, 4.9), s.hw + 0.35);
+              const h = inB ? Math.atan2(-s.dx, -s.dz) : Math.atan2(s.dx, s.dz), big = s.w >= 9 ? 'sigL' : 'sigS';
+              if (free(p[0], p[2], 0.3) && !nearAny(lamps, p[0], p[2], 1.2)) for (const k of [big, big + '_R', big + '_A', big + '_G']) add2(k, [p[0], p[1], p[2], h, 1]);
+            }
+          }
+          // otobüs durağı: ana caddede ~300 m'de bir, kavşaktan uzakta, arkası binalara
+          if (s.k === 1 && s.len >= 7 && !juncA && !juncB) {
+            const p = P(s.len / 2, s.hw + 0.95);
+            if (place(p[0], p[2], 300) && free(p[0], p[2], 2.0) && !nearAny(trees, p[0], p[2], 2.4) && !nearAny(lamps, p[0], p[2], 2.2)) {
+              const h = Math.atan2(-lx, -lz);
+              add2('busStop', [p[0], p[1], p[2], h, 1]);
+              const ux = Math.cos(h) * 1.95, uz = -Math.sin(h) * 1.95, vx = Math.sin(h) * 0.8, vz = Math.cos(h) * 0.8;
+              addPoly(d, new Float32Array([p[0] - ux - vx, p[2] - uz - vz, p[0] + ux - vx, p[2] + uz - vz, p[0] + ux + vx, p[2] + uz + vz, p[0] - ux + vx, p[2] - uz + vz]), p[1] + 2.5).prop = true;
+            }
+          }
+          // çöp kutusu
+          if (s.len > 4) {
+            const p = P(s.len * (0.3 + 0.4 * sRand(s.ax, s.az)), s.hw + 0.45);
+            if (place(p[0], p[2], s.k === 1 ? 45 : 70) && free(p[0], p[2], 0.4) && !nearAny(lamps, p[0], p[2], 1) && !nearAny(trees, p[0], p[2], 1)) add2('bin', [p[0], p[1], p[2], sRand(p[2], p[0]) * 6.28, 1]);
+          }
+        }
+      }
+    }
     const g = new THREE.Group();
     const add = (m) => m && g.add(m);
     const green = (h0, l0) => (c, e) => c.setHSL(h0 + (sRand(e[0], e[2]) - 0.5) * 0.05, 0.38, l0 + sRand(e[2], e[0]) * 0.1, THREE.SRGBColorSpace);
@@ -1425,7 +1478,7 @@ export function createWorld(scene, textures, waterMat, treeKit) {
     g.add(hi, lo);
     for (const q of simits) { (sq.simit ||= []).push([q[0], q[1], q[2], q[3], 1]); d.seats.push([q[0] - Math.sin(q[3]) * 0.75, q[1], q[2] - Math.cos(q[3]) * 0.75, q[3], 1, 0.02 + sRand(q[0], q[2]) * 0.4]); }
     const sqg = new THREE.Group();
-    for (const [k, list] of Object.entries(sq)) { const glass = k === 'lampOldGlass'; const m = instanced(sqKit.geo[k], glass ? lampBulbMat : sqKit.mat, list, null, !glass); m.name = "sq:" + k; sqg.add(m); }
+    for (const [k, list] of Object.entries(sq)) { const glass = k === 'lampOldGlass', lens = sigLens[k.slice(-1)] && k.startsWith('sig') && k.includes('_') ? sigLens[k.slice(-1)] : null; const m = instanced(sqKit.geo[k], glass ? lampBulbMat : lens || sqKit.mat, list, null, !glass && !lens); m.name = "sq:" + k; sqg.add(m); }
     for (const o of sqg.children) { o.matrixAutoUpdate = false; o.updateMatrix(); }
     d.sqProps = sqg;
     g.add(sqg);
@@ -1563,6 +1616,7 @@ export function createWorld(scene, textures, waterMat, treeKit) {
     }
     flattenPads(d);
     d.strB = new Buf(false); d.sideB = new Buf();
+    d.sideB.r = []; d.sideB.rv = [0, 0, 0, 0]; // kaldırım: (yol boyunca m, bordürden uzaklık m, 1, yol sınıfı); diğer yüzeyler 0
     d.segs = []; d.cells = []; d.pcells = []; d.decks = []; d.trams = []; d.bl = []; d.roads = [];
     const group = new THREE.Group();
     group.matrixAutoUpdate = false;

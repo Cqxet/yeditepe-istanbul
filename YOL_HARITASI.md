@@ -245,6 +245,19 @@ Test noktaları `yol-*` (`src/dev/shots.js`; otoyol, Barbaros, sahil yolu, Kadı
 - [x] **5. Arnavut kaldırımı ve yaya yolları:** pilotta kullanılan fotoğraf tabanlı taş (Poly Haven `cobblestone_square`) artık tüm arnavut kaldırımlı yollarda (servis, yaya caddesi, patika; `paverMaterial` 'cob'), 90–160 m arasında eski dokuya geçer.
 - [x] **Kontrol:** 15 yol noktası (`.shots/yol-son/`), yol dışı 12 noktada taban ↔ son (`.shots/fark-taban-yol-son/`): 9 noktada %0,1–1,6 (gürültü), Ortaköy meydan/cephe ve Galata'da kamera kayması. GPU (orta, 1920×1080, 60 kare ortalama), taban → son: `yol-barbaros` 20,85 → 20,96, `yol-balat` 26,03 → 25,59, `yol-otoyol-ust` 20,53 → 21,30, `yol-bagcilar` 23,69 → 23,72 ms → gürültü içinde. Konsol temiz.
 
+### 0.9g Kaldırımlar ve sokak donatısı (dal `feat/kaldirim`, 2026-12-04)
+Test noktaları `kaldirim-sisli`, `kaldirim-kadikoy`, `kaldirim-bakirkoy` (+ `-ust`). Önce `.shots/kaldirim-once/`, sonra `.shots/kaldirim-sonra/`, yan yana `.shots/fark-kaldirim-once-kaldirim-sonra/`.
+- [x] **Yola hizalı kilit parke** (`paverMaterial`, kaldırım tamponu `sideB`'ye `aRd` = yol boyunca m, bordürden uzaklık m, 1, yol sınıfı):
+  - 20×10 cm şaşırtmalı parke, derzler `fwidth` ile yumuşatılmış (uzakta titremez); ara ara kırmızımsı ve kırık taş; bina dibinde ve bordür yanında kir; taş başına hafif eğim (normal).
+  - Ana caddede (yol sınıfı ≤ 1) bordürden ~0,8 m içeride 30 cm sarı hissedilebilir yüzey (kabartmalı).
+  - Hizalı veri olmayan yerlerde (meydan, eski dünya eksenli kaldırım) eski doku kalır.
+- [x] **Sokak donatısı** (`squares.js` geometrileri, `world.js` `buildProps` yerleşimi):
+  - Kavşak ağzında bolar dizisi (ana cadde veya 7 m'den geniş yol; bordürden 0,3 m, 1,5 m arayla).
+  - Trafik lambası: giriş yönünün sağ kaldırımında, kavşak ucundan 4,9 m geride; geniş yolda kollu tip. Lamba camları ayrı malzeme (`signalLensMaterial`): 60 sn'lik döngü (yeşil %45, sarı %5, kırmızı %50), 40 m'lik hücre başına rastgele evre, dik yöndeki girişler ters evrede; gece parlıyor.
+  - Ana caddede ~300 m'de bir otobüs durağı (çarpışmalı); kaldırımlı yollarda çöp kutusu (ana caddede ~45 m, diğerlerinde ~70 m arayla).
+- [x] **Kontrol:** 9 nokta, değişen piksel %2–8 (kaldırım ve donatı). GPU (orta, 1920×1080, 60 kare ortalama), aynı oturumda taban ↔ sonra iki tur: `yol-barbaros` 24,1/21,1 → 24,0/23,8, `yol-otoyol-ust` 21,9/23,1 → 22,8/23,0, `yol-bagcilar` 23,6/25,3 → 25,6/25,6 ms → gürültü içinde (en fazla ~+1 ms). Çizim çağrısı +50–70 (donatı türü başına karo başına bir InstancedMesh). Donatıyı gizlemek ya da parke gölgelendiricisini kapatmak GPU süresini ölçülebilir değiştirmedi. `npm run build` temiz.
+  - İleride: lamba camları renk başına ayrı çizim (karo başına 6); tek geometri + renk özniteliğiyle 2'ye inebilir.
+
 ---
 
 ## Faz 1 — Altyapı: haritanın büyüyebilmesi
