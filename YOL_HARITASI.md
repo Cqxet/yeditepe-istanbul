@@ -258,6 +258,16 @@ Test noktaları `kaldirim-sisli`, `kaldirim-kadikoy`, `kaldirim-bakirkoy` (+ `-u
 - [x] **Kontrol:** 9 nokta, değişen piksel %2–8 (kaldırım ve donatı). GPU (orta, 1920×1080, 60 kare ortalama), aynı oturumda taban ↔ sonra iki tur: `yol-barbaros` 24,1/21,1 → 24,0/23,8, `yol-otoyol-ust` 21,9/23,1 → 22,8/23,0, `yol-bagcilar` 23,6/25,3 → 25,6/25,6 ms → gürültü içinde (en fazla ~+1 ms). Çizim çağrısı +50–70 (donatı türü başına karo başına bir InstancedMesh). Donatıyı gizlemek ya da parke gölgelendiricisini kapatmak GPU süresini ölçülebilir değiştirmedi. `npm run build` temiz.
   - İleride: lamba camları renk başına ayrı çizim (karo başına 6); tek geometri + renk özniteliğiyle 2'ye inebilir.
 
+### 0.9h Kasma: arabadan iniş ve kamera geçişlerinde donma (dal `fix/kasma`, 2026-12-04)
+- [x] **Sebep:** oyuncu aracının far ışığı (`SpotLight`) far kapalıyken gizleniyordu (`entities.js`). Yaya moduna geçince sahnedeki spot ışık sayısı değişiyor, three.js bu yüzden sahnedeki **tüm** malzemelerin gölgelendiricilerini yeniden derliyordu. Ölçüm: ilk inişte tek kare 15.977 ms (49 program).
+- [x] **Düzeltme:** far ışığı hep görünür, kapalıyken şiddeti 0. Kokpit ve yürüyen karakter açılışta (yükleme ekranı arkasında) arka planda derleniyor (`prewarm`, `renderer.compileAsync`).
+- [x] **Sonuç** (`__yt.vehicleEvents()`, ilk tur, en uzun kare): iniş 15.977 → 105 ms, iç kamera 256 → 70 ms, biniş 374 → 97 ms. İkinci turda hepsi < 30 ms. Kalan tek seferlik 1–3 program: karakterin gölge (derinlik) gölgelendiricisi, içeriden görülen çift yüzlü cam.
+- [ ] **Sürüşteki takılmalar** (`__yt.drive()`, sahil yolu 90 km/s, 30 sn; p50 14 ms, p95 27 ms):
+  - Lamba ışık haritası her 128 m'de ve her karo bitişinde baştan çiziliyor: 7–9 ms + 4 MB doku yükleme → GPU'da çizilmeli.
+  - Karo adımları 7–10 ms (5 ms bütçe yalnız adımlar arasında kontrol ediliyor) → büyük adımlar bölünmeli.
+  - Çim ve lamba haritası aynı karede (her 10 karede bir) → farklı karelere dağıtılmalı.
+  - Temel kare GPU'da 21–25 ms (orta, 1080p) → dinamik çözünürlük ya da sabit 30 fps seçeneği.
+
 ---
 
 ## Faz 1 — Altyapı: haritanın büyüyebilmesi

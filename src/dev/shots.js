@@ -368,7 +368,94 @@ export function installShots(yt) {
     return { toplam: +rows.reduce((s, r) => s + r.ms, 0).toFixed(2), rows };
   }
 
-  Object.assign(yt, { SHOTS, shot, shotAll, checkTravel, profile, measure, breakdown });
+  // ---- Kasma testi: kamera düz bir çizgide sabit hızla gider, her kare aşama aşama ölçülür (CPU) ----
+  //   await __yt.drive({ name: 'yol-sahil', speed: 25, secs: 30 }) → p50/p95/p99, uzun kareler ve sebepleri
+  // Karo adımları world.stepLog'dan (6 ms'yi aşan adımlar, aşama adıyla) gelir.
+  async function drive({ name = 'yol-sahil', x, z, yaw, speed = 25, secs = 30, preload = true } = {}) {
+    if (name && x === undefined) { const s = SHOTS.find((q) => q.name === name); [x, , z, yaw] = s.xyz; }
+    const ph = {}, un = [];
+    const wrap = (o, k, key) => { if (!o || typeof o[k] !== 'function') return; const f = o[k]; o[k] = function (...a) { const t = performance.now(); try { return f.apply(this, a); } finally { ph[key] += performance.now() - t; } }; un.push(() => { o[k] = f; }); };
+    const K = ['karo', 'cim', 'lamba', 'cevre', 'hud', 'trafik', 'yaya', 'tramvay', 'post'];
+    wrap(world, 'updateTiles', 'karo'); wrap(world, 'updateGrass', 'cim'); wrap(yt.lampMap, 'update', 'lamba'); wrap(yt.env, 'update', 'cevre');
+    wrap(yt.ui, 'updateHUD', 'hud'); wrap(yt.traffic, 'update', 'trafik'); wrap(yt.cityLife, 'update', 'yaya'); wrap(yt.trams, 'update', 'tramvay'); wrap(yt.post, 'render', 'post');
+    const dx = -Math.sin(yaw), dz = -Math.cos(yaw), ground = (px, pz) => (world.terrainHeightAt(px, pz) ?? 0) + 2.5;
+    const frames = [];
+    yt.pauseLoop(true);
+    try {
+      yt.fly(x, ground(x, z), z, yaw, -0.08);
+      if (preload) { for (let i = 0; i < 900 && world.isPending(); i++) { await yieldNow(); yt.frame(performance.now()); } for (let i = 0; i < 30; i++) { await yieldNow(); yt.frame(performance.now()); } }
+      world.stepLog.length = 0;
+      let clk = performance.now();
+      const N = Math.round(secs * 60);
+      for (let i = 0; i < N; i++) {
+        const px = x + (dx * speed * i) / 60, pz = z + (dz * speed * i) / 60;
+        yt.fly(px, ground(px, pz), pz, yaw, -0.08);
+        for (const k of K) ph[k] = 0;
+        await yieldNow();
+        const p0 = renderer.info.programs.length, s0 = world.stepLog.length;
+        const t0 = performance.now();
+        clk += 1000 / 60;
+        yt.frame(clk);
+        const f = { i, ms: +(performance.now() - t0).toFixed(1) };
+        for (const k of K) f[k] = +ph[k].toFixed(1);
+        f.diger = +(f.ms - K.reduce((s, k) => s + ph[k], 0)).toFixed(1);
+        f.yeniProgram = renderer.info.programs.length - p0;
+        f.adim = world.stepLog.slice(s0).map((s) => s.join(' ')).join(', ');
+        frames.push(f);
+      }
+    } finally {
+      un.forEach((f) => f());
+      yt.pauseLoop(false);
+    }
+    const ms = frames.map((f) => f.ms).sort((a, b) => a - b), pct = (q) => ms[Math.min(ms.length - 1, Math.floor(ms.length * q))];
+    const ort = {};
+    for (const k of [...K, 'diger']) ort[k] = +(frames.reduce((s, f) => s + f[k], 0) / frames.length).toFixed(2);
+    const adimlar = {};
+    for (const [s, v] of world.stepLog) { const e = (adimlar[s] ||= { adet: 0, enUzun: 0 }); e.adet++; e.enUzun = Math.max(e.enUzun, v); }
+    const strip = (f) => Object.fromEntries(Object.entries(f).filter(([, v]) => v !== 0 && v !== ''));
+    return {
+      kare: frames.length, p50: pct(0.5), p95: pct(0.95), p99: pct(0.99), enUzun: ms[ms.length - 1],
+      uzun33: frames.filter((f) => f.ms > 33).length, uzun50: frames.filter((f) => f.ms > 50).length, ort, adimlar,
+      enUzunKareler: [...frames].sort((a, b) => b.ms - a.ms).slice(0, 12).map(strip),
+    };
+  }
+
+  // ---- Araç olayları testi: iç/yakın/dış kamera, iniş, biniş (iki tur). İlk turda donma = ilk görünüşte gölgelendirici derleme ----
+  //   await __yt.vehicleEvents() → her olay için en uzun kare (ms) ve yeni derlenen program sayısı
+  async function vehicleEvents() {
+    let clk = performance.now();
+    const run = async (n) => {
+      let max = 0, progs = 0;
+      for (let i = 0; i < n; i++) {
+        await yieldNow();
+        const p0 = renderer.info.programs.length, t0 = performance.now();
+        clk += 1000 / 60;
+        yt.frame(clk);
+        max = Math.max(max, performance.now() - t0);
+        progs += renderer.info.programs.length - p0;
+      }
+      return { enUzunKare: Math.round(max), yeniProgram: progs };
+    };
+    const res = {};
+    yt.pauseLoop(true);
+    try {
+      yt.setMode('car'); yt.setCamMode(0);
+      for (let i = 0; i < 900 && world.isPending(); i++) { await yieldNow(); clk += 1000 / 60; yt.frame(clk); }
+      res.taban = await run(60);
+      for (const r of [1, 2]) {
+        yt.setCamMode(2); res[`ic-kamera-${r}`] = await run(45);
+        yt.setCamMode(1); res[`yakin-kamera-${r}`] = await run(45);
+        yt.setCamMode(0); res[`dis-kamera-${r}`] = await run(45);
+        yt.toggleVehicleMode(); res[`inis-${r}`] = await run(90);
+        yt.toggleVehicleMode(); res[`binis-${r}`] = await run(150);
+      }
+    } finally {
+      yt.pauseLoop(false);
+    }
+    return res;
+  }
+
+  Object.assign(yt, { SHOTS, shot, shotAll, checkTravel, profile, measure, breakdown, drive, vehicleEvents });
 
   // Geliştirme otomasyonu: ?autorun=suite:<etiket> veya ?autorun=profile:<etiket>
   const auto = new URLSearchParams(location.search).get('autorun');

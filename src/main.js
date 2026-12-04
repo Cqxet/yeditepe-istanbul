@@ -838,6 +838,14 @@ function getActivePos() {
   return { x: footState.x, y: footState.y, z: footState.z, heading: footState.heading, speed: footState.speed };
 }
 
+// Gizli bir nesnenin gölgelendiricilerini arka planda derlemeye başlat (KHR_parallel_shader_compile varsa bloklamaz).
+// Işık içeren nesnelere kullanma: geçici görünür yapılan ışık, derlenen ışık varyantını değiştirir.
+function prewarm(obj) {
+  const hidden = [];
+  obj.traverse((o) => { if (!o.visible) { hidden.push(o); o.visible = true; } });
+  try { renderer.compileAsync(obj, camera, scene).catch(() => {}); } finally { for (const o of hidden) o.visible = false; }
+}
+
 // Kokpit görünümü açılıp kapanırken: dış model, kokpit ve yakın kırpma düzlemi (kokpit gözden ~0,3 m'de)
 let cockpitOn = false;
 const fpEuler = new THREE.Euler(), fpQuat = new THREE.Quaternion();
@@ -1030,6 +1038,10 @@ btnPlay.addEventListener('click', async () => {
   // Kısa shader derleme ısınması
   applyTOD(todIndex, false);
   post.render(scene, camera, 0, 0.016, sunDirV);
+  // Gizli duran ama sonradan görünecek nesneler (kokpit: iç kamera, yürüyen karakter: arabadan iniş) ilk görünüşte derlenmesin
+  if (playerCar.spec) cockpit.update(0, 0, 0, performance.now());
+  prewarm(cockpit.group);
+  prewarm(playerChar.root);
 
   bootLoader.classList.remove('active');
   bootReadyEl.classList.add('active');
@@ -1169,7 +1181,7 @@ renderer.setAnimationLoop(frame);
 // Geliştirme sürümünde test/inceleme kancası (üretim derlemesine girmez)
 if (import.meta.env.DEV) {
   window.__yt = {
-    THREE, scene, camera, renderer, world, post, env, G, people, traffic, trams, cityLife, carState, footState, freeCam, settings, keys, ui,
+    THREE, scene, camera, renderer, world, post, env, G, lampMap, people, traffic, trams, cityLife, carState, footState, freeCam, settings, keys, ui,
     applyTOD,
     setMode: (m) => { mode = m; },
     getMode: () => mode,
