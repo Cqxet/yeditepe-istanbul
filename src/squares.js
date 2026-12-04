@@ -277,7 +277,7 @@ export function* fillOpenAreas(d, TILE, ctx) {
   const n = Math.floor(TILE / STEP);
   let cnt = 0;
   for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
-    if (++cnt % 90 === 0) yield;
+    if ((++cnt & 15) === 0 && (ctx.over ? ctx.over() : cnt % 90 === 0)) yield;
     const gx = d.ox + (i + 0.5) * STEP, gz = d.oz + (j + 0.5) * STEP;
     const r = sRand(gx * 0.31, gz * 0.47), r2 = sRand(gz * 0.53, gx * 0.29), r3 = sRand(gx * 0.71 + 3, gz * 0.19);
     const x = gx + (r - 0.5) * 3, z = gz + (r2 - 0.5) * 3;

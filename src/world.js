@@ -197,6 +197,10 @@ export function createWorld(scene, textures, waterMat, treeKit) {
   const queue = [];
   let building = null; // { it, d }
   let stage = ''; const stepLog = []; // geliştirme: uzun karo adımları (aşama, ms)
+  // Karo inşası kare bütçesine bağlı: döngüler bütçe dolunca (over) bir sonraki kareye bırakır
+  let sliceEnd = 0, removeWait = 0;
+  const over = () => performance.now() > sliceEnd;
+  let warmR = null, warmCam = null, asyncWarm = false; // açılışta (yükleme ekranı arkasında) beklemeden derlenir // yeni karonun gölgelendiricilerini göstermeden önce derlemek için (main.js setWarmup)
   const segHash = new Map();
   const polyHash = new Map();
   const navNodes = new Map();
@@ -466,7 +470,7 @@ export function createWorld(scene, textures, waterMat, treeKit) {
     }
   }
 
-  function buildRoads(d) {
+  function* buildRoads(d) {
     const asp = new Buf(), cob = new Buf(), side = d.sideB, line = new Buf(false), str = d.strB;
     d.shB = new Buf(false); d.shB.r = []; d.shB.rv = [0, 0, 0, 0];
     // asfalt köşe verisi aRd: (yol boyunca m, yanal m (+ sol), yarı genişlik, şerit sayısı + 0,5 tek yön); kavşak dolgusu 0
@@ -474,7 +478,9 @@ export function createWorld(scene, textures, waterMat, treeKit) {
     const white = C(0xe9e6dc), yellow = C(0xd8b24a);
     const sk = (x, z) => localH(d, x, z);
 
+    let rc = 0;
     for (const r of d.roads) {
+      if ((++rc & 3) === 0 && over()) yield;
       const { P, L, f, gr } = r, n = P.length / 3, hw = r.w / 2;
       const cobble = r.k >= 3;
       const buf = cobble ? cob : asp, S = cobble ? 5 : 7;
@@ -641,6 +647,7 @@ export function createWorld(scene, textures, waterMat, treeKit) {
     // kavşak dolguları
     const j = d.j || [];
     for (let q = 0; q < j.length; q += 7) {
+      if ((++rc & 15) === 0 && over()) yield;
       const x = d.ox + j[q] / 10, y = j[q + 1] / 10, z = d.oz + j[q + 2] / 10, rad = j[q + 3] / 10, k = j[q + 4], gx = j[q + 5] / 1000, gz = j[q + 6] / 1000;
       const cobble = k >= 3, buf = cobble ? cob : asp, S = cobble ? 5 : 7, col = ROAD_TINT[Math.min(5, k)], dy = cobble ? -0.004 : 0.016;
       if (buf.r) buf.rv = [0, 0, 0, 0];
@@ -654,6 +661,7 @@ export function createWorld(scene, textures, waterMat, treeKit) {
         if (a) buf.i.push(c0, c0 + a + 1, c0 + a);
       }
     }
+    if (over()) yield;
     const lm = line.mesh(lineMat);
     d.lineMesh = lm;
     const shm = d.shB.mesh(shoulderMat);
@@ -778,7 +786,7 @@ export function createWorld(scene, textures, waterMat, treeKit) {
     d.bl = [];
     let cnt = 0;
     for (const b of d.b || []) {
-      if (++cnt % 60 === 0) yield;
+      if ((++cnt & 3) === 0 && over()) yield;
       let p = new Float32Array(b.p.length);
       for (let i = 0; i < p.length; i += 2) { p[i] = d.ox + b.p[i] / 10; p[i + 1] = d.oz + b.p[i + 1] / 10; }
       const n = p.length / 2;
@@ -918,7 +926,9 @@ export function createWorld(scene, textures, waterMat, treeKit) {
       addPoly(d, p, top);
       d.bl.push(p);
     }
+    if (over()) yield;
     out.push(wb.mesh(facadeMat, true), pas.mesh(structMat, true));
+    if (over()) yield;
     out.push(tileR.mesh(roofTileMat, true), flatR.mesh(roofFlatMat, true));
     d.roofDet = rd.mesh(roofDetMat, false);
     if (d.roofDet) { d.roofDet.userData.roofDet = true; out.push(d.roofDet); }
@@ -1338,8 +1348,9 @@ export function createWorld(scene, textures, waterMat, treeKit) {
       rec.poly = poly;
     };
     let cnt = 0;
+    stage = 'donati-yol';
     for (const s of d.segs) {
-      if (++cnt % 250 === 0) yield;
+      if ((++cnt & 31) === 0 && over()) yield;
       if (s.k > 4 || s.len < 3) continue;
       const mx = (s.ax + s.bx) / 2, mz = (s.az + s.bz) / 2, my = (s.ay + s.by) / 2;
       const rr = sRand(mx, mz);
@@ -1367,8 +1378,9 @@ export function createWorld(scene, textures, waterMat, treeKit) {
       }
     }
     // yeşil alan ağaçları
+    stage = 'donati-agac';
     for (let j = 0; j < CELLS; j += 2) {
-      if (j % 6 === 4) yield;
+      if (over()) yield;
       for (let i = 0; i < CELLS; i += 2) {
         const cls = d.g.charCodeAt(j * N + i) - 48;
         const cnt2 = cls === 2 ? 1.15 : cls === 3 ? 0.9 : cls === 1 ? 0.42 : cls === 7 ? 0.1 : cls === 0 ? 0.13 : 0;
@@ -1386,12 +1398,15 @@ export function createWorld(scene, textures, waterMat, treeKit) {
         }
       }
     }
-    const sq = yield* fillOpenAreas(d, TILE, { classAt, localH, free, nearestRoadDist, inClear, place, sRand, addPoly, trees, lamps, park });
+    stage = 'donati-meydan';
+    const sq = yield* fillOpenAreas(d, TILE, { over, classAt, localH, free, nearestRoadDist, inClear, place, sRand, addPoly, trees, lamps, park });
+    stage = 'donati-sokak';
     // ---- sokak eşyası: kavşak dubaları, trafik ışığı, otobüs durağı, çöp kutusu (kaldırımlı caddeler) ----
     {
       const add2 = (k, e) => (sq[k] ||= []).push(e);
       const nearAny = (list, x, z, r) => list.some((q) => (q[0] - x) ** 2 + (q[2] - z) ** 2 < r * r);
       for (const s of d.segs) {
+        if ((++cnt & 31) === 0 && over()) yield;
         if (s.k < 1 || s.k > 2 || s.br || s.len < 3 || s.f & 8) continue;
         const juncA = s.a.nb.some((q) => q !== s && q.f & 8), juncB = s.b.nb.some((q) => q !== s && q.f & 8);
         for (const [bit, sg] of [[1, 1], [2, -1]]) {
@@ -1433,6 +1448,8 @@ export function createWorld(scene, textures, waterMat, treeKit) {
         }
       }
     }
+    if (over()) yield;
+    stage = 'donati-lamba';
     const g = new THREE.Group();
     const add = (m) => m && g.add(m);
     const green = (h0, l0) => (c, e) => c.setHSL(h0 + (sRand(e[0], e[2]) - 0.5) * 0.05, 0.38, l0 + sRand(e[2], e[0]) * 0.1, THREE.SRGBColorSpace);
@@ -1463,6 +1480,8 @@ export function createWorld(scene, textures, waterMat, treeKit) {
     }
     d.lampPos = sqL.length ? lamps.concat(sqL) : lamps;
     lampVersion++;
+    if (over()) yield;
+    stage = 'donati-agacmesh';
     const hi = new THREE.Group(), lo = new THREE.Group();
     const byKind = { plane: [], oak: [], ash: [], pine: pines, cypress: cyp };
     for (const e of trees) { const q = sRand(e[0] * 0.7, e[2] * 1.3); byKind[q < 0.5 ? 'plane' : q < 0.78 ? 'oak' : 'ash'].push(e); }
@@ -1478,17 +1497,21 @@ export function createWorld(scene, textures, waterMat, treeKit) {
     d.treeHi = hi; d.treeLo = lo;
     g.add(hi, lo);
     for (const q of simits) { (sq.simit ||= []).push([q[0], q[1], q[2], q[3], 1]); d.seats.push([q[0] - Math.sin(q[3]) * 0.75, q[1], q[2] - Math.cos(q[3]) * 0.75, q[3], 1, 0.02 + sRand(q[0], q[2]) * 0.4]); }
+    if (over()) yield;
+    stage = 'donati-meydanmesh';
     const sqg = new THREE.Group();
     for (const [k, list] of Object.entries(sq)) { const glass = k === 'lampOldGlass', lens = sigLens[k.slice(-1)] && k.startsWith('sig') && k.includes('_') ? sigLens[k.slice(-1)] : null; const m = instanced(sqKit.geo[k], glass ? lampBulbMat : lens || sqKit.mat, list, null, !glass && !lens); m.name = "sq:" + k; sqg.add(m); }
     for (const o of sqg.children) { o.matrixAutoUpdate = false; o.updateMatrix(); }
     d.sqProps = sqg;
     g.add(sqg);
     // balkonlar
+    if (over()) yield;
+    stage = 'donati-balkon';
     if (d.balc && d.balc.length) {
       const list = [];
       let bc = 0;
       for (const [bx, bz, nx, nz, bw, y0, fh, nf] of d.balc) {
-        if (++bc % 120 === 0) yield;
+        if ((++bc & 15) === 0 && over()) yield;
         if (hitsBuilding(bx + nx * 1.5, bz + nz * 1.5, -99, true) || nearestRoadDist(bx, bz, 18) > 15) continue;
         for (let f = 0; f < nf && list.length < 2400; f++) list.push([bx, y0 + f * fh, bz, Math.atan2(nx, nz), bw * 0.94]);
       }
@@ -1520,6 +1543,8 @@ export function createWorld(scene, textures, waterMat, treeKit) {
       add(p); add(q);
     }
     // iskelelere bağlı tekneler
+    if (over()) yield;
+    stage = 'donati-tekne';
     if (boatModels.length && d.pi) {
       const by = boatModels.map(() => []);
       for (const pr of d.pi) {
@@ -1570,9 +1595,11 @@ export function createWorld(scene, textures, waterMat, treeKit) {
   // Arazi ızgarası 10,4 m; rampa aralarında ve yamaçta üçgenler yolun/kaldırımın üstüne taşabiliyor.
   // Yol (ve kaldırım) üzerinde örnek noktalar alınır; arazi yolun 12 cm altına inene kadar o üçgenin köşeleri alçaltılır.
   // Karo kenarındaki köşelere dokunulmaz (komşu karoyla dikiş açılmasın); 2,5 m'den derin taşma tünel/alt geçit sayılır.
-  function conformTerrain(d) {
+  function* conformTerrain(d) {
     const h = d.h;
+    let rc = 0;
     for (let pass = 0; pass < 2; pass++) for (const r of d.roads) {
+      if ((++rc & 7) === 0 && over()) yield;
       if (r.br || r.k > 4) continue;
       const { P, f } = r, n = P.length / 3, hw = r.w / 2;
       for (let i = 0; i < n - 1; i++) {
@@ -1623,16 +1650,21 @@ export function createWorld(scene, textures, waterMat, treeKit) {
     group.matrixAutoUpdate = false;
     d.group = group;
     loaded.set(d.key, d);
-    const add = (list) => list.forEach((m) => { if (m) { m.matrixAutoUpdate = false; m.updateMatrix(); group.add(m); } });
+    const add = (list) => list.forEach((m) => { if (m) { m.matrixAutoUpdate = false; m.updateMatrix(); group.add(m); guard(m); } });
     stage = 'yol-hazirlik';
     prepareRoads(d);
-    conformTerrain(d);
+    yield;
+    stage = 'arazi-uyum';
+    yield* conformTerrain(d);
+    yield;
     stage = 'arazi';
     add([buildTerrain(d)]);
     scene.add(group);
     yield;
     stage = 'yollar';
-    add(buildRoads(d));
+    add(yield* buildRoads(d));
+    yield;
+    stage = 'raylar';
     add(buildRails(d));
     yield;
     stage = 'kiyi';
@@ -1651,12 +1683,15 @@ export function createWorld(scene, textures, waterMat, treeKit) {
     }
     for (const lm of LANDMARKS) {
       if (lm.alwaysMount || Math.floor(lm.x / TILE) !== d.tx || Math.floor(lm.z / TILE) !== d.tz) continue;
+      if (over()) yield;
+      stage = 'simge:' + (lm.name || lm.id || '?');
       let base = 1e9;
       const bo = lm.baseR || 26;
       for (const [ox, oz] of [[0, 0], [bo, 0], [-bo, 0], [0, bo], [0, -bo]]) base = Math.min(base, localH(d, lm.x + ox, lm.z + oz));
       const by = lm.pad ?? Math.max(0.2, base);
       const g = makeLandmark(lm, by);
       group.add(g);
+      guard(g);
       for (const f of footPolys(lm, by)) addPoly(d, new Float32Array(f.p), f.top);
     }
     yield;
@@ -1665,16 +1700,36 @@ export function createWorld(scene, textures, waterMat, treeKit) {
     d.props.matrixAutoUpdate = false;
     for (const o of d.props.children) { o.matrixAutoUpdate = false; o.updateMatrix(); }
     group.add(d.props);
+    guard(d.props);
     d.b = d.r = d.j = d.rl = d.cl = d.wl = d.wa = d.pi = null; // ham veriyi bırak
     if (far) far.setTileLoaded(d.tx, d.tz, true);
     d.done = true;
     applyLOD(d);
   }
 
+  // Henüz derlenmemiş malzemeli nesne ilk çizildiği karede gölgelendirici derlemesiyle takılma yapıyordu.
+  // Böyle nesneler derleme bitene kadar çizilmez (katman 1; ana ve gölge geçişleri yalnız katman 0'ı çizer),
+  // arka planda derlenir (KHR_parallel_shader_compile) ve hazır olunca katman 0'a döner. Görünürlüğe (LOD) dokunulmaz.
+  function guard(obj) {
+    if (!warmR || !asyncWarm) return;
+    obj.traverse((o) => {
+      if (!o.material || o.layers.mask !== 1) return;
+      let need = false;
+      for (const m of [].concat(o.material)) if (!warmR.properties.get(m).currentProgram) { need = true; break; }
+      if (!need) return;
+      o.layers.set(1);
+      let p;
+      try { p = warmR.compileAsync(o, warmCam, scene); } catch { p = Promise.resolve(); }
+      p.catch(() => {}).then(() => o.layers.set(0));
+    });
+  }
+
   let lodC = [0, 0];
-  function applyLOD(d) {
+  function applyLOD(d, force = true) {
     const cfg = Q_WORLD[quality];
     const dd = Math.max(Math.abs(d.tx - lodC[0]), Math.abs(d.tz - lodC[1]));
+    if (!force && d.lodDd === dd) return; // uzaklık sınıfı değişmediyse dokunma (karo sınırı geçişinde tarama hafiflesin)
+    d.lodDd = dd;
     if (d.props) d.props.visible = dd <= 2;
     if (d.lampMeshes) for (const m of d.lampMeshes) m.visible = dd <= cfg.lampDd;
     if (d.lineMesh) d.lineMesh.visible = dd <= 1;
@@ -1728,9 +1783,12 @@ export function createWorld(scene, textures, waterMat, treeKit) {
 
   function updateTiles(x, z, budgetMs = 5) {
     const ctx = Math.floor(x / TILE), ctz = Math.floor(z / TILE);
+    const l0 = performance.now();
     if (ctx !== lodC[0] || ctz !== lodC[1]) {
       lodC = [ctx, ctz];
-      for (const t of loaded.values()) if (t.done) applyLOD(t);
+      for (const t of loaded.values()) if (t.done) applyLOD(t, false);
+      const lm = performance.now() - l0;
+      if (lm > 3 && stepLog.length < 2000) stepLog.push(['lod-tarama', +lm.toFixed(1)]);
     }
     // yakından uzağa iste
     if (loading.size < 8) {
@@ -1742,8 +1800,8 @@ export function createWorld(scene, textures, waterMat, treeKit) {
       want.sort((a, b) => a[0] - b[0]);
       for (const [, k] of want) { if (loading.size >= 8) break; fetchTile(k); }
     }
-    for (const t of [...loaded.values()]) if (t.done && (Math.abs(t.tx - ctx) > LOAD_R + 1 || Math.abs(t.tz - ctz) > LOAD_R + 1)) removeTile(t.key);
     const t0 = performance.now();
+    sliceEnd = t0 + budgetMs;
     while (performance.now() - t0 < budgetMs) {
       if (!building) {
         if (!queue.length) break;
@@ -1757,6 +1815,18 @@ export function createWorld(scene, textures, waterMat, treeKit) {
       if (building.next().done) building = null;
       const sm = performance.now() - s0;
       if (sm > 6 && stepLog.length < 2000) stepLog.push([st === stage ? st : st + '>' + stage, +sm.toFixed(1)]);
+    }
+    // uzaklaşan karolar: karede en fazla bir tane; kare doluysa ertelenir ama en geç 15 karede bir (6'dan fazla birikmişse her kare) silinir
+    // (toplu silme tek karede takılma yapıyordu; hiç silmemek de karoları biriktirir)
+    let stale = null, nStale = 0;
+    for (const t of loaded.values()) if (t.done && (Math.abs(t.tx - ctx) > LOAD_R + 1 || Math.abs(t.tz - ctz) > LOAD_R + 1)) { stale ||= t; nStale++; }
+    if (!stale) removeWait = 0;
+    else if (nStale > 6 || performance.now() - t0 < budgetMs * 0.5 || (!building && !queue.length) || ++removeWait > 15) {
+      removeWait = 0;
+      const r0 = performance.now();
+      removeTile(stale.key);
+      const rm = performance.now() - r0;
+      if (rm > 3 && stepLog.length < 2000) stepLog.push(['karo-silme', +rm.toFixed(1)]);
     }
     updateDynamicLOD(x, z);
     if (far) far.update(x, z);
@@ -2011,6 +2081,7 @@ export function createWorld(scene, textures, waterMat, treeKit) {
       if (done >= target.length) break;
       await new Promise((r) => setTimeout(r, 4));
     }
+    asyncWarm = true;
   }
 
   function isReadyAt(x, z) {
@@ -2031,6 +2102,7 @@ export function createWorld(scene, textures, waterMat, treeKit) {
     getOverview: () => overviewData,
     getOverviewImage: () => overviewImg,
     getLoadedTiles: () => loaded,
+    setWarmup(r, cam) { warmR = r; warmCam = cam; },
     stepLog,
     isPending: () => Boolean(building || queue.length || loading.size),
     setQuality(q) {
