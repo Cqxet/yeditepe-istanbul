@@ -443,7 +443,7 @@ export function createTrafficSystem(scene, world) {
   // path sonuna yeni parça ekle: şerit bağlantısı, gerekiyorsa kavşaktan önce şerit değiştirme, kavşak eğrisi
   function append(a, nx) {
     const last = a.path[a.path.length - 1], n = endNode(last), S = last.seg, net = S.rd.net || nx.seg.rd.net;
-    if (!net) { nx.off = laneOffset(nx.seg, a.lane); nx.oa = nx.ob = nx.off; nx.lane = a.lane; a.path.push(nx); return; }
+    if (!net) { a.path.push(entry(a, nx.seg, nx.dir, a.lane)); return; }
     let lane = last.lane;
     if (!(S.rd === nx.seg.rd && n.nb.length === 2)) {
       const { outs, con } = links(n, S, last.dir), o = outs.findIndex((q) => q.s === nx.seg), L = con.filter((c) => c.o === o);
@@ -724,9 +724,19 @@ export function createTrafficSystem(scene, world) {
     const p0 = za.pts[0], q0 = zb.pts[0];
     if (!p0 || !q0 || Math.abs(p0[0] - q0[0]) > 150 || Math.abs(p0[2] - q0[2]) > 150) return false;
     const r = (a.W + b.W) / 2 + 0.65, r2 = r * r, rear = b.odo - b.L / 2;
-    for (const q of zb.pts) {
+    const net = za.seg0.rd.net && zb.seg0.rd.net;
+    for (let j = 0; j < zb.pts.length; j++) {
+      const q = zb.pts[j];
       if (q[3] < rear - 1) continue;
-      for (const p of za.pts) { const dx = p[0] - q[0], dz = p[2] - q[2]; if (dx * dx + dz * dz < r2 && Math.abs(p[1] - q[1]) < 2.6) return true; }
+      for (let i = 0; i < za.pts.length; i++) {
+        const p = za.pts[i], dx = p[0] - q[0], dz = p[2] - q[2];
+        if (dx * dx + dz * dz >= r2 || Math.abs(p[1] - q[1]) >= 2.6) continue;
+        if (!net) return true;
+        // v2: yan yana aynı yöne akan çizgiler (katılma) bekletilmez, sırayı fermuar kurar (joinAt); açıyla kesişenler bekler
+        const p1 = za.pts[Math.min(i + 1, za.pts.length - 1)], p0 = za.pts[Math.max(0, i - 1)], q1 = zb.pts[Math.min(j + 1, zb.pts.length - 1)], q0 = zb.pts[Math.max(0, j - 1)];
+        const ux = p1[0] - p0[0], uz = p1[2] - p0[2], vx = q1[0] - q0[0], vz = q1[2] - q0[2];
+        if (ux * vx + uz * vz < 0.8 * Math.hypot(ux, uz) * Math.hypot(vx, vz)) return true;
+      }
     }
     return false;
   }
@@ -924,11 +934,12 @@ export function createTrafficSystem(scene, world) {
           const dx = b.x - a.x, dz = b.z - a.z;
           if (dx > 46 || dx < -46 || dz > 46 || dz < -46 || dx * fx + dz * fz < -6) continue;
           obstacle(b.x, b.y, b.z, b.heading, b.L, b.W, b.speed, 0.22, 1.3);
-          // fermuar: yan yana gidip aynı şeride katılan iki araçtan birleşme noktasına uzak olan, ötekini o noktada öndeki araç sayar
+          // fermuar: yan yana gidip aynı şeride katılan iki araçtan geride olan, ötekini kendi şeridinde öndeki araç sayar
           if (netE && b.pp && a.pp && dx * dx + dz * dz < 900 && Math.abs(b.y - a.y) < 2.6 && fx * Math.sin(b.heading) + fz * Math.cos(b.heading) > 0.35 && Math.abs(dx * fz - dz * fx) > (a.W + b.W) * 0.35) {
             const j = joinAt(a, b);
-            if (j && j[0] > 2 && (j[0] > j[1] + 0.3 || (j[0] > j[1] - 0.3 && a.id > b.id)) && !(b.speed < 0.3 && j[1] > b.L / 2 + 1.5)) {
-              const gap = j[0] - j[1] - (a.L + b.L) / 2 - 1, lim = gap < 0.15 ? Math.min(b.speed * 0.7, b.speed - 0.4) : Math.sqrt(b.speed * b.speed * 0.9 + 6 * Math.max(0, gap - a.speed * 0.12));
+            const hx = fx + Math.sin(b.heading), hz = fz + Math.cos(b.heading), f = (dx * hx + dz * hz) / Math.hypot(hx, hz); // b, ortak gidiş yönünde ne kadar önde
+            if (j && (f > 0.2 || (f > -0.2 && a.id > b.id)) && !(b.speed < 0.3 && j[1] > b.L / 2 + 1.5)) {
+              const gap = f - (a.L + b.L) / 2 - 1, lim = gap < 0.15 ? Math.min(b.speed * 0.7, b.speed - 0.4) : Math.sqrt(b.speed * b.speed * 0.9 + 6 * Math.max(0, gap - a.speed * 0.12));
               if (lim < v) { v = Math.max(0, lim); if (gap < 1) blocked = true; }
             }
           }
@@ -964,6 +975,7 @@ export function createTrafficSystem(scene, world) {
               const zb = b.zone;
               if (!zb.granted && !(zb.t > 5 && zb.t > z.t + 1.5 && zb.e - b.odo - b.L / 2 < 4)) continue;
               if (z.w > 12 && b.speed < 0.3 && (!zb.granted || b.stuck > 10)) continue; // uzun bekleyen, duran araca takılmaz (çarpışmayı güzergâh taraması önler)
+              if (netE && b.speed < 0.3 && zb.granted && b.stuck > 1.5 && b.pp && (de < -1 || contact(b, a.x, a.y, a.z, a.heading, a.L, a.W, 0.22) < b.L / 2 + 8)) continue; // hak onda ama yolunu bu araç kapatıyor: karşılıklı bekleme olmaz
               if (zoneClash(a, z, b, zb)) { ok = false; break; }
             }
             // kavşağın çıkışı doluysa içine girme
