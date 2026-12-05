@@ -392,14 +392,19 @@ if (!metaOnly) {
       };
     };
     // eğim ve metre başına eğim değişimi (1 m adım), kenardan geçiş sonunun 10 m ötesine dek
-    const grade = (f, Lb) => { let mx = 0, mc = 0, py = null, pg = null; for (let s = sP - 1; s <= Math.min(len, sP + Lb + 10); s += 1) { const y = yo(s) + f(s); if (py !== null) { const g = y - py; mx = Math.max(mx, Math.abs(g)); if (pg !== null) mc = Math.max(mc, Math.abs(g - pg)); pg = g; } py = y; } return { gr: mx, gc: mc }; };
+    const grade = (f, Lb) => { let mx = 0, mc = 0, dv = 0, py = null, pg = null; for (let s = sP - 1; s <= Math.min(len, sP + Lb + 10); s += 1) { const v = f(s), y = yo(s) + v; if (s >= sP) dv = Math.max(dv, Math.abs(v) - Math.abs(Dp)); if (py !== null) { const g = y - py; mx = Math.max(mx, Math.abs(g)); if (pg !== null) mc = Math.max(mc, Math.abs(g - pg)); pg = g; } py = y; } return { gr: mx, gc: mc, dv }; };
     const Gk = a.R.k <= 1 ? 0.08 : a.R.k === 2 ? 0.12 : 0.15, Ck = a.R.k <= 1 ? 0.015 : 0.025;
-    let best = null;
+    // gerçek kot korunur: yokuşta düz başlayan geçiş uzadıkça özgün profilin altına sarkar (Sarıbal Arkası Sokağı, 55 m'de 2,4 m).
+    // Ağız farkının (Dp) ötesindeki sapma DV'yi aşan uzunluk seçilmez; hiçbiri sığmıyorsa sapması en küçük olan
+    const DV = 0.35;
+    let best = null, low = null;
     for (let Lb = Math.min(room, 6); ; Lb = Math.min(room, Lb + 2)) {
       const o = grade(() => 0, Lb), own = o.gr, q = grade(F(Lb), Lb), lim = Math.max(Gk, own + 0.01), cost = Math.max(0, q.gr - lim) * 4 + Math.max(0, q.gc - Math.max(Ck, o.gc + 0.005)); // yolun kendi kırığı sınırı aşıyorsa ölçü o
-      if (!best || cost < best.cost - 1e-4) best = { Lb, ...q, own, cost };
-      if (cost <= 0 || Lb >= room || Lb >= 100) break;
+      if (!low || q.dv < low.dv) low = { Lb, ...q, own, cost };
+      if (q.dv <= DV && (!best || cost < best.cost - 1e-4)) best = { Lb, ...q, own, cost };
+      if ((best && cost <= 0) || Lb >= room || Lb >= 100) break;
     }
+    if (!best) { best = low; inc('agiz_sapma_siniri_asilan'); }
     if (best.gr > Math.max(0.32, best.own * 1.1 + 0.02)) { skip('dik'); continue; }
     if (best.cost > 0) inc('agiz_sinir_asilan');
     inc('agiz_gecis_m', best.Lb);
