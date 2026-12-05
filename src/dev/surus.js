@@ -1,9 +1,9 @@
 // Sürüş doğrulama sistemi (Aşama 4). Yalnızca geliştirme sürümünde (`npm run dev`), main.js DEV bloğundan yüklenir.
 //
-// Elle sürüş: adrese ?surus=mahmutbey ekle (mahmutbey, sultanahmet, levent, galata, 15temmuz) ya da oyunda I'ya bas.
+// Elle sürüş: adrese ?surus=mahmutbey ekle (mahmutbey, sultanahmet, levent, galata, 15temmuz) ya da oyunda I'ya bas; &git=x,z[,yön] o noktadan başlatır.
 //   I: sıradaki görev   Shift+I: sıradaki bölge   K: görev tamam   J: burada sorun var (kaydeder)   Y: görevin başına dön   U: paneli gizle
 //   Gözcü her sürüşte çalışır: yol boşluğu, kot basamağı, bağlantısız yola geçiş, yoldan kopma, takılma, sürüş alanında bina / kaldırım.
-//   Kayıt: .shots/surus/elle-<bölge>-<saat>.json
+//   Kayıt: .shots/surus/elle-<bölge>-<saat>.json; J her işarette konumu (x, y, z, yön, hız, yol) ve ekran görüntüsünü (…-isaret<N>.png) yazar
 // Otomatik: await __yt.surus.otomatik('mahmutbey', 'etiket')   aynı görevleri aynı tuşlarla otomatik pilot sürer, aynı gözcü denetler
 //           await __yt.surus.alan('mahmutbey', 'etiket')       kaplamanın bütün genişliğini tarar (boşluk, kaldırım, kot, bina, eşya)
 //           await __yt.surus.canli('mahmutbey', 'etiket', sn)  gerçek zamanlı, trafik açıkken, klavye olaylarıyla sürüş
@@ -25,6 +25,8 @@ export function installSurus(yt) {
   const info = () => traffic.laneInfo;
   const T = { progress: '', BOLGE };
   const save = (name, body) => fetch(`/__shots/save?tag=surus&name=${name}&ext=json`, { method: 'POST', body: JSON.stringify(body, null, 1) }).catch(() => {});
+  // J ile işaretlenen yerin ekran görüntüsü (.shots/surus/<ad>.png): kare çizilir ve aynı görevde okunur, panel (DOM) görüntüye girmez
+  const shot = (name) => new Promise((r) => { yt.renderNow(); yt.renderer.domElement.toBlob(r, 'image/png'); }).then((b) => b && fetch(`/__shots/save?tag=surus&name=${name}&ext=png`, { method: 'POST', body: b })).catch(() => {});
 
   async function ready(x, z, ms = 60000) {
     const t0 = performance.now(); world.updateTiles(x, z, 1);
@@ -293,10 +295,16 @@ export function installSurus(yt) {
   window.addEventListener('keydown', async (e) => {
     if (e.repeat || yt.ui.isPaused()) return;
     if (e.code === 'KeyI') { if (!P) await T.elle(); else if (e.shiftKey) await T.elle(ids[(ids.indexOf(P.id) + 1) % ids.length]); else await go(P.i + 1); } else if (!P) return;
-    else if (e.code === 'KeyK') { P.durum[P.i] = P.durum[P.i] === 'sorunlu' ? 'sorunlu' : 'tamam'; dump(); await go(P.i + 1); } else if (e.code === 'KeyJ') { P.isaret.push({ gorev: P.i, x: r2(carState.x), y: r2(carState.y), z: r2(carState.z), yon: r2(carState.heading), hiz: r2(carState.speed), yol: yt.carSeg()?.rd?.way ?? null }); P.durum[P.i] = 'sorunlu'; yt.ui.showToast('Sorun yeri kaydedildi'); dump(); draw(); } else if (e.code === 'KeyY') await go(P.i); else if (e.code === 'KeyU') { P.gizli = !P.gizli; draw(); }
+    else if (e.code === 'KeyK') { P.durum[P.i] = P.durum[P.i] === 'sorunlu' ? 'sorunlu' : 'tamam'; dump(); await go(P.i + 1); } else if (e.code === 'KeyJ') { P.isaret.push({ gorev: P.i, x: r2(carState.x), y: r2(carState.y), z: r2(carState.z), yon: r2(carState.heading), hiz: r2(carState.speed), yol: yt.carSeg()?.rd?.way ?? null }); P.durum[P.i] = 'sorunlu'; const m = P.isaret[P.isaret.length - 1]; m.foto = `elle-${P.id}-${P.saat}-isaret${P.isaret.length}.png`; m.saat = new Date().toISOString().slice(11, 19); await shot(m.foto.slice(0, -4)); yt.ui.showToast(`Sorun yeri ${P.isaret.length} kaydedildi: ${m.x}; ${m.z}`); dump(); draw(); } else if (e.code === 'KeyY') await go(P.i); else if (e.code === 'KeyU') { P.gizli = !P.gizli; draw(); }
   });
   const q = new URLSearchParams(location.search).get('surus');
-  if (q !== null) (async () => { while (!yt.isPlaying?.()) await new Promise((r) => setTimeout(r, 400)); await T.elle(BOLGE[q] ? q : ids[0]); })();
+  // ?surus=<bölge>&git=x,z[,yön]: kontrol listesindeki bir noktadan başla (yön radyan, 0 = +z); J aynı biçimde işaretler
+  const git = (new URLSearchParams(location.search).get('git') || '').split(',').map(Number);
+  T.git = async (x, z, yon = 0) => {
+    await ready(x, z); const g = world.groundAt(x, z, 1e4); if (!g) { yt.ui.showToast('Bu noktada zemin yok'); return false; }
+    const y = g.y; place([[x, y, z], [x + Math.sin(yon), y, z + Math.cos(yon)]]); P?.W.reset(); yt.ui.showToast(`Konum: ${r2(x)}; ${r2(z)}`); return true;
+  };
+  if (q !== null) (async () => { while (!yt.isPlaying?.()) await new Promise((r) => setTimeout(r, 400)); await T.elle(BOLGE[q] ? q : ids[0]); if (git.length >= 2 && git.every(Number.isFinite)) await T.git(git[0], git[1], git[2] || 0); })();
 
   yt.surus = T;
   return T;
