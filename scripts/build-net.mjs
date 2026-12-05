@@ -297,6 +297,35 @@ if (!metaOnly) {
   inc('karsi_yon_kirpilan_kose', cut.length / 4);
 }
 
+// ---------- 4bb) Yerel kot düzeltmesi: elle onaylanan liste (scripts/net/yerel-kot.json) ----------
+// Bütün şehre uygulanan kurallar bazı yerleri güvenle çözemiyor (kısa bağlantı iki kavşak arasında 2–3 m tırmanıyor). Listedeki her kayıt
+// (x, z) noktasına en yakın düğümü dy kadar oynatır; düzeltme o düğümden çıkan her kol boyunca söner: kol r metreden önce başka bir
+// kavşağa ulaşıyorsa o kavşakta sıfırdır (öteki kavşaklar ve ana yol yerinde kalır), ulaşmıyorsa r metrede.
+// Köprü ve tünel yolları değişmez. Karo kotuna eklenir; istasyonlar eklendikten sonra aynı uzaklıklarla yeniden uygulanır.
+const LOCAL = metaOnly || !fs.existsSync('scripts/net/yerel-kot.json') ? [] : JSON.parse(fs.readFileSync('scripts/net/yerel-kot.json', 'utf8')).duzeltmeler;
+function applyLocal(count) {
+  for (const L of LOCAL) {
+    let n0 = -1, bd = 3;
+    for (let n = 0; n < NX.length; n++) { const d = Math.hypot(NX[n] - L.x, NZ[n] - L.z); if (d < bd && (L.y === undefined || Math.abs(NY[n] - L.y) < 1.5)) { bd = d; n0 = n; } }
+    if (n0 < 0) { if (count) inc('yerel_kot_bulunamadi'); continue; }
+    const done = new Set(), put = (R, i, c) => {
+      const k = R.id * 1e5 + i; if (done.has(k)) return; done.add(k);
+      if (R.br || R.tn) { if (count) inc('yerel_kot_kopru_atlandi'); return; }
+      if (!R.y0) R.y0 = Float64Array.from({ length: R.v.length }, (_, q) => R.P[q * 3 + 1]);
+      R.P[i * 3 + 1] += c; R.changed = true;
+    };
+    for (let q = 0; q < INC[n0].length; q += 2) put(INC[n0][q], INC[n0][q + 1], L.dy);
+    const arms = armsOf(n0).map((a) => walk(a, L.r));
+    for (const W of arms) {
+      const e = W[W.length - 1], La = W.endNode >= 0 ? e.s : Math.max(L.r, 1); // öteki kavşakta sıfır
+      for (const p of W) if (p.s > 0) for (const v of p.next ? [p, p.next] : [p]) put(v.R, v.i, L.dy * (1 - smooth(p.s / La)));
+    }
+    for (const W of arms) for (const p of W) NY[p.n] = p.R.P[p.i * 3 + 1];
+    if (count) { inc('yerel_kot_kayit'); inc('yerel_kot_nokta', done.size); }
+  }
+}
+applyLocal(true);
+
 // ---------- 4c) Yan kol ağzı: yan yol, ana kaplamanın içinde onun kotunda kalır ----------
 // Yol ekseni düğümden (ana yolun ekseninden) kendi eğimiyle başlar; ana kaplama ise enine düzdür. Yokuş yan yolun ilk 3–7 metresi ana kaplamanın içinde
 // 0,5–3 m yukarıda / aşağıda kalıyordu: araç düz giderken iki yüzey arasında atlıyor, kavşak da "kot farkı" diye çözülemiyordu.
@@ -345,7 +374,7 @@ if (!metaOnly) {
     for (let s = sIn + 0.5; s <= sP; s += 0.5) K.push([s, D + ptAt(W, sIn)[2] - ptAt(W, Math.min(s, len))[2]]);
     const Dp = K[K.length - 1][1]; worst = Math.max(worst, Math.abs(Dp));
     if (worst <= 0.2) { inc('agiz_uygun'); continue; }
-    const skip = (w) => { inc('agiz_v1_' + w); mouthWhy.set(`${NX[g.n].toFixed(1)}_${NZ[g.n].toFixed(1)}`, w); };
+    const skip = (w) => { if (process.env.AGIZ_IZ) { const [ix, iz] = process.env.AGIZ_IZ.split(',').map(Number); if (Math.hypot(W[0].x - ix, W[0].z - iz) < 40) console.error('AGIZ_V1', w, W[0].x.toFixed(1), W[0].z.toFixed(1), a.R.key + '/' + a.R.ri, 'k' + a.R.k, 'Dp', Dp.toFixed(2), 'sIn', sIn.toFixed(1), 'sP', sP.toFixed(1), 'len', len.toFixed(1)); } inc('agiz_v1_' + w); mouthWhy.set(`${NX[g.n].toFixed(1)}_${NZ[g.n].toFixed(1)}`, w); };
     const why = W.some((p) => p.s < sP + 30 && outside(p.R)) ? 'sinir' : W.some((p) => p.s < sP + 8 && (p.R.br || nearRamp(p.x, p.y, p.z))) ? 'kopru_rampa' : null;
     if (why) { skip(why); continue; }
     const otherRes = e.n >= 0 && deg(e.n) !== 2 ? reserve.get(armKey(e.R, e.i, -e.d)) : 0, other = otherRes || 0.5;
@@ -627,6 +656,7 @@ if (!metaOnly) {
   // yan kol ağzı: yeni kesitlerle birlikte kesin kot = karodaki kot + düzeltmelerin toplamı (kolun iki ucu da düzeltilmiş olabilir)
   for (const R of roads) if (R.yb) for (let i = 0; i < R.v.length; i++) R.P[i * 3 + 1] = R.yb[i];
   buildNodes();
+  applyLocal(false);
   for (const g of mouths) {
     const p0 = g.W[0], done = new Set();
     for (const p of walk({ R: p0.R, i: p0.R.map ? p0.R.map[p0.i] : p0.i, d: p0.d }, g.W[g.W.length - 1].s + 0.5)) for (const v of p.next ? [p, p.next] : [p]) { const k = v.R.id * 1e5 + v.i; if (done.has(k) || !v.R.yb) continue; done.add(k); v.R.P[v.i * 3 + 1] += g.f(p.s); }
@@ -709,6 +739,7 @@ const planOf = (f, b, m) => {
   const main = new Set(); // sınır alınan ana yol kesitleri
   for (const p of M) if (p.s <= shareEnd + 3) for (const v of p.next ? [p, p.next] : [p]) main.add(v.R.id * 4096 + v.i);
   if (maxDy > (m.R.k === 0 ? 1.6 : 2.2)) { inc('gore_kot_uyusmaz'); ok = false; }
+  if (process.env.AYRIM_IZ) { const [ix, iz] = process.env.AYRIM_IZ.split(',').map(Number); if (Math.hypot(rec.x - ix, rec.z - iz) < 60) console.error('AYRIM', rec.x.toFixed(1), rec.z.toFixed(1), b.R.key + '/' + b.R.ri, 'k' + b.R.k, 'ana', m.R.key + '/' + m.R.ri, 'ok', ok, 'set', set.length, 'paylasim', shareEnd.toFixed(1), 'maxDy', maxDy.toFixed(2), 'bitti', ended); }
   return { f, b, m, ok: ok && set.length >= 3, set, B, side, shareEnd, maxDy, rec, main };
 };
 if (!metaOnly) {
@@ -756,6 +787,7 @@ if (!metaOnly) for (;;) {
     for (const e of g.dy) if (!e[2]) e[1] = D < 70 ? last + (to[1] - last) * smooth((e[3] - ls) / D) : last * (1 - smooth((e[3] - ls) / 35));
   }
   if (!bad) break;
+  if (process.env.AYRIM_IZ) { const [ix, iz] = process.env.AYRIM_IZ.split(',').map(Number); if (Math.hypot(bad.rec.x - ix, bad.rec.z - iz) < 60) console.error('AYRIM_KOT', bad.rec.x.toFixed(1), bad.rec.z.toFixed(1), bad.b.R.key + '/' + bad.b.R.ri); }
   plans.splice(plans.indexOf(bad), 1); keepV1(bad.set); inc('gore_kot_celiski'); inc('gore_v1');
 }
 for (const { set, side, shareEnd, maxDy, rec, dy } of plans) {
