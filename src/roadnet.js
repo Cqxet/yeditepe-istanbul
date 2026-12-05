@@ -213,6 +213,15 @@ export const unpackJunc = (J) => (typeof J.p === 'string' ? { ...J, p: unpackInt
 // Sinyalli kavşağın kolları yön eksenine göre iki gruba ayrılır; durum yalnız zamandan ve kavşak numarasından hesaplanır
 // (saklanan durum yok, her karo ve her araç aynı sonucu bulur).
 export const SIGNAL = { green: 16, amber: 3, red: 2 }; // sn; red: iki grup arasında her yöne kırmızı
+// Tek saat: trafik adımı ilerletir (entities.js), lamba gölgelendiricisi aynı değeri okur (gfx/materials.js). Oyun duraklayınca ikisi de durur.
+export const signalClock = { t: 0 };
+export const SIGNAL_T = (SIGNAL.green + SIGNAL.amber + SIGNAL.red) * 2;
+// s: [program, eksen açısı°] (karo kaydındaki S listesi); (dx, dz): araç gidiş yönü → 0 ana eksen, 1 kesen
+export const signalAxis = (s, dx, dz) => { const a = (s[1] * Math.PI) / 180; return Math.abs(dx * Math.sin(a) + dz * Math.cos(a)) >= 0.7071 ? 0 : 1; };
+// ışığa uyan giriş: araç trafiğinin sürdüğü, kavşağa doğru akan kol (end: kavşağa bakan uç, 1 = b, -1 = a)
+export const signalEntry = (s, end) => s.k <= 3 && s.w >= 4 && !s.hid && !s.j && (end > 0 || !s.ow);
+// lambanın çevrim içindeki kayması (0…1): evre = fract(saat / SIGNAL_T + kayma); 0 = yeşilin başı
+export const signalShift = (id, axis) => { const v = (((id % 97) * 1.7) / SIGNAL_T + (axis ? 0.5 : 0)) % 1; return v; };
 export function signalState(id, axis, time) {
   const half = SIGNAL.green + SIGNAL.amber + SIGNAL.red, T = half * 2;
   const t = (((time + (id % 97) * 1.7) % T) + T) % T - axis * half, s = t < 0 ? t + T : t;

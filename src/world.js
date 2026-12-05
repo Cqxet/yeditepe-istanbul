@@ -7,7 +7,7 @@ import { vehicleGeometries } from './vehicles.js';
 import { createFarCity } from './farCity.js';
 import { createSquareKit, fillOpenAreas, themeAt, SQUARE_ZONES, zoneAt } from './squares.js';
 import { G, facadeMaterial, roadMaterial, lineMaterial, shoulderMaterial, signalLensMaterial, paverMaterial, terrainMaterial, roofMaterial, masonryMaterial } from './gfx/materials.js';
-import { META, isLink, roadsHash, applyNet, section, saneLanes, unpackJunc, parseTurns, T_LEFT, T_RIGHT, T_THROUGH, T_SLIGHT_L, T_SLIGHT_R } from './roadnet.js';
+import { META, isLink, roadsHash, applyNet, section, saneLanes, unpackJunc, parseTurns, T_LEFT, T_RIGHT, T_THROUGH, T_SLIGHT_L, T_SLIGHT_R, signalEntry, signalAxis, signalShift } from './roadnet.js';
 
 const TILE = 500;
 const SEG_CELL = 16;
@@ -232,6 +232,7 @@ export function createWorld(scene, textures, waterMat, treeKit) {
   let warmR = null, warmCam = null, asyncWarm = false; // açılışta (yükleme ekranı arkasında) beklemeden derlenir // yeni karonun gölgelendiricilerini göstermeden önce derlemek için (main.js setWarmup)
   const segHash = new Map();
   const netTiles = new Set(); // v2 kaydı olan karolar
+  const sigs = new Map(); // ışıklı kavşak kimliği → [program, eksen°]
   const juncs = new Map(), juncHash = new Map(), juncSegs = new Map(); // v2 kavşak poligonları: kimlik → kavşak; hücre → [kavşak]; kimlik → içindeki yol parçaları
   let roadVer = 0; // yol parçası eklendi / silindi
   const polyHash = new Map();
@@ -562,11 +563,12 @@ export function createWorld(scene, textures, waterMat, treeKit) {
       }
     }
     roadVer++;
+    if (net && net.S) for (let q = 0; q < net.S.length; q += 3) sigs.set(net.S[q], [net.S[q + 1], net.S[q + 2]]);
     if (net && net.J) for (const J0 of net.J) { const J = unpackJunc(J0); // kavşak poligonları: çizim ve fizik aynı üçgenleri kullanır
       const n = J.p.length / 3, p = new Float32Array(n * 3);
       let x0 = 1e9, x1 = -1e9, z0 = 1e9, z1 = -1e9;
       for (let i = 0; i < n; i++) { const x = p[i * 3] = d.ox + J.p[i * 3] / 100, z = p[i * 3 + 2] = d.oz + J.p[i * 3 + 2] / 100; p[i * 3 + 1] = J.p[i * 3 + 1] / 100; x0 = Math.min(x0, x); x1 = Math.max(x1, x); z0 = Math.min(z0, z); z1 = Math.max(z1, z); }
-      const j = { id: J.i, k: J.k, p, t: Uint16Array.from(J.t), b: J.b, sig: J.s || 0, x0, x1, z0, z1, tile: d };
+      const j = { id: J.i, k: J.k, p, t: Uint16Array.from(J.t), b: J.b, x0, x1, z0, z1, tile: d };
       d.junc.push(j); juncs.set(j.id, j);
       for (let a = Math.floor(x0 / SEG_CELL); a <= Math.floor(x1 / SEG_CELL); a++) for (let b = Math.floor(z0 / SEG_CELL); b <= Math.floor(z1 / SEG_CELL); b++) { const k = hkey(a, b); (juncHash.get(k) || juncHash.set(k, []).get(k)).push(j); d.jcells.push(k); }
     }
@@ -1787,6 +1789,7 @@ export function createWorld(scene, textures, waterMat, treeKit) {
     }
     return best;
   }
+  const sigShiftOf = (c, e) => { c.r = e[6] || 0; c.g = c.b = 0; }; // lamba camının çevrim kayması (signalLensMaterial)
   function instanced(geo, mat, list, colorFn, cast = true) {
     const m = new THREE.InstancedMesh(geo, mat, list.length);
     const M = new THREE.Matrix4(), q = new THREE.Quaternion(), p = new THREE.Vector3(), s = new THREE.Vector3(), up = new THREE.Vector3(0, 1, 0), c = new THREE.Color();
@@ -1810,6 +1813,18 @@ export function createWorld(scene, textures, waterMat, treeKit) {
     d.parked = [];
     const grid = new Set();
     const place = (x, z, cell) => { const k = `${cell}:${Math.floor(x / cell)}_${Math.floor(z / cell)}`; if (grid.has(k)) return false; grid.add(k); return true; };
+    // nokta, aynı yükseklikteki bir yolun ya da kavşağın kaplaması içinde mi
+    const onRoad = (x, y, z) => {
+      for (const q of segHash.get(hkey(Math.floor(x / SEG_CELL), Math.floor(z / SEG_CELL))) || []) {
+        if (q.k > 3 || q.w < 3) continue;
+        const t = (x - q.ax) * q.dx + (z - q.az) * q.dz;
+        if (t < 0 || t > q.len) continue;
+        const f = t / q.len, o = (x - q.ax) * q.dz - (z - q.az) * q.dx, yy = q.ay + (q.by - q.ay) * f;
+        if (Math.abs(yy - y) < 2 && o < q.l0 + (q.l1 - q.l0) * f + 0.15 && -o < q.r0 + (q.r1 - q.r0) * f + 0.15) return true;
+      }
+      for (const j of juncHash.get(hkey(Math.floor(x / SEG_CELL), Math.floor(z / SEG_CELL))) || []) if (Math.abs(juncY(j, x, z) - y) < 2) return true; // dışarıdaysa NaN
+      return false;
+    };
     const free = (x, z, r = 0.6) => !hitsBuilding(x, z, -99) && !hitsBuilding(x + r, z, -99) && !hitsBuilding(x - r, z, -99) && !hitsBuilding(x, z + r, -99) && !hitsBuilding(x, z - r, -99);
 
     // noktayı kapsayan tek şey aynı caddenin devamı mı (hafif kırıklıkta komşu parça)?
@@ -1892,10 +1907,43 @@ export function createWorld(scene, textures, waterMat, treeKit) {
     stage = 'donati-meydan';
     const sq = yield* fillOpenAreas(d, TILE, { over, classAt, localH, free, nearestRoadDist, inClear, place, sRand, addPoly, trees, lamps, park });
     stage = 'donati-sokak';
+    // ---- trafik ışığı (v2): yalnız programı olan kavşağın giriş kollarında. Lamba ile araç aynı kaydı (sigs) ve aynı saati (signalClock) okur ----
+    const nearAny = (list, x, z, r) => list.some((q) => (q[0] - x) ** 2 + (q[2] - z) ** 2 < r * r);
+    const sigNear = [];
+    d.sigArm = 0; d.sigMiss = [];
+    if (NET_V2 && sigs.size) for (let i = 0; i < d.segs.length; i++) {
+      if ((++cnt & 63) === 0 && over()) yield;
+      const s = d.segs[i];
+      for (const end of [1, -1]) {
+        if (!signalEntry(s, end)) continue;
+        const q = (end > 0 ? s.b : s.a).nb.find((o) => o !== s && o.j && sigs.has(o.j));
+        if (!q) continue;
+        const sg = sigs.get(q.j), sh = signalShift(sg[0], signalAxis(sg, s.dx, s.dz));
+        d.sigArm++;
+        // ağızdan geriye doğru t metredeki yol parçası ve o noktada (yan, kaldırım yüksekliği) direk yeri
+        const at = (t, right) => {
+          let p = s, j = i, l = t;
+          while (l > p.len && d.segs[j - end] && d.segs[j - end].rd === s.rd && !d.segs[j - end].j) { l -= p.len; j -= end; p = d.segs[j]; }
+          l = Math.min(l, p.len - 0.05);
+          const u = end > 0 ? p.len - l : l, f = u / p.len, sd = right ? -end : end, lx = p.dz * sd, lz = -p.dx * sd; // sd 1: a→b yönünün solu
+          const walk = p.f & (sd > 0 ? 1 : 2), eh = sd > 0 ? p.l0 + (p.l1 - p.l0) * f : p.r0 + (p.r1 - p.r0) * f, o = eh + (walk ? 0.35 : 0.5);
+          return [p.ax + p.dx * u + lx * o, p.ay + (p.by - p.ay) * f + (walk ? SIDEWALK_H : 0), p.az + p.dz * u + lz * o, Math.atan2(-p.dx * end, -p.dz * end), p];
+        };
+        let best = null;
+        for (const right of [true, false]) for (const t of [4.9, 3.6, 6.4, 2.2, 8.5, 0.9, 11]) {
+          if (best) break;
+          const c = at(t, right);
+          if (free(c[0], c[2], 0.3) && !nearAny(lamps, c[0], c[2], 1.2) && !nearAny(sigNear, c[0], c[2], 0.7) && !onRoad(c[0], c[1], c[2])) best = [...c.slice(0, 4), right];
+        }
+        if (!best) { d.sigMiss.push([+s.bx.toFixed(1), +s.bz.toFixed(1), s.k]); continue; }
+        sigNear.push(best);
+        const big = best[4] && s.w >= 9 ? 'sigL' : 'sigS';
+        for (const k of [big, big + '_R', big + '_A', big + '_G']) (sq[k] ||= []).push([best[0], best[1], best[2], best[3], 1, 1, sh]);
+      }
+    }
     // ---- sokak eşyası: kavşak dubaları, trafik ışığı, otobüs durağı, çöp kutusu (kaldırımlı caddeler) ----
     {
       const add2 = (k, e) => (sq[k] ||= []).push(e);
-      const nearAny = (list, x, z, r) => list.some((q) => (q[0] - x) ** 2 + (q[2] - z) ** 2 < r * r);
       for (const s of d.segs) {
         if ((++cnt & 31) === 0 && over()) yield;
         if (s.k < 1 || s.k > 2 || s.br || s.len < 3 || s.f & 8 || s.hid) continue;
@@ -1912,13 +1960,13 @@ export function createWorld(scene, textures, waterMat, treeKit) {
               if (free(p[0], p[2], 0.15) && !nearAny(lamps, p[0], p[2], 0.6)) add2('bollard', [p[0], p[1], p[2], 0, 1]);
             }
           }
-          // trafik ışığı: giriş yönünün sağındaki kaldırımda, dur çizgisinin hemen gerisinde
-          if (s.k === 1 && s.f & 4 && s.w >= 5.6 && s.len > 5.5) {
+          // trafik ışığı (eski ağ, yalnız görüntü): giriş yönünün sağındaki kaldırımda, dur çizgisinin hemen gerisinde
+          if (!NET_V2 && s.k === 1 && s.f & 4 && s.w >= 5.6 && s.len > 5.5) {
             const inB = juncB && sg < 0, inA = juncA && sg > 0 && !s.ow;
             if (inB || inA) {
               const p = P(inB ? Math.max(0.5, s.len - 4.9) : Math.min(s.len - 0.5, 4.9), eh + 0.35);
               const h = inB ? Math.atan2(-s.dx, -s.dz) : Math.atan2(s.dx, s.dz), big = s.w >= 9 ? 'sigL' : 'sigS';
-              if (free(p[0], p[2], 0.3) && !nearAny(lamps, p[0], p[2], 1.2)) for (const k of [big, big + '_R', big + '_A', big + '_G']) add2(k, [p[0], p[1], p[2], h, 1]);
+              if (free(p[0], p[2], 0.3) && !nearAny(lamps, p[0], p[2], 1.2)) for (const k of [big, big + '_R', big + '_A', big + '_G']) add2(k, [p[0], p[1], p[2], h, 1, 1, (sRand(Math.floor(p[0] / 40), Math.floor(p[2] / 40)) + (Math.abs(s.dz) < 0.7071 ? 0.5 : 0)) % 1]);
             }
           }
           // otobüs durağı: ana caddede ~300 m'de bir, kavşaktan uzakta, arkası binalara
@@ -1991,7 +2039,7 @@ export function createWorld(scene, textures, waterMat, treeKit) {
     if (over()) yield;
     stage = 'donati-meydanmesh';
     const sqg = new THREE.Group();
-    for (const [k, list] of Object.entries(sq)) { const glass = k === 'lampOldGlass', lens = sigLens[k.slice(-1)] && k.startsWith('sig') && k.includes('_') ? sigLens[k.slice(-1)] : null; const m = instanced(sqKit.geo[k], glass ? lampBulbMat : lens || sqKit.mat, list, null, !glass && !lens); m.name = "sq:" + k; sqg.add(m); }
+    for (const [k, list] of Object.entries(sq)) { const glass = k === 'lampOldGlass', lens = sigLens[k.slice(-1)] && k.startsWith('sig') && k.includes('_') ? sigLens[k.slice(-1)] : null; const m = instanced(sqKit.geo[k], glass ? lampBulbMat : lens || sqKit.mat, list, lens ? sigShiftOf : null, !glass && !lens); m.name = "sq:" + k; sqg.add(m); }
     for (const o of sqg.children) { o.matrixAutoUpdate = false; o.updateMatrix(); }
     d.sqProps = sqg;
     g.add(sqg);
@@ -3146,7 +3194,7 @@ export function createWorld(scene, textures, waterMat, treeKit) {
     init, updateTiles, terrainHeightAt, roadAt, segAt, groundAt, streetNameAt, hitsBuilding, findNearestRoad, findSpawnRoad, collectSegments, isReadyAt, nearestRoadDist,
     updateGrass, getLampVersion: () => lampVersion,
     addLoosePoly, removePoly, portals, tubes, onCarriageway, hitsProp,
-    juncs, juncSegs, juncY, netTiles, reachOf, // v2 yol ağı (salt okunur)
+    juncs, juncSegs, sigs, juncY, netTiles, reachOf, // v2 yol ağı (salt okunur)
     ramps, getDecks: () => decks, // salt okunur: src/dev/maptest.js (harita doğrulama testleri)
     takeParked(rec) { rec.gone = true; takenParked.add(rec.key); if (rec.poly) removePoly(rec.poly); },
     getLines: () => lines,

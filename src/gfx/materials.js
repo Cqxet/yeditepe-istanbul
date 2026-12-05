@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { SIGNAL, SIGNAL_T } from '../roadnet.js';
 
 // Ortak malzeme yamaları: sokak lambası ışık haritası, ıslaklık, yol/zemin yıpranması ve cephe gölgelendirici.
 // Sahte oda (interior mapping) ve yıpranma fikirleri Earth Online rooms.wgsl / weathering.wgsl / facade_age.wgsl'den
@@ -11,6 +12,7 @@ export const G = {
   uWet: { value: 0 },
   uNight: { value: 0 },
   uTime: { value: 0 },
+  uSig: { value: 0 }, // trafik ışığı çevrimi 0…1
   uSunW: { value: new THREE.Vector3(0, 1, 0) },
   uSunC: { value: new THREE.Color() },
   uCloudWind: { value: new THREE.Vector2(9000, 4000) },
@@ -348,25 +350,24 @@ export function shoulderMaterial(mat) {
   }, 'yt-shoulder');
 }
 
-// ---------- Trafik ışığı camı: her kavşak kendi evresinde döner (60 sn: 27 yeşil, 3 sarı, 30 kırmızı) ----------
+// ---------- Trafik ışığı camı: evre = uSig + örneğin kayması (instanceColor.r, roadnet.js signalShift). uSig trafiğin saatidir; araçlar aynı saatten signalState okur ----------
 export function signalLensMaterial(kind) {
-  const col = { R: 0xff2a1c, A: 0xffa21a, G: 0x26ff7a }[kind];
+  const col = { R: 0xff2a1c, A: 0xffa21a, G: 0x26ff7a }[kind], gEnd = (SIGNAL.green / SIGNAL_T).toFixed(6), aEnd = ((SIGNAL.green + SIGNAL.amber) / SIGNAL_T).toFixed(6);
   const mat = new THREE.MeshStandardMaterial({ color: 0x111111, emissive: col, emissiveIntensity: 1, roughness: 0.25 });
   mat.onBeforeCompile = (s) => {
-    s.uniforms.uTime = G.uTime;
+    s.uniforms.uSig = G.uSig;
     s.vertexShader = s.vertexShader
-      .replace('#include <common>', '#include <common>\nuniform float uTime; varying float vSig;')
+      .replace('#include <common>', '#include <common>\nuniform float uSig; varying float vSig;')
       .replace('#include <begin_vertex>', `#include <begin_vertex>
-        vec2 ip = vec2(0.0); float xph = 0.0;
-        #ifdef USE_INSTANCING
-          ip = floor(instanceMatrix[3].xz / 40.0);
-          xph = abs(instanceMatrix[0].x) < 0.7071 ? 0.5 : 0.0; // dik yöndeki girişler ters evrede
-        #endif
-        vSig = fract(uTime / 60.0 + fract(sin(dot(ip, vec2(12.9898, 78.233))) * 43758.5453) + xph);`);
+        vSig = uSig;
+        #ifdef USE_INSTANCING_COLOR
+          vSig += instanceColor.r;
+        #endif`);
     s.fragmentShader = s.fragmentShader
       .replace('#include <common>', '#include <common>\nvarying float vSig;')
+      .replace('#include <color_fragment>', '')
       .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
-        float on = ${kind === 'G' ? 'step(vSig, 0.45)' : kind === 'A' ? 'step(0.45, vSig) * step(vSig, 0.5)' : 'step(0.5, vSig)'};
+        float sph = fract(vSig), on = ${kind === 'G' ? `1.0 - step(${gEnd}, sph)` : kind === 'A' ? `step(${gEnd}, sph) * (1.0 - step(${aEnd}, sph))` : `step(${aEnd}, sph)`};
         totalEmissiveRadiance *= mix(0.025, 7.0, on);`);
   };
   mat.customProgramCacheKey = () => 'yt-sig-' + kind;

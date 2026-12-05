@@ -815,7 +815,36 @@ for (const n of osm.sig) { const k = `${Math.floor(osm.X[n] / 60)}_${Math.floor(
 for (const c of clusters.values()) if (c.out) {
   const i = Math.floor(c.out.cx / 60), j = Math.floor(c.out.cz / 60);
   for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) for (const q of sigGrid.get(`${i + a}_${j + b}`) || []) if (c.out.pts.some((p) => Math.hypot(p[0] - q[0], p[2] - q[1]) < 15)) c.out.sig = 1;
-  if (c.out.sig) inc('isikli_kavsak');
+  if (c.out.sig) inc('isikli_osm');
+}
+// Işık programı: J.s = [program, eksen açısı°]. Birbirine yakın poligonlar (bölünmüş yol kavşağı) tek programı paylaşır. Eksen, en büyük giriş kolunun doğrultusudur:
+// ona 45°'den yakın girişler birinci evrede, ötekiler ikinci evrede geçer (roadnet.js signalAxis / signalState). Lamba ve trafik aynı kaydı okur.
+if (!metaOnly) {
+  const L = [];
+  for (const c of clusters.values()) if (c.out) {
+    const q = c.out, In = [];
+    for (const A of c.arms) { const R = A.a.R, d = A.a.d; if (R.k > 2 || R.w < 4 || (R.ow && d > 0)) continue; const p = ptAt(A.W, Math.min(A.W[A.W.length - 1].s, A.trim + 8)), e = ptAt(A.W, A.trim), l = Math.hypot(p[0] - e[0], p[1] - e[1]) || 1; In.push({ ux: (p[0] - e[0]) / l, uz: (p[1] - e[1]) / l, k: R.k, w: R.w, link: R.link, r: (R.link ? 0 : 50) - R.k * 20 + R.w }); }
+    if (!In.length) continue;
+    const big = In.filter((a) => a.k <= 1 && !a.link);
+    let cross = false;
+    for (const a of big) for (const b of big) if (Math.abs(a.ux * b.ux + a.uz * b.uz) < 0.7) cross = true;
+    L.push({ c, In, x: q.cx, z: q.cz, y: q.pts[0][1], big: big.length, on: Boolean(q.sig || (cross && In.length >= 3)) });
+  }
+  const G = new Map(), key = (x, z) => Math.floor(x / 50) * 1e5 + Math.floor(z / 50);
+  for (const q of L) { const k = key(q.x, q.z); (G.get(k) || G.set(k, []).get(k)).push(q); }
+  const near = (q, r) => { const o = []; for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) for (const p of G.get(key(q.x + a * 50, q.z + b * 50)) || []) if (p !== q && Math.hypot(p.x - q.x, p.z - q.z) < r && Math.abs(p.y - q.y) < 2.5) o.push(p); return o; };
+  for (const q of L.filter((p) => p.on)) for (const p of near(q, 28)) if (p.big) p.on = true; // aynı kavşağın OSM'de işaretlenmemiş öteki poligonu
+  const seen = new Set();
+  for (const q of L) {
+    if (!q.on || seen.has(q)) continue;
+    const grp = [q]; seen.add(q);
+    for (let i = 0; i < grp.length; i++) for (const p of near(grp[i], 45)) if (p.on && !seen.has(p) && Math.hypot(p.x - q.x, p.z - q.z) < 110) { seen.add(p); grp.push(p); }
+    const In = grp.flatMap((g) => g.In), m = In.reduce((a, b) => (b.r > a.r || (b.r === a.r && b.ux > a.ux) ? b : a));
+    if (!In.some((a) => Math.abs(a.ux * m.ux + a.uz * m.uz) < 0.7071)) { for (const g of grp) g.c.out.sig = 0; inc('isik_tek_eksen'); continue; } // kesişen giriş yok: ışık gereksiz
+    const id = Math.min(...grp.map((g) => (Math.imul(Math.round(g.x), 73856093) ^ Math.imul(Math.round(g.z), 19349663)) >>> 1)) % 97, ang = ((Math.round((Math.atan2(m.ux, m.uz) * 180) / Math.PI) % 180) + 180) % 180;
+    for (const g of grp) g.c.out.sig = [id, ang];
+    inc('isik_programi'); inc('isikli_kavsak', grp.length);
+  }
 }
 
 // ---------- 11) Yaz ----------
@@ -828,6 +857,8 @@ for (const c of clusters.values()) if (c.out) { const k = `${Math.floor(c.out.cx
 const cid = new Map(); // kalıcı kavşak kimliği: konumdan (karo üretiminden bağımsız)
 for (const c of clusters.values()) if (c.out) cid.set(c.id, (Math.imul(Math.round(c.out.cx), 73856093) ^ Math.imul(Math.round(c.out.cz), 19349663)) >>> 1);
 const runs = (arr, test) => { const o = []; for (let i = 0; i < arr.length; i++) { if (!test(arr[i])) continue; let j = i; while (j + 1 < arr.length && arr[j + 1] === arr[i]) j++; o.push(i, j + 1, arr[i]); i = j; } return o; };
+const sigOf = new Map();
+for (const c of clusters.values()) if (c.out && Array.isArray(c.out.sig)) sigOf.set(cid.get(c.id), c.out.sig);
 const netTiles = [];
 for (const key of target) {
   const T = tiles.get(key);
@@ -870,10 +901,14 @@ for (const key of target) {
     const q = c.out, p = [];
     for (let i = 0; i < q.pts.length; i++) p.push(cm(q.pts[i][0] - T.ox), cm(q.pts[i][1]), cm(q.pts[i][2] - T.oz));
     const e = { i: cid.get(c.id), k: q.k, p, t: q.tri, b: q.rings };
-    if (q.sig) e.s = 1;
     J.push(packJunc(e));
   }
   if (J.length) o.J = J;
+  // karodaki yolların değdiği ışıklı kavşaklar: [kimlik, program, eksen°]… (poligon komşu karoda olabilir, kayıt yolun karosunda da durur)
+  const S = [];
+  for (const c of cByTile.get(key) || []) if (Array.isArray(c.out.sig)) S.push(cid.get(c.id), ...c.out.sig);
+  for (const r of Object.values(g)) if (r.j) for (let q = 2; q < r.j.length; q += 3) { const sg = sigOf.get(r.j[q]); if (sg && !S.some((v, i) => i % 3 === 0 && v === r.j[q])) S.push(r.j[q], ...sg); }
+  if (S.length) o.S = S;
   const s = JSON.stringify(o);
   bytes += s.length; files++;
   fs.writeFileSync(path.join(OUT, `${key}.json`), s);

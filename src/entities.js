@@ -3,7 +3,8 @@ import { createFerryKit, builder, capsule } from './ferries.js';
 import { CATALOG, streetGeo, hqStreetGeo, setHQTrafficNight, specOf, loadFull, typeOf } from './vehicleModels.js';
 import { upgradeVehicleToAAA } from './aaaVehicle.js';
 import { upgradeHQVehicle } from './hqVehicle.js';
-import { section, laneCenter, connectLanes, mergeLane, connector } from './roadnet.js';
+import { section, laneCenter, connectLanes, mergeLane, connector, signalState, signalAxis, signalEntry, signalClock, SIGNAL_T } from './roadnet.js';
+import { G as GFX } from './gfx/materials.js';
 
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 const angDiff = (a, b) => Math.atan2(Math.sin(a - b), Math.cos(a - b));
@@ -293,6 +294,7 @@ export function createTrafficSystem(scene, world) {
     if (fixed) { let h = n >>> 0; rnd = () => { h = (h + 0x6d2b79f5) | 0; let t = Math.imul(h ^ (h >>> 15), 1 | h); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
     for (const a of cars) { a.active = false; a.zone = null; a.pp = null; }
     pool = []; poolT = 0; warm = 0; tick = 0;
+    if (fixed) signalClock.t = 0;
   }
 
   function pickNext(e, type, room) { // room: bulunduğu yolda şerit değiştirmek için kalan düz mesafe (m)
@@ -696,26 +698,38 @@ export function createTrafficSystem(scene, world) {
     for (let d = e; d < end + a.L * 0.5 + 1; d += 1.5) { const p = smooth(a, a.s + d, Math.min(5, 2 + a.L * 0.4)); p.push(a.odo + d); pts.push(p); }
     return pts;
   }
-  // güzergâhtaki ilk kavşak (yakın kavşaklar tek bölgeye birleşir)
-  function nextZone(a, look) {
+  // path[k] sonunda ışıklı kavşağa giriliyorsa [program, eksen], değilse null (lamba da aynı kayıttan yakılır: world.js)
+  function lightAt(a, k) {
+    const e = a.path[k], nx = a.path[k + 1], sg = nx && nx.seg.j && !e.seg.j && world.sigs.get(nx.seg.j);
+    return sg && signalEntry(e.seg, e.dir) ? [sg[0], signalAxis(sg, e.seg.dx, e.seg.dz)] : null;
+  }
+  // ışık bu aracı çizgide durduruyor mu? de: çizgiye kalan yol. Sarıda rahat durabilen durur, duramayan geçer; çizgiyi geçmiş araç kavşağı boşaltır
+  function lightStops(a, lt, de) {
+    if (!lt || de < -1.2) return false;
+    const st = signalState(lt[0], lt[1], signalClock.t);
+    return st === 'R' || (st === 'A' && de > (a.speed * a.speed) / 6);
+  }
+  // güzergâhtaki ilk kavşak (yakın kavşaklar tek bölgeye birleşir; başka programın ışığı bölgeyi böler: z.cut)
+  function nextZone(a, look, from) {
     let dn = -a.s;
     for (let i = a.cur; i < a.path.length; i++) {
       dn += a.path[i].len;
       if (dn > look) return null;
-      const n = endNode(a.path[i]);
-      if (dn < -1 || !junction(n)) continue;
+      const n = endNode(a.path[i]), lt = lightAt(a, i);
+      if (dn < -1 || !(lt || junction(n)) || (from !== undefined && a.odo + dn < from)) continue;
       const net = a.path[i].seg.rd.net, cap = net ? 140 : 95;
       extend(a, dn + n.jR + a.L + (net ? 100 : 50)); // v2: uzun katılma bölgeleri baştan görülsün, araç içindeyken hak istemesin
       const inR = (j, m) => { const q = mouth(a, j); return q ? q[0] : Math.max(m.jR, merge(m, a.path[j].seg)); }, outR = (j, m) => { const q = mouth(a, j); return q ? q[1] : Math.max(m.jR, a.path[j + 1] ? merge(m, a.path[j + 1].seg) : 0); };
       const e = dn - inR(i, n);
-      let end = dn + outR(i, n), d2 = dn;
+      let end = dn + outR(i, n), d2 = dn, cut = false;
       for (let j = i + 1; j < a.path.length; j++) {
         d2 += a.path[j].len;
-        const m = endNode(a.path[j]);
-        if (junction(m) && d2 - inR(j, m) < end + a.L + 2 && d2 - e < cap) end = Math.max(end, d2 + outR(j, m));
-        else if (d2 > end + a.L + 2) break;
+        const m = endNode(a.path[j]), l2 = lightAt(a, j);
+        if (l2 && !(lt && lt[0] === l2[0]) && d2 - inR(j, m) < end + a.L + 2) { end = d2 - inR(j, m); cut = true; break; }
+        if ((l2 || junction(m)) && d2 - inR(j, m) < end + a.L + 2 && d2 - e < cap) end = Math.max(end, d2 + outR(j, m));
+        else if (d2 > end + a.L + 2) { if (l2) cut = true; if (l2 || junction(m) || d2 > end + a.L + 45) break; } // az ötedeki ışık, araç bu kavşaktan çıkmadan görülsün
       }
-      return { e: a.odo + e, x: a.odo + end, pts: zonePts(a, e, end), seg0: a.path[i].seg, dir0: a.path[i].dir, lane0: a.path[i].lane, granted: false, t: 0 };
+      return { e: a.odo + e, x: a.odo + end, pts: zonePts(a, e, end), seg0: a.path[i].seg, dir0: a.path[i].dir, lane0: a.path[i].lane, granted: false, t: 0, light: lt, cut };
     }
     return null;
   }
@@ -791,7 +805,7 @@ export function createTrafficSystem(scene, world) {
       const half = a.L * 0.3, r = Math.min(5, 2 + a.L * 0.4), f = smooth(a, a.s + half, r), b = smooth(a, a.s - half, r);
       a.x = (f[0] + b[0]) / 2; a.y = (f[1] + b[1]) / 2; a.z = (f[2] + b[2]) / 2;
       a.heading = Math.atan2(f[0] - b[0], f[2] - b[2]);
-      a.stuck = 0; a.bump = 0; a.zone = null; a.odo = 0; a.sAt = -99; a.dg = null; a.dgT = 0;
+      a.stuck = 0; a.bump = 0; a.wait = false; a.zone = null; a.odo = 0; a.sAt = -99; a.dg = null; a.dgT = 0;
       a.active = true;
       return true;
     }
@@ -844,7 +858,7 @@ export function createTrafficSystem(scene, world) {
       for (let d = 0; d < tot; d += 1) pts.push(smooth(a, d, 2.5));
       return { ok, pts, path: a.path, wrong: a.wrong || 0 };
     },
-    laneInfo: { isSoft, laneN, lanePos, links, entryOf: (a) => a.path[a.cur], clash: (a, b) => zoneClash(a, a.zone, b, b.zone) }, // salt okunur, test
+    laneInfo: { clock: signalClock, isSoft, laneN, lanePos, links, entryOf: (a) => a.path[a.cur], lightAt, mouth, clash: (a, b) => zoneClash(a, a.zone, b, b.zone) }, // salt okunur, test
     hold(car, sec) { car.bump = Math.max(car.bump, sec); },
     get activeCount() { return cars.reduce((n, a) => n + (a.active ? 1 : 0), 0); },
     // Oyuncuya çarpışma: itme vektörü döndürür
@@ -875,6 +889,7 @@ export function createTrafficSystem(scene, world) {
     },
     update(dt, px, pz, density, nightGlow, player, cam, ext) {
       tick++;
+      signalClock.t += dt; GFX.uSig.value = (signalClock.t % SIGNAL_T) / SIGNAL_T;
       const peds = ext?.peds || [], rails = [];
       if (ext?.trams) ext.trams.nearCars(px, pz, 170, (p, h, L, v) => rails.push({ x: p.x, y: p.y, z: p.z, h, L, v }));
       poolT -= dt;
@@ -919,7 +934,7 @@ export function createTrafficSystem(scene, world) {
           look += a.path[q].len;
         }
         const fx = Math.sin(a.heading), fz = Math.cos(a.heading);
-        let blocked = false, queueAt = Infinity;
+        let blocked = false, queueAt = Infinity, lead = null;
         const nose = (a.L - a.W) / 2;
         const obstacle = (ox, oy, oz, oh, oL, oW, osp, margin, stop) => {
           const d = contact(a, ox, oy, oz, oh, oL, oW, margin);
@@ -933,7 +948,9 @@ export function createTrafficSystem(scene, world) {
           if (b === a || !b.active) continue;
           const dx = b.x - a.x, dz = b.z - a.z;
           if (dx > 46 || dx < -46 || dz > 46 || dz < -46 || dx * fx + dz * fz < -6) continue;
+          const q0 = queueAt;
           obstacle(b.x, b.y, b.z, b.heading, b.L, b.W, b.speed, 0.22, 1.3);
+          if (queueAt < q0) lead = b;
           // fermuar: yan yana gidip aynı şeride katılan iki araçtan geride olan, ötekini kendi şeridinde öndeki araç sayar
           if (netE && b.pp && a.pp && dx * dx + dz * dz < 900 && Math.abs(b.y - a.y) < 2.6 && fx * Math.sin(b.heading) + fz * Math.cos(b.heading) > 0.35 && Math.abs(dx * fz - dz * fx) > (a.W + b.W) * 0.35) {
             const j = joinAt(a, b);
@@ -949,7 +966,7 @@ export function createTrafficSystem(scene, world) {
         for (const r of still) {
           const dx = r.x - a.x, dz = r.z - a.z;
           if (dx * dx + dz * dz > 1300 || dx * fx + dz * fz < -4) continue;
-          if (!a.dg) { const d = contact(a, r.x, r.y, r.z, r.h, r.L, r.W, 0.15); stillGap = Math.min(stillGap, d - nose); if (d < 24) tryDodge(a, r, d - nose, still); }
+          if (!a.dg) { const d = contact(a, r.x, r.y, r.z, r.h, r.L, r.W, 0.15); stillGap = Math.min(stillGap, d - nose); if (d < 24 && !(a.zone && lightStops(a, a.zone.light, a.zone.e - a.odo - a.L / 2))) tryDodge(a, r, d - nose, still); }
           obstacle(r.x, r.y, r.z, r.h, r.L, r.W, 0, 0.12, a.dg || (a.L < 6 ? oneWay(e.seg) && laneCount(e.seg) < 2 : true) ? 1.3 : 6.8);
         }
         if (player && !(player.car !== false && Math.abs(player.speed) < 0.4)) { const dx = player.x - a.x, dz = player.z - a.z; if (dx * dx + dz * dz < 2100 && dx * fx + dz * fz > -4) obstacle(player.x, player.y, player.z, player.heading, player.L, player.W, Math.max(0, player.speed), player.car === false ? 0.45 : 0.25, 1.5); }
@@ -957,17 +974,27 @@ export function createTrafficSystem(scene, world) {
           for (const r of rails) { const dx = r.x - a.x, dz = r.z - a.z; if (dx * dx + dz * dz < 2500) obstacle(r.x, r.y, r.z, r.h, r.L, 2.5, r.v, 0.3, 1.6); }
           if (dP < 90) for (const p of peds) { if (!p.active) continue; const dx = p.x - a.x, dz = p.z - a.z; if (dx * dx + dz * dz < 420 && dx * fx + dz * fz > 0) obstacle(p.x, p.y, p.z, p.heading, 0.5, 0.5, 0, 0.12, 1.4); }
         }
-        // kavşak: bölgeyi ayırt, çakışan varsa durma çizgisinde bekle
+        // kavşak: ışığa uy, bölgeyi ayırt, çakışan varsa durma çizgisinde bekle
         if (a.zone && a.odo > a.zone.x + a.L / 2) a.zone = null;
         if (!a.zone) a.zone = nextZone(a, 50 + (a.speed * a.speed) / 5);
-        const z = a.zone;
-        if (z && z.old) { z.old = false; z.pts = zonePts(a, Math.max(z.e - a.odo, -12), z.x - a.odo); }
-        // kavşağa varmadan duran araç ayırttığı hakkı bırakır
-        if (z && z.granted && a.speed < 0.3 && z.e - a.odo - a.L / 2 > 1.5) { z.granted = false; z.t = 0; }
+        let z = a.zone, red = false;
+        if (z && z.old) { z.old = false; z.next = null; z.pts = zonePts(a, Math.max(z.e - a.odo, -12), z.x - a.odo); }
+        const check = (z) => {
+          if (z.granted && a.speed < 0.3 && z.e - a.odo - a.L / 2 > 1.5) { z.granted = false; z.t = 0; } // kavşağa varmadan duran araç ayırttığı hakkı bırakır
+          if (z.light && lightStops(a, z.light, z.e - a.odo - a.L / 2 - 0.4)) { red = true; z.granted = false; z.t = z.w = 0; }
+        };
+        if (z) check(z);
+        // önündeki ışık bölgeyi bölüyorsa: ilk bölgenin hakkı sürerken ışıktan sonrası ayrıca istenir; ışık çizgisi geçilince ikisi birleşir
+        if (z && z.cut && z.granted) {
+          if (!z.next && (z.next = nextZone(a, z.x - a.odo + 70, z.x - 1.5))) z.next.e = Math.max(z.next.e, z.x);
+          const c = z.next;
+          if (c && c.granted && (!c.light || c.e - a.odo - a.L / 2 < -1.6)) { z.x = c.x; z.pts = z.pts.concat(c.pts); z.cut = c.cut; z.next = null; z.light = null; } else if (c) { z = c; check(z); }
+        }
         if (z && !z.granted) {
           const de = z.e - a.odo - a.L / 2 - 0.4; // durma çizgisine kalan
           let ok = true;
-          if (de > 14 + (a.speed * a.speed) / 4.4) ok = false;
+          if (red) { ok = false; if (de < 3) queueAt = 0; }
+          else if (de > 14 + (a.speed * a.speed) / 4.4) ok = false;
           else if (de > -1.2 || z.t < (z.seg0.rd.net ? 12 : 4)) { // v2: uzun katılma bölgelerinde içerideyken 4 sn sonra koşulsuz geçiş, iki aracı aynı şeride sokuyordu
             z.t += dt; z.w = (z.w || 0) + dt;
             for (const b of cars) {
@@ -976,14 +1003,15 @@ export function createTrafficSystem(scene, world) {
               if (!zb.granted && !(zb.t > 5 && zb.t > z.t + 1.5 && zb.e - b.odo - b.L / 2 < 4)) continue;
               if (z.w > 12 && b.speed < 0.3 && (!zb.granted || b.stuck > 10)) continue; // uzun bekleyen, duran araca takılmaz (çarpışmayı güzergâh taraması önler)
               if (netE && b.speed < 0.3 && zb.granted && b.stuck > 1.5 && b.pp && (de < -1 || contact(b, a.x, a.y, a.z, a.heading, a.L, a.W, 0.22) < b.L / 2 + 8)) continue; // hak onda ama yolunu bu araç kapatıyor: karşılıklı bekleme olmaz
-              if (zoneClash(a, z, b, zb)) { ok = false; break; }
+              if (zoneClash(a, z, b, zb) || (zb.next && zb.next.granted && zoneClash(a, z, b, zb.next))) { ok = false; break; }
             }
             // kavşağın çıkışı doluysa içine girme
             if (ok && z.w < 18 && queueAt < z.x - a.odo + a.L / 2 && queueAt > z.e - a.odo - a.L) { ok = false; z.t = 0; }
           }
           if (ok) z.granted = true;
-          else { v = Math.min(v, Math.sqrt(2 * 2.6 * Math.max(0, de)) * 0.85); if (de < 2) blocked = true; }
+          else { v = Math.min(v, Math.sqrt(2 * 2.6 * Math.max(0, de)) * 0.85); if (de < 2) blocked = true; if (de > 3) red = false; }
         }
+        a.wait = red || Boolean(lead && lead.wait && queueAt < 4); // ışıkta bekleyen kuyruk takılmış sayılmaz
         // şerit azalması / keskin viraj: yandaki araçla fermuar düzeni
         let turn = 0, dOff = 0;
         for (let q = a.cur + 1, l = e.len - a.s; q < a.path.length && l < 32; l += a.path[q].len, q++) {
@@ -1014,7 +1042,7 @@ export function createTrafficSystem(scene, world) {
           }
         }
         if (a.bump > 0) { a.bump -= dt; v = 0; }
-        if (a.speed < 0.3 && blocked) a.stuck += dt; else a.stuck = Math.max(0, a.stuck - dt * 2);
+        if (a.speed < 0.3 && blocked && !a.wait) a.stuck += dt; else a.stuck = Math.max(0, a.stuck - dt * 2);
         const hidden = dP > 38 && (dP > 130 || (a.x - cam.x) * cam.dx + (a.z - cam.z) * cam.dz < 0);
         if ((a.stuck > 12 && hidden) || (a.stuck > 40 && dP > 45)) { a.active = false; continue; }
 

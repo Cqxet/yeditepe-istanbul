@@ -3,8 +3,11 @@
 //   await __yt.netTest.routes([x0,x1,z0,z1], n, 'etiket')     → n rastgele şerit güzergâhı; .shots/nettest/<etiket>-rota.json
 //   await __yt.netTest.drive('rota etiketi', 'etiket')        → aynı güzergâhları oyuncu aracıyla, gerçek fizikle sürer
 //   await __yt.netTest.surface([x0,x1,z0,z1], 'etiket')       → güzergâh boyunca zemin sürekliliği (delik, basamak, komşu yola geçiş)
-//   await __yt.netTest.traffic([[x,z],…], sn, 'etiket')       → trafik simülasyonu: kaplama dışı, şeritten sapma, sıçrama, çarpışma
+//   await __yt.netTest.traffic([[x,z],…], sn, 'etiket')       → trafik simülasyonu: kaplama dışı, şeritten sapma, sıçrama, çarpışma, kırmızıda geçiş
+//   __yt.netTest.lights('etiket')                             → ışığa uyan her kolun yanında aynı evrede yanan lamba var mı
 // Aralıklar karo numarasıdır. Aynı testler tabanda (main) da koşar; güzergâhlar v2'de üretilip ikisine de verilir.
+import { signalState, signalEntry, signalAxis, signalShift } from '../roadnet.js';
+
 const yieldNow = () => new Promise((r) => { const c = new MessageChannel(); c.port1.onmessage = () => r(); c.port2.postMessage(0); });
 
 export function installNetTest(yt) {
@@ -153,12 +156,23 @@ export function installNetTest(yt) {
   // ---------- trafik simülasyonu ----------
   T.traffic = async (places, secs, tag, tohum = 777) => {
     const rnd = Math.random; Math.random = seeded(tohum);
-    const S = { saniye: 0, aracSn: 0, ornek: 0, kaplamaDisi: 0, koseDisi: 0, yukseklik: 0, sicrama: 0, seritSapmasi: [], tersYon: 0, ustUste: 0, durgun: 0, kaybolan: 0, yol: 0, ornekler: [], msOrt: 0 };
+    const S = { saniye: 0, aracSn: 0, ornek: 0, kaplamaDisi: 0, koseDisi: 0, yukseklik: 0, sicrama: 0, isikGecis: { G: 0, A: 0, R: 0 }, kirmizida: 0, isikBekleyen: 0, seritSapmasi: [], tersYon: 0, ustUste: 0, durgun: 0, kaybolan: 0, yol: 0, ornekler: [], msOrt: 0 };
     yt.pauseLoop(true);
     let steps = 0, ms = 0;
-    const cars = yt.traffic.cars, info = yt.traffic.laneInfo;
+    const cars = yt.traffic.cars, info = yt.traffic.laneInfo, lit = info && info.lightAt;
+    // ışık: aracın önü çizgiyi geçtiği andaki renk; kırmızıda çizgiyi 1,2 m'den çok geçen araç ihlaldir (aynı programın ikinci poligonu ayrı ışık sayılmaz)
+    const line = new Map();
+    const lightCheck = (a) => {
+      let L = line.get(a.id); if (!L) line.set(a.id, (L = { seg: null, st: '', prog: -1, at: -1e9, near: null }));
+      let d = -a.s, hit = null;
+      for (let i = a.cur; i < a.path.length && d < 40; i++) { d += a.path[i].len; const lt = lit(a, i); if (lt) { hit = [a.path[i].seg, lt, d - info.mouth(a, i)[0] - a.L / 2]; break; } }
+      const st = hit && signalState(hit[1][0], hit[1][1], info.clock.t);
+      if (hit && hit[2] > 0) L.near = hit[0];
+      else if (hit && L.near === hit[0] && hit[2] <= 0) { L.near = null; L.seg = hit[0]; L.st = st; L.grp = L.prog === hit[1][0] && a.odo - L.at < 110; L.prog = hit[1][0]; L.at = a.odo; if (!L.grp) S.isikGecis[st]++; }
+      if (L.seg && a.odo - L.at > 1.2) { if (L.st === 'R' && !L.grp && hit && hit[0] === L.seg && st === 'R') { S.kirmizida++; add('kirmizida', a, r2(a.speed), L.prog); } L.seg = null; }
+    };
     // aynı yerdeki hatalar tek satır: tür → 4 m'lik hücre → [x, z, ek bilgi, kaç kez, kaç araç]
-    const spots = {}, add = (type, a, ...x) => { const m = (spots[type] ||= new Map()), k = Math.round(a.x / 4) + ',' + Math.round(a.z / 4), q = m.get(k) || { n: 0, ids: new Set(), v: [r2(a.x), r2(a.z), r2(a.y), ...x] }; q.n++; q.ids.add(a.id); m.set(k, q); };
+    const spots = {}, add = (type, a, ...x) => { const m = (spots[type] ||= new Map()), k = Math.round(a.x / 4) + ',' + Math.round(a.z / 4), q = m.get(k) || { n: 0, ids: new Set(), v: [r2(a.x), r2(a.z), r2(a.y), ...x] }; q.n++; q.ids.add(a.id); m.set(k, q); T.on?.(type, a); };
     try {
       for (const [x, z] of places) {
         await ready(x, z);
@@ -171,7 +185,8 @@ export function installNetTest(yt) {
           yt.traffic.update(dt, px, pz, 1, 0, null, cam, null);
           ms += performance.now() - t0; steps++;
           for (const a of cars) {
-            if (!a.active) { if (prev.has(a.id)) { prev.delete(a.id); S.kaybolan++; } continue; }
+            if (!a.active) { line.delete(a.id); if (prev.has(a.id)) { prev.delete(a.id); S.kaybolan++; } continue; }
+            if (lit) lightCheck(a);
             const p = prev.get(a.id);
             if (p) { const d = Math.hypot(a.x - p[0], a.z - p[1]); S.yol += d; if (d > 2) { prev.delete(a.id); continue; } const lat = Math.abs((a.x - p[0]) * Math.cos(a.heading) - (a.z - p[1]) * Math.sin(a.heading)); if (lat > 0.12 + d * 0.5) { S.sicrama++; add('sicrama', a, r2(lat), r2(d), a.path[a.cur].soft ? 'yumuşak' : ''); } }
             prev.set(a.id, [a.x, a.z]);
@@ -180,7 +195,7 @@ export function installNetTest(yt) {
           for (const a of cars) {
             if (!a.active || Math.hypot(a.x - px, a.z - pz) > 240) continue;
             S.ornek++; S.aracSn += 0.2;
-            if (a.speed < 0.3) S.durgun++;
+            if (a.speed < 0.3) { S.durgun++; if (a.wait) S.isikBekleyen++; }
             const e = a.path[a.cur], fx = Math.sin(a.heading), fz = Math.cos(a.heading);
             const on = (dx, dz) => world.onCarriageway(a.x + dx, a.z + dz, a.y, null, 0);
             if (!on(0, 0) && !on(0.6, 0) && !on(-0.6, 0) && !on(0, 0.6) && !on(0, -0.6)) { S.kaplamaDisi++; add('kaplamaDisi', a, e.seg.k, r2(e.seg.w), e.soft ? 'yumuşak' : ''); }
@@ -206,6 +221,23 @@ export function installNetTest(yt) {
     S.seritSapmasi = D.length ? { medyan: r2(D[D.length >> 1]), p95: r2(D[Math.floor(D.length * 0.95)]), birMetreUstu: r2(D.filter((v) => v > 1).length / D.length * 100) } : null;
     S.msOrt = r2(ms / steps); S.ortHiz = r2(S.yol / S.aracSn); S.aracSn = Math.round(S.aracSn); S.yol = Math.round(S.yol);
     return out(`${tag}-trafik`, S);
+  };
+  // ---------- ışık uyumu: ışığa uyan her giriş kolunun yanında, aynı evrede yanan bir lamba var mı? ----------
+  T.lights = (tag = 'isik') => {
+    const R = { kavsak: world.sigs ? world.sigs.size : 0, kol: 0, lambali: 0, lambasiz: [], evreFarkli: [], lamba: 0 }, L = [];
+    yt.scene.traverse((o) => { if (!o.isInstancedMesh || !/^sq:sig[SL]_G$/.test(o.name)) return; const M = o.instanceMatrix.array, C = o.instanceColor && o.instanceColor.array; for (let i = 0; i < o.count; i++) L.push([M[i * 16 + 12], M[i * 16 + 13], M[i * 16 + 14], C ? C[i * 3] : NaN, Math.atan2(M[i * 16 + 8], M[i * 16 + 10])]); });
+    R.lamba = L.length;
+    for (const d of world.getLoadedTiles().values()) for (const s of d.segs || []) for (const end of [1, -1]) {
+      if (!signalEntry(s, end)) continue;
+      const n = end > 0 ? s.b : s.a, q = n.nb.find((o) => o !== s && o.j && world.sigs.has(o.j));
+      if (!q) continue;
+      R.kol++;
+      const sg = world.sigs.get(q.j), sh = signalShift(sg[0], signalAxis(sg, s.dx, s.dz)), x = end > 0 ? s.bx : s.ax, z = end > 0 ? s.bz : s.az, y = end > 0 ? s.by : s.ay, h = Math.atan2(-s.dx * end, -s.dz * end);
+      const near = L.filter((l) => Math.hypot(l[0] - x, l[2] - z) < 16 + s.wm && Math.abs(l[1] - y) < 3 && Math.cos(l[4] - h) > 0.6);
+      if (!near.length) R.lambasiz.push([r2(x), r2(z), s.k, r2(s.w)]); else if (!near.some((l) => Math.abs(l[3] - sh) < 1e-3 || Math.abs(Math.abs(l[3] - sh) - 1) < 1e-3)) R.evreFarkli.push([r2(x), r2(z), r2(sh), near.map((l) => r2(l[3]))]); else R.lambali++;
+    }
+    R.lambasizSay = R.lambasiz.length; R.evreFarkliSay = R.evreFarkli.length; R.lambasiz.length = Math.min(30, R.lambasiz.length); R.evreFarkli.length = Math.min(30, R.evreFarkli.length);
+    return out(`${tag}-lamba`, R);
   };
   // ---------- karo maliyeti: kurma süresi, geometri baytı, yığın (kare süresi için __yt.profile) ----------
   T.cost = async (places, tag) => {
