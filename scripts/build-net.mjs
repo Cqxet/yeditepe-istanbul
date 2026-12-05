@@ -81,7 +81,7 @@ for (const key of load) {
     if (!w) inc('eslesmeyen_yol');
     if (num(t.lanes)) inc('serit_etiketli'); if (tf || tb) inc('donus_etiketli'); if (layer) inc('katmanli'); if (isLink(cls)) inc('baglanti_yolu');
     if (r.k > 3) return;
-    const R = { key, ri, k: r.k, w: r.w, ow: r.ow || 0, br: r.br || 0, P, f: Uint8Array.from(r.f || '', (c) => parseInt(c, 16) || 0), cls, link: isLink(cls), layer, nF, nB, v: new Int32Array(n), hl: new Float64Array(n).fill(r.w / 2), hr: new Float64Array(n).fill(r.w / 2),
+    const R = { key, ri, k: r.k, w: r.w, ow: r.ow || 0, br: r.br || 0, tn: r.tn || 0, P, f: Uint8Array.from(r.f || '', (c) => parseInt(c, 16) || 0), cls, link: isLink(cls), layer, nF, nB, v: new Int32Array(n), hl: new Float64Array(n).fill(r.w / 2), hr: new Float64Array(n).fill(r.w / 2),
       dy: null, x: [], jn: null, hid: null, sh: null, a: r.a ? [ox + r.a[0] / 10, oz + r.a[1] / 10] : null, z: r.z ? [ox + r.z[0] / 10, oz + r.z[1] / 10] : null, changed: false, inT: targetSet.has(key) };
     if (R.f.length !== n - 1) R.f = new Uint8Array(n - 1);
     R.id = roads.length; roads.push(R); T.R[ri] = R;
@@ -301,6 +301,9 @@ if (!metaOnly) {
 // Yol ekseni düğümden (ana yolun ekseninden) kendi eğimiyle başlar; ana kaplama ise enine düzdür. Yokuş yan yolun ilk 3–7 metresi ana kaplamanın içinde
 // 0,5–3 m yukarıda / aşağıda kalıyordu: araç düz giderken iki yüzey arasında atlıyor, kavşak da "kot farkı" diye çözülemiyordu.
 // Kol, ana kaplamanın kenarına (köşe payıyla) kadar ana yolun kotunu izler, sonra Lb metrede kendi profiline döner. Öteki uçtaki düğümün kotu değişmez.
+// Dönüş eğrisi kübik (Hermite): kenarda eğimi 0, sonunda yolun kendi kotu ve kendi eğimi. Lb sabit değil: eğim yol sınıfının sınırını ya da yolun kendi
+// en dik eğimini, eğim değişimi metre başına sınırı aşmayacak en kısa uzunluk (Aşama 4'te en kısa %20'lik geçiş seçiliyordu: dik yol ve kırılma arttı).
+// Geçiş köprüye, tünele ve rampaya girmez; kolun öteki ucu da düzeltilecekse yolun yarısını kullanır.
 const mouths = [], mouthWhy = new Map();
 if (!metaOnly) {
   const L = [], pair = (A) => {
@@ -327,7 +330,8 @@ if (!metaOnly) {
       if (!sIn) { inc('agiz_paralel'); continue; }
       const c = Math.abs(a.u[0] * m[1].u[0] + a.u[1] * m[1].u[1]), sP = sIn + 0.8 + Math.min(5, (Math.max(W[0].l, W[0].r) * c) / Math.sqrt(Math.max(0.04, 1 - c * c)));
       reserve.set(armKey(a.R, a.i, a.d), sP);
-      S.push({ n, a, W, len, sIn, sP, proj });
+      const W2 = walk(a, 110); // geçiş, eğime göre 70 m'yi aşabilir
+      S.push({ n, a, W: W2, len: W2[W2.length - 1].s, sIn, sP, proj });
     }
   }
   for (const g of S) {
@@ -344,14 +348,33 @@ if (!metaOnly) {
     const skip = (w) => { inc('agiz_v1_' + w); mouthWhy.set(`${NX[g.n].toFixed(1)}_${NZ[g.n].toFixed(1)}`, w); };
     const why = W.some((p) => p.s < sP + 30 && outside(p.R)) ? 'sinir' : W.some((p) => p.s < sP + 8 && (p.R.br || nearRamp(p.x, p.y, p.z))) ? 'kopru_rampa' : null;
     if (why) { skip(why); continue; }
-    const other = e.n >= 0 && deg(e.n) !== 2 ? reserve.get(armKey(e.R, e.i, -e.d)) || 0.5 : 0.5, room = (W.endNode >= 0 || len < 69 ? len : 70) - sP - other;
+    const otherRes = e.n >= 0 && deg(e.n) !== 2 ? reserve.get(armKey(e.R, e.i, -e.d)) : 0, other = otherRes || 0.5;
+    const sStop = W.find((p) => p.s > sP && (p.R.br || p.R.tn || nearRamp(p.x, p.y, p.z))), lenOk = sStop ? sStop.s - 2 : W.endNode >= 0 || len < 109 ? len : 110;
+    const room = Math.min(lenOk - sP - other, otherRes ? (len - sP - other) / 2 : 1e9);
     if (room < 3) { skip('yer_yok'); continue; }
-    const F = (Lb) => (s) => { if (s >= sP + Lb) return 0; if (s >= sP) return Dp * (1 - smooth((s - sP) / Lb)); let q = 1; while (q < K.length - 1 && K[q][0] < s) q++; const p0 = K[q - 1], p1 = K[q]; return p0[1] + (p1[1] - p0[1]) * clamp((s - p0[0]) / (p1[0] - p0[0] || 1), 0, 1); };
-    const grade = (f) => { let mx = 0, py = null; for (let s = sP - 1; s <= Math.min(len, sP + 42); s += 1) { const y = ptAt(W, s)[2] + f(s); if (py !== null) mx = Math.max(mx, Math.abs(y - py)); py = y; } return mx; };
-    const own = grade(() => 0);
+    // özgün profil kopyalanır: düzeltme uygulanınca W.y değişir, eğri yine özgün kota göre kalmalı
+    const W0 = W.map((p) => ({ x: p.x, z: p.z, y: p.y, s: p.s })), yo = (s) => ptAt(W0, clamp(s, 0, len))[2], gAt = (s) => (yo(s + 1) - yo(s - 1)) / 2;
+    const F = (Lb) => {
+      const s1 = sP + Lb, y0 = yo(sP) + Dp, y1 = yo(s1), m1 = gAt(s1) * Lb;
+      return (s) => {
+        if (s >= s1) return 0;
+        if (s >= sP) { const t = (s - sP) / Lb, t2 = t * t, t3 = t2 * t; return y0 * (2 * t3 - 3 * t2 + 1) + y1 * (3 * t2 - 2 * t3) + m1 * (t3 - t2) - yo(s); }
+        let q = 1; while (q < K.length - 1 && K[q][0] < s) q++; const p0 = K[q - 1], p1 = K[q]; return p0[1] + (p1[1] - p0[1]) * clamp((s - p0[0]) / (p1[0] - p0[0] || 1), 0, 1);
+      };
+    };
+    // eğim ve metre başına eğim değişimi (1 m adım), kenardan geçiş sonunun 10 m ötesine dek
+    const grade = (f, Lb) => { let mx = 0, mc = 0, py = null, pg = null; for (let s = sP - 1; s <= Math.min(len, sP + Lb + 10); s += 1) { const y = yo(s) + f(s); if (py !== null) { const g = y - py; mx = Math.max(mx, Math.abs(g)); if (pg !== null) mc = Math.max(mc, Math.abs(g - pg)); pg = g; } py = y; } return { gr: mx, gc: mc }; };
+    const Gk = a.R.k <= 1 ? 0.08 : a.R.k === 2 ? 0.12 : 0.15, Ck = a.R.k <= 1 ? 0.015 : 0.025;
     let best = null;
-    for (const q of [0.1, 0.07, 0.045, 0]) { const Lb = Math.min(room, q ? clamp(Math.abs(Dp) / q, 8, 45) : 45), gr = grade(F(Lb)); if (!best || gr < best.gr - 0.01) best = { Lb, gr }; if (gr <= 0.2) break; }
-    if (best.gr > Math.max(0.32, own * 1.1 + 0.02)) { skip('dik'); continue; }
+    for (let Lb = Math.min(room, 6); ; Lb = Math.min(room, Lb + 2)) {
+      const o = grade(() => 0, Lb), own = o.gr, q = grade(F(Lb), Lb), lim = Math.max(Gk, own + 0.01), cost = Math.max(0, q.gr - lim) * 4 + Math.max(0, q.gc - Math.max(Ck, o.gc + 0.005)); // yolun kendi kırığı sınırı aşıyorsa ölçü o
+      if (!best || cost < best.cost - 1e-4) best = { Lb, ...q, own, cost };
+      if (cost <= 0 || Lb >= room || Lb >= 100) break;
+    }
+    if (best.gr > Math.max(0.32, best.own * 1.1 + 0.02)) { skip('dik'); continue; }
+    if (best.cost > 0) inc('agiz_sinir_asilan');
+    inc('agiz_gecis_m', best.Lb);
+    if (process.env.AGIZ_IZ) { const [ix, iz] = process.env.AGIZ_IZ.split(',').map(Number); if (Math.hypot(W[0].x - ix, W[0].z - iz) < 40) console.error('AGIZ', JSON.stringify({ n: [W[0].x, W[0].z], R: a.R.key + '/' + a.R.ri, sIn, sP, Dp, room, len, lenOk, otherRes, best, K: K.map((k) => k.map((v) => +v.toFixed(2))), prof: Array.from({ length: Math.ceil(best.Lb + 12) }, (_, i) => +(F(best.Lb)(sP - 2 + i)).toFixed(2)) })); }
     const f = F(best.Lb);
     mouths.push({ W, f, sP, Lb: best.Lb, K });
     for (const p of W) for (const v of p.next ? [p, p.next] : [p]) { const h = f(p.s); if (!v.R.y0) v.R.y0 = Float64Array.from({ length: v.R.v.length }, (_, i) => v.R.P[i * 3 + 1]); if (Math.abs(h) < 1e-4) continue; v.R.P[v.i * 3 + 1] += h; NY[v.R.v[v.i]] = v.R.P[v.i * 3 + 1]; v.R.changed = true; }
@@ -838,6 +861,18 @@ if (!metaOnly) {
     // güvence: yüzey, kollarının kotunda olmalı (kolları farklı katlara giden düğümde tek yüzey olmaz)
     let gap = 0;
     for (const A of [...c.arms, ...c.inner]) { const e = A.cut ? A.trim : A.W[A.W.length - 1].s; for (let s = 0.5; s < e; s += 1) { const q = ptAt(A.W, s), y = yTri(res, q[0], q[1]); if (y === y) gap = Math.max(gap, Math.abs(y - q[2])); } }
+    // ölçü (yalnız sayılır): kesim kenarında basamak. Kolun ucundan 0,3 m içeride, eksende ve şerit yerlerinde (kaplama kenarından 1 m içeride)
+    // yüzey ile kolun kotu (yol enine düz) farkı; araç kavşaktan yola geçerken bunu basamak olarak hisseder. Düğüm yanında kollar üst üste
+    // bindiğinden orada tek doğru kot yoktur, ölçülmez.
+    let gapL = 0;
+    for (const A of c.arms) {
+      const e = A.trim, s = Math.max(0, e - 0.3); if (e < 1) continue;
+      const q = ptAt(A.W, s), q2 = ptAt(A.W, e), q1 = ptAt(A.W, Math.max(0, s - 0.5)), tx = q2[0] - q1[0], tz = q2[1] - q1[1], tl = Math.hypot(tx, tz) || 1;
+      let k = 1; while (k < A.W.length - 1 && A.W[k].s < s) k++; const w = Math.min(A.W[k - 1].l, A.W[k - 1].r);
+      for (const o of w < 1.6 ? [0] : [w - 1, 0, 1 - w]) { const y = yTri(res, q[0] - (tz / tl) * o, q[1] + (tx / tl) * o); if (y === y) gapL = Math.max(gapL, Math.abs(y - q[2])); }
+    }
+    if (process.env.KAVSAK_IZ && gapL > 0.1) { let cx = 0, cz = 0; for (const n of c.N) { cx += NX[n] / c.N.size; cz += NZ[n] / c.N.size; } console.error('KV', cx.toFixed(1), cz.toFixed(1), gapL.toFixed(2), c.arms.length); }
+    if (gapL > 0.1) inc('kavsak_kesim_basamak_10cm'); if (gapL > 0.2) inc('kavsak_kesim_basamak_20cm'); if (gapL > 0.35) inc('kavsak_kesim_basamak_35cm');
     if (gap > 0.5 && argv.includes('--debug')) console.log('KOT', ends[0].l.map((v) => v.toFixed(0)).join(), 'gap', gap.toFixed(2), 'eğri', (c.warp || 0).toFixed(2), 'Rad', c.Rad.toFixed(1), c.arms.map((A) => `k${A.a.R.k}w${A.a.R.w} sert${A.hard.toFixed(1)} kes${A.trim.toFixed(1)} y${[0, 0.25, 0.5, 0.75, 1].map((q) => ptAt(A.W, A.trim * q)[2].toFixed(1)).join('/')}`).join(' | '));
     if (gap > 0.5) { c.fail = 'kot_farki'; c.shape = null; inc('kavsak_v1_kot_farki'); inc('kot_farki_' + ([...c.N].map((n) => mouthWhy.get(`${NX[n].toFixed(1)}_${NZ[n].toFixed(1)}`)).find(Boolean) || 'duzeltildi')); continue; }
     c.out = res;
