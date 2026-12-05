@@ -175,12 +175,28 @@ export function finishShape(c, ends, { NX, NY, NZ }) {
     }
     return res.filter((p, i) => { const o = res[(i + 1) % res.length]; return p.fix || Math.hypot(p.x - o.x, p.z - o.z) > 0.03; });
   }).filter((r) => r.length >= 3);
-  // kot: kol ve iç parça eksenlerinden uzaklık ağırlıklı
-  const S = [];
-  for (const A of c.arms) for (let s = 0; s <= A.trim + 0.01; s += Math.max(0.5, A.trim / Math.max(1, Math.ceil(A.trim / 2)))) S.push(at(A.W, s));
-  for (const A of c.inner) { const L = A.W[A.W.length - 1].s; for (let s = 0; s <= L; s += Math.max(0.5, L / Math.max(1, Math.ceil(L / 2)))) S.push(at(A.W, s)); }
-  let y0 = 1e9, y1 = -1e9; for (const p of S) { y0 = Math.min(y0, p[2]); y1 = Math.max(y1, p[2]); }
-  const yAt = (x, z) => { let a = 0, b = 0; for (const p of S) { const d = (p[0] - x) ** 2 + (p[1] - z) ** 2 + 0.3, w = 1 / (d * d); a += p[2] * w; b += w; } return a / b; };
+  // kot: her kol ve iç parça, noktanın kendi eksenine dik izdüşümündeki kotu önerir (yol enine düzdür); öneriler noktanın o yolun
+  // kaplama kenarına uzaklığıyla ağırlıklanır. Aşama 4'e dek eksen örneklerinin uzaklık ağırlıklı ortalamasıydı: dik kolun köşesi karşı yolun
+  // kotunu da alıyor, kolun 0,5 m üstünde kalıyordu (Hakim Sokağı: araç şeridi köşe ile kesim kenarı arasındaki eğik üçgenden geçip havalanıyordu).
+  const AX = [];
+  for (const A of c.arms) AX.push(A.W.filter((p) => p.s <= A.trim + 0.01).concat([{ ...at3(A.W, A.trim), s: A.trim }]));
+  for (const A of c.inner) AX.push(A.W);
+  let y0 = 1e9, y1 = -1e9; for (const L of AX) for (const p of L) { y0 = Math.min(y0, p.y); y1 = Math.max(y1, p.y); }
+  const yAt = (x, z) => {
+    let a = 0, b = 0;
+    for (const L of AX) {
+      let bd = 1e18, h = 0, hw = 0;
+      for (let i = 1; i < L.length; i++) {
+        const p = L[i - 1], q = L[i], dx = q.x - p.x, dz = q.z - p.z, l2 = dx * dx + dz * dz;
+        const t = l2 > 1e-6 ? clamp(((x - p.x) * dx + (z - p.z) * dz) / l2, 0, 1) : 0, ex = x - p.x - dx * t, ez = z - p.z - dz * t, d = ex * ex + ez * ez;
+        if (d < bd) { bd = d; h = p.y + (q.y - p.y) * t; const left = ex * dz - ez * dx > 0; hw = left ? p.l + (q.l - p.l) * t : p.r + (q.r - p.r) * t; }
+      }
+      if (L.length === 1) { bd = (x - L[0].x) ** 2 + (z - L[0].z) ** 2; h = L[0].y; hw = 0; }
+      const de = Math.max(0, Math.sqrt(bd) - hw), w = 1 / (de * de + 0.05) ** 2;
+      a += h * w; b += w;
+    }
+    return a / b;
+  };
   const pts = [], idx = [];
   for (const r of out) idx.push(r.map((p) => { pts.push([p.x, p.y ?? yAt(p.x, p.z), p.z]); return pts.length - 1; }));
   const V = (r) => r.map((i) => new Vector2(pts[i][0], pts[i][2]));
@@ -194,6 +210,20 @@ export function finishShape(c, ends, { NX, NY, NZ }) {
   // düğümler iç nokta olarak: yol ekseninin kotu poligonda da tutsun
   const inner = [...c.N].map((n) => [NX[n], NY[n], NZ[n]]);
   if (c.warp > 0.12) for (const A of [...c.arms, ...c.inner]) { const e = c.arms.includes(A) ? A.trim : A.W[A.W.length - 1].s, k = Math.floor(e / 3); for (let q = 1; q <= k; q++) { const p = at(A.W, (e * q) / (k + 1)); if (!inner.some((o) => Math.hypot(o[0] - p[0], o[2] - p[1]) < 1.2)) inner.push([p[0], p[2], p[1]]); } } // eğri yüzeyde eksen boyunca ara noktalar
+  // eğimli kol (kesimden düğüme ≥ 25 cm ve %6): kaplamanın iki yanında 3 m arayla ara nokta; köşe üçgeni kolun sürüş alanına eğik girmesin
+  for (const A of c.arms) {
+    const e = A.trim, ya = at(A.W, 0)[2], yb = at(A.W, e)[2];
+    if (e < 2.5 || Math.abs(yb - ya) < Math.max(0.25, e * 0.06)) continue;
+    for (let s = e - 0.8; s > 0.5; s -= 3) {
+      const p = at(A.W, s), p2 = at(A.W, Math.min(e, s + 0.5)), p1 = at(A.W, Math.max(0, s - 0.5)), tx = p2[0] - p1[0], tz = p2[1] - p1[1], tl = Math.hypot(tx, tz) || 1, nx = -tz / tl, nz = tx / tl;
+      const q = at3(A.W, s);
+      for (const o of [q.l - 0.6, -(q.r - 0.6)]) {
+        if (Math.abs(o) < 0.8) continue;
+        const x = p[0] + nx * o, z = p[1] + nz * o;
+        if (!inner.some((v) => Math.hypot(v[0] - x, v[2] - z) < 1.2)) inner.push([x, yAt(x, z), z]);
+      }
+    }
+  }
   for (const p of inner) {
     const e = pts.length;
     for (let q = 0; q < tri.length; q++) {
@@ -210,6 +240,7 @@ export function finishShape(c, ends, { NX, NY, NZ }) {
   let cx = 0, cz = 0; for (const n of c.N) { cx += NX[n] / c.N.size; cz += NZ[n] / c.N.size; }
   return { pts, tri: tri.flat(), rings: out.map((r, ri) => r.map((p, i) => idx[ri][i] * 2 + (p.edge !== undefined ? 1 : 0))), cx, cz, area: want, k: Math.min(...c.arms.map((A) => A.a.R.k), 3), dy: y1 - y0 };
 }
+function at3(W, s) { let q = 1; while (q < W.length - 1 && W[q].s < s) q++; const a = W[q - 1], b = W[q] || a, t = clamp((s - a.s) / (b.s - a.s || 1), 0, 1); return { x: a.x + (b.x - a.x) * t, z: a.z + (b.z - a.z) * t, y: a.y + (b.y - a.y) * t, l: a.l + (b.l - a.l) * t, r: a.r + (b.r - a.r) * t }; }
 function at(W, s) { let q = 1; while (q < W.length - 1 && W[q].s < s) q++; const a = W[q - 1], b = W[q] || a, t = clamp((s - a.s) / (b.s - a.s || 1), 0, 1); return [a.x + (b.x - a.x) * t, a.z + (b.z - a.z) * t, a.y + (b.y - a.y) * t]; }
 function dp(L, eps) {
   if (L.length < 3) return L;
