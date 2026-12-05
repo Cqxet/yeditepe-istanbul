@@ -2572,7 +2572,9 @@ export function createWorld(scene, textures, waterMat, treeKit) {
       // uç kapakları da aday: virajın dışında iki parça arasında kalan noktada tercih kopmasın
       // kot farkı da uzaklık sayılır (10 cm = 60 cm): yokuş yan yol ana kaplamanın içinden çıkarken ekseni daha yakın diye ona atlanmaz.
       // Ucunu geçmiş parça ayrıca pahalı: dik yokuşta bir sonraki parça alçak diye öncekinin ucunda asılı kalınmaz
-      if (prefer && !walk && Math.abs(y - curY) < 1 && (s === prefer || s.a === pa || s.a === pb || s.b === pa || s.b === pb || (s.rd === prefer.rd && Math.abs(s.i - prefer.i) < 4))) {
+      // araç yolundaki araç için yaya yolu (k ≥ 4) süreklilik adayı değildir: ekseni yakın diye geniş caddeden yaya yolunun kaplamaya giren ucuna
+      // geçilmez (15 Temmuz, 1106158076: 0,4 m yukarıda). Tek yüzey oysa aşağıdaki genel seçim onu yine verir.
+      if (prefer && !walk && Math.abs(y - curY) < 1 && !(s.k >= 4 && prefer.k < 4) && (s === prefer || s.a === pa || s.a === pb || s.b === pa || s.b === pb || (s.rd === prefer.rd && Math.abs(s.i - prefer.i) < 4))) {
         const c = dd + 6 * Math.max(0, Math.abs(y - curY) - 0.1) + 3 * over + (s.k > prefer.k ? 0.5 : 0) + 2.5 * Math.abs(s.dx * carDir.z - s.dz * carDir.x);
         const e = prefC[prefN] || (prefC[prefN] = { s: null, y: 0, c: 0, o: 0 }); prefN++; e.s = s; e.y = y; e.c = c; e.o = over;
       }
