@@ -1291,6 +1291,7 @@ export function createWorld(scene, textures, waterMat, treeKit) {
       for (let i = 0, j = n - 1; i < n; j = i++) { mx += p[i * 2]; mz += p[i * 2 + 1]; ar += p[j * 2] * p[i * 2 + 1] - p[i * 2] * p[j * 2 + 1]; }
       mx /= n; mz /= n;
       if (inClear(mx, mz)) continue;
+      if (cut.get(cnt - 1)?.length === 0) continue; // üretici boş taban yazdı: otoyol şeridindeki taşıt izi (bina değil)
       if (ar < 0) { // dış yüz sola baksın
         const q = new Float32Array(p.length);
         for (let i = 0; i < n; i++) { q[i * 2] = p[(n - 1 - i) * 2]; q[i * 2 + 1] = p[(n - 1 - i) * 2 + 1]; }

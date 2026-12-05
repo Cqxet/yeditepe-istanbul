@@ -1,6 +1,6 @@
 // Yol – kaldırım – bina kuralı (build-net.mjs bölüm 12). Öncelik sırası: kaplama > bina > kaldırım.
 //   1. Kaplama kenarından PAY kadar geride hiçbir bina duvarı kalmaz. Taşan duvar, yolun o yanında kaplama kenarına çekilir (çoğu < 1 m);
-//      binanın geri kalanı, yüksekliği ve biçimi değişmez. Bina silinmez.
+//      binanın geri kalanı, yüksekliği ve biçimi değişmez. Bina silinmez (tek ayrık: otoyol şeridindeki MS taşıt izi, onMotorway).
 //   2. Yol binanın içinden geçiyorsa (iki yanında da bina varsa) bina bölünmez: geçit açılır (zemin katta açıklık, oyun çizer).
 //   3. Kaldırım binayı itmez: bina kaldırım şeridine giriyorsa kaldırım orada daralır (Osmanlı dokusunda kaldırım zaten yoktur).
 // Karodaki cami kaydı OSM tabanının kendisi değil, onu çevreleyen dikdörtgendir; eğri tabanlı camide yola taşar. Dikdörtgenin taşan kenarı kısaltılır.
@@ -175,6 +175,21 @@ export function trimRect([x, z, ang, hu, hv], y, top, index) {
   return { r: [x + mu * c - mv * s, z + mu * s + mv * c, nu, nv], loss: 1 - (nu * nv) / (hu * hv) };
 }
 
+// Otoyol/hızlı yol (k0) kaplamasının içinde duran, kırpılamayan taban: tabanın kaplamada kalan payı (0,5 m ızgara).
+// Bunlar OSM binası değil; Microsoft Building Footprints'in şeritteki TIR/otobüsü bina sanmasıdır (Aşama 5'te 35'i de MS kaynaklı, 28–67 m²).
+// Gerçek bir bina otoyol şeridinin ortasında duramaz; yarısından çoğu kaplamadaysa taban boş yazılır.
+function onMotorway(poly, y, index) {
+  const [x0, x1, z0, z1] = box(poly), ok = (v) => Math.abs(v - y) < 4;
+  const segs = near(index.S, x0, x1, z0, z1).filter((s) => s.R.k === 0 && !s.R.tn && ok(s.y));
+  if (!segs.length) return 0;
+  let n = 0, k = 0;
+  for (let x = x0 + 0.25; x < x1; x += 0.5) for (let z = z0 + 0.25; z < z1; z += 0.5) {
+    if (!inP(x, z, poly)) continue; n++;
+    const q = locate(segs, x, z); if (q && q.o < q.l && q.o > -q.r) k++;
+  }
+  return n ? k / n : 0;
+}
+
 // Karonun B (kırpılan taban: [bina, [x, z … cm]]), G (geçit: [bina, ax, ay, az, bx, by, bz, sol, sağ cm]) ve M (cami: [no, x, z, yarı boy, yarı en dm]) kayıtları
 export function tileBuildings(d, ox, oz, index, inc) {
   const B = [], G = [], M = [];
@@ -185,6 +200,7 @@ export function tileBuildings(d, ox, oz, index, inc) {
     inc('bina');
     if (!t) return;
     if (t.pass && t.pass.length) { inc('bina_gecit'); for (const s of t.pass) { const a = s.i * 3, Y = (q) => s.R.P[q * 3 + 1] + (s.R.dy ? s.R.dy[q] : 0); G.push([bi, r2(s.R.P[a] - ox), r2(Y(s.i)), r2(s.R.P[a + 2] - oz), r2(s.R.P[a + 3] - ox), r2(Y(s.i + 1)), r2(s.R.P[a + 5] - oz), r2(Math.max(s.l0, s.l1)), r2(Math.max(s.r0, s.r1))]); } }
+    if (t.fail && onMotorway(P(b.p), y, index) >= 0.5) { inc('bina_otoyolda_iz'); B.push([bi, []]); return; } // boş taban: oyun çizmez, çarpışmaz
     if (t.fail) { inc('bina_kirpilamadi'); inc('bina_kirpilamadi_' + t.fail); return; }
     if (t.p) { inc('bina_kirpilan'); inc('bina_oynama_m', t.move); if (t.move > 1.5) inc('bina_oynama_1_5ustu'); if (t.move > 3) inc('bina_oynama_3ustu'); B.push([bi, t.p.flatMap((q) => [r2(q[0] - ox), r2(q[1] - oz)])]); }
   });
