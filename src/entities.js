@@ -463,9 +463,9 @@ export function createTrafficSystem(scene, world) {
   }
   // güzergâhın sonundan geriye, şerit değiştirmeye uygun kesintisiz kısım: [ilk parça, uzunluk]. İlk parçanın önü de normal olmalı (kavşak eğrisinin ucu değişmesin)
   function runBack(a) {
-    const k = a.path.length - 1;
-    let i = k + 1, l = 0;
-    while (i - 1 > a.cur && !a.path[i - 1].soft && !a.path[i - 2].soft && a.path[i - 1].seg.rd === a.path[k].seg.rd && l < 320) { i--; l += a.path[i].len; }
+    const k = a.path.length - 1, zx = a.zone && a.zone.granted ? a.zone.x : -1e9; // hakkı alınmış kavşak bölgesinin içinde çizgi değişmez: ötekiler bu çizgiye göre geçiş aldı
+    let i = k + 1, l = 0, d = endOdo(a, k);
+    while (i - 1 > a.cur && !a.path[i - 1].soft && !a.path[i - 2].soft && a.path[i - 1].seg.rd === a.path[k].seg.rd && l < 320 && (d -= a.path[i - 1].len) >= zx) { i--; l += a.path[i].len; }
     return [i, l];
   }
   // kavşağa bağlı olmayan şeritteyse: son düz kısımda gereken şeride geç (yol yetmiyorsa geçme)
@@ -654,6 +654,21 @@ export function createTrafficSystem(scene, world) {
       if (q < n2 && Math.abs(a.pp[k * 3 + 1] - by) < 2.6) return d - (need - Math.sqrt(q)); // örnek aralığını düzelt
     }
     return Infinity;
+  }
+  // iki aracın güzergâhı nerede birleşiyor? [a'nın, b'nin birleşme noktasına uzaklığı] ya da null (aynı yöne giden, katılan çizgiler)
+  const MJ = [0, 0];
+  function joinAt(a, b) {
+    const need = (a.W + b.W) / 2 + 0.15, n2 = need * need, ra = a.odo - a.sAt, rb = b.odo - b.sAt;
+    for (let k = 0; k < SN; k += 2) {
+      const da = k * STEP - ra;
+      if (da < 0) continue;
+      const x = a.pp[k * 3], z = a.pp[k * 3 + 2];
+      for (let m = 0; m < SN; m += 2) {
+        const db = m * STEP - rb, ex = b.pp[m * 3] - x, ez = b.pp[m * 3 + 2] - z;
+        if (db >= 0 && ex * ex + ez * ez < n2) { MJ[0] = da; MJ[1] = db; return MJ; }
+      }
+    }
+    return null;
   }
   // dar açıyla birleşen/ayrılan kol: yolların üst üste bindiği uzunluk
   function merge(n, seg) {
@@ -909,6 +924,14 @@ export function createTrafficSystem(scene, world) {
           const dx = b.x - a.x, dz = b.z - a.z;
           if (dx > 46 || dx < -46 || dz > 46 || dz < -46 || dx * fx + dz * fz < -6) continue;
           obstacle(b.x, b.y, b.z, b.heading, b.L, b.W, b.speed, 0.22, 1.3);
+          // fermuar: yan yana gidip aynı şeride katılan iki araçtan birleşme noktasına uzak olan, ötekini o noktada öndeki araç sayar
+          if (netE && b.pp && a.pp && dx * dx + dz * dz < 900 && Math.abs(b.y - a.y) < 2.6 && fx * Math.sin(b.heading) + fz * Math.cos(b.heading) > 0.35 && Math.abs(dx * fz - dz * fx) > (a.W + b.W) * 0.35) {
+            const j = joinAt(a, b);
+            if (j && j[0] > 2 && (j[0] > j[1] + 0.3 || (j[0] > j[1] - 0.3 && a.id > b.id)) && !(b.speed < 0.3 && j[1] > b.L / 2 + 1.5)) {
+              const gap = j[0] - j[1] - (a.L + b.L) / 2 - 1, lim = gap < 0.15 ? Math.min(b.speed * 0.7, b.speed - 0.4) : Math.sqrt(b.speed * b.speed * 0.9 + 6 * Math.max(0, gap - a.speed * 0.12));
+              if (lim < v) { v = Math.max(0, lim); if (gap < 1) blocked = true; }
+            }
+          }
         }
         if (a.dg && a.odo > a.dg.t) a.dg = null;
         let stillGap = Infinity;
