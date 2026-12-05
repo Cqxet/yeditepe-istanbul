@@ -151,8 +151,8 @@ export function installNetTest(yt) {
   };
 
   // ---------- trafik simülasyonu ----------
-  T.traffic = async (places, secs, tag) => {
-    const rnd = Math.random; Math.random = seeded(777);
+  T.traffic = async (places, secs, tag, tohum = 777) => {
+    const rnd = Math.random; Math.random = seeded(tohum);
     const S = { saniye: 0, aracSn: 0, ornek: 0, kaplamaDisi: 0, koseDisi: 0, yukseklik: 0, sicrama: 0, seritSapmasi: [], tersYon: 0, ustUste: 0, durgun: 0, kaybolan: 0, yol: 0, ornekler: [], msOrt: 0 };
     yt.pauseLoop(true);
     let steps = 0, ms = 0;
@@ -163,7 +163,7 @@ export function installNetTest(yt) {
       for (const [x, z] of places) {
         await ready(x, z);
         const g = world.findNearestRoad(x, z, 200), px = g[0], pz = g[2], cam = { x: px, z: pz, dx: 0, dz: 1 };
-        for (const a of cars) a.active = false;
+        if (yt.traffic.seed) yt.traffic.seed(tohum); else for (const a of cars) a.active = false;
         const prev = new Map(), dt = 1 / 30;
         for (let k = 0; k < secs / dt; k++) {
           T.progress = `trafik ${x},${z} ${Math.round(k * dt)} sn`;
@@ -188,7 +188,7 @@ export function installNetTest(yt) {
             if (c) S.koseDisi++;
             const y = world.groundAt(a.x, a.z, a.y + 0.3, e.seg);
             if (y && y.road && Math.abs(y.y - a.y) > 0.4) { S.yukseklik++; add('kot', a, r2(a.y - y.y), e.soft ? 'yumuşak' : ''); }
-            if (e.seg.ow && (e.seg.dx * fx + e.seg.dz * fz) * e.dir < -0.2) S.tersYon++;
+            if (e.seg.ow && (e.seg.dx * fx + e.seg.dz * fz) * e.dir < -0.2) { S.tersYon++; add('tersYon', a, e.seg.rd?.way ?? '-', e.seg.k, r2(a.speed), r2(e.seg.len), e.soft ? 'yumuşak' : '', e.cx ? (e.cx.ax ? 'eksen' : 'eğri') + r2(e.cx.L) : ''); }
             if (info && e.seg.rd.net && !e.soft && !a.dg && e.seg.len > 3) { // en yakın şerit merkezine uzaklık
               const s = e.seg, t = (a.x - s.ax) * s.dx + (a.z - s.az) * s.dz, u = Math.max(0, Math.min(1, t / s.len)), o = -((a.x - s.ax) * s.dz - (a.z - s.az) * s.dx) * e.dir;
               let m = 9; for (let q = 0; q < info.laneN(s, e.dir); q++) m = Math.min(m, Math.abs(o - (info.lanePos(s, e.dir, q, 0) * (1 - u) + info.lanePos(s, e.dir, q, 1) * u)));
@@ -200,7 +200,7 @@ export function installNetTest(yt) {
         }
         S.saniye += secs;
       }
-    } finally { Math.random = rnd; yt.pauseLoop(false); }
+    } finally { Math.random = rnd; yt.traffic.seed?.(null); yt.pauseLoop(false); }
     S.ornekler = Object.fromEntries(Object.entries(spots).map(([t, m]) => [t, [...m.values()].sort((p, q) => q.n - p.n).slice(0, 14).map((q) => [...q.v, `×${q.n}`, `${q.ids.size} araç`].join(' '))]));
     const D = S.seritSapmasi.sort((a, b) => a - b); S.seritOrnek = D.length;
     S.seritSapmasi = D.length ? { medyan: r2(D[D.length >> 1]), p95: r2(D[Math.floor(D.length * 0.95)]), birMetreUstu: r2(D.filter((v) => v > 1).length / D.length * 100) } : null;

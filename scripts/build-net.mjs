@@ -211,6 +211,8 @@ function taper(arm, from, to, kind, side = 0) { // side: bağlantı, koldan uzak
     done.add(id);
     const e = (d / 2) * (1 - smooth(p.s / L));
     q.R.hl[q.i] += e; q.R.hr[q.i] += e; q.R.changed = true;
+    const b = (q.R.tb ||= new Map()), o = b.get(q.i) || b.set(q.i, [q.R.w, q.R.w]).get(q.i); // üst üste binen geçişler: en dar / en geniş hedef
+    o[0] = Math.min(o[0], to); o[1] = Math.max(o[1], to);
     if (side) (q.R.side ||= new Uint8Array(q.R.v.length))[q.i] = q.d > 0 || side === 3 ? side : 3 - side;
   }
   tapers.push({ n: arm.R.v[arm.i], L, d, kind });
@@ -241,6 +243,8 @@ if (!metaOnly) {
       if (ok && Math.abs(dw) - grow > 0.15) taper(wide, wide.R.w, nar.R.w + grow, 'daralma');
     } else inc(taper(wide, wide.R.w, nar.R.w, 'daralma') ? 'gecis_duz' : 'gecis_yapilamayan');
   }
+  // kısa yolda iki uçtan gelen geçişler toplanıp genişliği sıfıra indirebiliyordu (12 m yol 1,6 m'ye): hiçbir kesit hedeflerin dışına çıkmaz
+  for (const R of roads) if (R.tb) for (const [i, [lo, hi]] of R.tb) { const w = R.hl[i] + R.hr[i], v = clamp(w, lo, hi); if (Math.abs(v - w) > 0.01) { R.hl[i] = R.hr[i] = v / 2; inc('gecis_sinirlanan'); } }
   log(`geçiş ${tapers.length}, ayrım ${forks.length}, kavşak düğümü ${juncs.size}`);
 }
 
@@ -455,6 +459,12 @@ if (!metaOnly) {
       if (B.some((p) => p.s < 70 && outside(p.R))) { inc('ayrim_v1_sinir'); continue; }
       if (B.some((p) => p.s < 70 && nearRamp(p.x, p.y, p.z)) || M.some((p) => p.s < 70 && nearRamp(p.x, p.y, p.z))) { inc('ayrim_v1_rampa'); continue; }
       f.B.push({ b, m });
+      // kol, ana yolun devamıyla aynı yolun parçasıysa (katılma o yolun ortasında): düğümdeki tek kesit hem kolun sıfırı hem ana yolun tam genişliği olamaz.
+      // Ana yol yanına 5 cm sonra bir kesit: genişlik orada hemen tamamlanır (yoksa bir sonraki köşeye kadar üçgen boşluk kalıyordu).
+      for (const a of f.main) if (a.R === b.R && a.i === b.i) {
+        const j = a.i + a.d, L = Math.hypot(a.R.P[j * 3] - a.R.P[a.i * 3], a.R.P[j * 3 + 2] - a.R.P[a.i * 3 + 2]), t = Math.max(0.006, 0.05 / Math.max(L, 0.2));
+        if (L > 0.3) { addX(a.R, Math.min(a.i, j), a.d > 0 ? t : 1 - t); inc('katilma_kesiti'); }
+      }
       // ayrılana kadar ≤ 3 m istasyon
       const need = m.R.w / 2 + b.R.w / 2 + 5;
       for (let q = 1; q < B.length; q++) {
@@ -535,7 +545,7 @@ const edge = (R, i, sg) => { const o = sg > 0 ? R.hl[i] : -R.hr[i]; return [R.P[
 const GORE = 2.0;
 const gores = [], plans = [];
 const keepV1 = (set) => { for (const q of set) (q.R.keep ||= new Set()).add(q.i); }; // v1'de kalan ayrımın bağlantısı kırpılmaz: araç kendi yolunu kaybetmesin
-if (!metaOnly) for (const f of forks) for (const { b, m } of f.B) {
+const planOf = (f, b, m) => {
   const LIM = 420, B = walk(b, LIM), M = walk(m, LIM + 60, true);
   // ana yol, bağlantının hangi yanında (yürüyüş yönünde + sol)
   let sd = 0;
@@ -571,9 +581,26 @@ if (!metaOnly) for (const f of forks) for (const { b, m } of f.B) {
   }
   // yürüyüş sınırında hâlâ ana yola yaslıysa kaplama orada birden tam genişliğe dönerdi → v1
   if (!ended && B[B.length - 1].s >= LIM - 0.5) { inc('gore_bitmeyen'); ok = false; }
+  const main = new Set(); // sınır alınan ana yol kesitleri
+  for (const p of M) if (p.s <= shareEnd + 3) for (const v of p.next ? [p, p.next] : [p]) main.add(v.R.id * 4096 + v.i);
   if (maxDy > 1.6) { inc('gore_kot_uyusmaz'); ok = false; }
-  if (!ok || set.length < 3) { inc('gore_v1'); keepV1(set); continue; }
-  plans.push({ set, B, side, shareEnd, maxDy, rec });
+  return { f, b, m, ok: ok && set.length >= 3, set, B, side, shareEnd, maxDy, rec, main };
+};
+if (!metaOnly) {
+  for (const f of forks) for (const { b, m } of f.B) { const g = planOf(f, b, m); if (g.ok) plans.push(g); else { inc('gore_v1'); keepV1(g.set); } }
+  // Bölünmüş yolun iki ucunda kollar farklı seçilmişse her yön ötekine göre kırpılır ve ortada hiç kaplama kalmaz: ikisi aynı yolu kırpsın
+  const cut = (g) => g.set.filter((q) => q.s <= g.shareEnd && q.c > -900).map((q) => q.R.id * 4096 + q.i);
+  const byMain = new Map();
+  for (const g of plans) for (const k of g.main) (byMain.get(k) || byMain.set(k, []).get(k)).push(g);
+  for (const g of plans.slice().sort((p, q) => p.shareEnd - q.shareEnd || p.rec.x - q.rec.x)) {
+    if (!plans.includes(g)) continue;
+    const mine = cut(g), hit = new Set();
+    for (const k of mine) for (const h of byMain.get(k) || []) if (h !== g && plans.includes(h)) hit.add(h);
+    const h = [...hit].find((q) => cut(q).some((k) => g.main.has(k)));
+    if (!h) continue;
+    const s = planOf(g.f, g.m, g.b), i = plans.indexOf(g);
+    if (s.ok && s.m.R !== s.b.R) { plans[i] = s; for (const k of s.main) (byMain.get(k) || byMain.set(k, []).get(k)).push(s); inc('karsilikli_cevrilen'); } else { plans.splice(i, 1); keepV1(g.set); inc('karsilikli_v1'); }
+  }
 }
 // kot: ortak kenar boyunca bağlantı ana yolun kotunda (sabit); sonra 35 m'de kendi profiline döner. Aynı bağlantının öteki ucu da
 // yaslıysa iki sabit bölge arasında yumuşak geçilir; geçişe yer yoksa (%12'den dik) kısa olan v1'de kalır.
@@ -736,6 +763,49 @@ if (!metaOnly) {
         if (deg(R.v[i]) !== 2) break;
       }
     }
+  }
+}
+
+// ---------- 10b) Güvence: hiçbir yolun altı boş kalmaz ----------
+// Kolun kırpılan yarısını başka bir kaplama (ana yol, karşı yön, poligon) örtmek zorunda. Eksende ya da 1,2 m yanında boşluk varsa o kesitin kırpması geri alınır
+// (aynı kotta üst üste binen iki kaplama, yoldaki delikten iyidir). Poligona bağlanan kesim kesitleri değişmez. Denetimi: src/dev/net-bosluk.mjs
+if (!metaOnly) {
+  const tri = [], G = new Map(), CS = 10;
+  const put = (A, B, D) => { const i = tri.length; tri.push(A, B, D); for (let a = Math.floor(Math.min(A[0], B[0], D[0]) / CS); a <= Math.floor(Math.max(A[0], B[0], D[0]) / CS); a++) for (let b = Math.floor(Math.min(A[2], B[2], D[2]) / CS); b <= Math.floor(Math.max(A[2], B[2], D[2]) / CS); b++) { const k = a * 1e6 + b, g = G.get(k); if (g) g.push(i); else G.set(k, [i]); } };
+  for (const c of clusters.values()) if (c.out) { const q = c.out; for (let t = 0; t < q.tri.length; t += 3) put(q.pts[q.tri[t]], q.pts[q.tri[t + 1]], q.pts[q.tri[t + 2]]); }
+  for (const R of roads) for (let i = 0; i < R.v.length - 1; i++) {
+    if (R.hid && R.hid[i]) continue;
+    const g = R.gore ? R.gore[i] : 0, E = (q, l, r) => [1, -1].map((s) => { const o = s > 0 ? R.hl[q] + (g & 1 ? 2.2 : 0.03) : -R.hr[q] - (g & 2 ? 2.2 : 0.03); return [R.P[q * 3] + R.N[q * 2] * o, R.P[q * 3 + 1] + (R.dy ? R.dy[q] : 0), R.P[q * 3 + 2] + R.N[q * 2 + 1] * o]; });
+    const [a0, b0] = E(i), [a1, b1] = E(i + 1);
+    put(a0, b0, b1); put(a0, b1, a1);
+  }
+  const cover = (x, y, z) => { const L = G.get(Math.floor(x / CS) * 1e6 + Math.floor(z / CS)); if (L) for (const i of L) { const A = tri[i], D = tri[i + 1], F = tri[i + 2], e1 = D[0] - A[0], f1 = D[2] - A[2], e2 = F[0] - A[0], f2 = F[2] - A[2], det = e1 * f2 - f1 * e2; if (Math.abs(det) < 1e-9) continue; const u = ((x - A[0]) * f2 - (z - A[2]) * e2) / det, v = (e1 * (z - A[2]) - f1 * (x - A[0])) / det; if (u >= -0.004 && v >= -0.004 && u + v <= 1.008 && Math.abs(A[1] + (D[1] - A[1]) * u + (F[1] - A[1]) * v - y) < 1) return true; } return false; };
+  const fix = [];
+  for (const R of roads) {
+    if (R.k > 3 || R.w < 2.4 || outside(R) || !R.changed) continue;
+    const half = R.w / 2, Y = (q) => R.P[q * 3 + 1] + (R.dy ? R.dy[q] : 0), J = (q) => R.jn && q >= 0 && q < R.jn.length && R.jn[q] >= 0;
+    for (let i = 0; i < R.v.length - 1; i++) {
+      if (J(i) || Math.min(R.hl[i], R.hl[i + 1], R.hr[i], R.hr[i + 1]) > Math.min(1.3, half - 0.1)) continue;
+      const j = i * 3, ux = R.P[j + 3] - R.P[j], uz = R.P[j + 5] - R.P[j + 2], L = Math.hypot(ux, uz), m = Math.max(1, Math.round(L / 0.4)), o = Math.min(1.2, half - 0.6);
+      if (L < 0.02) continue;
+      let l = false, r = false;
+      for (let q = 0; q < m; q++) {
+        const t = (q + 0.5) / m, x = R.P[j] + ux * t, z = R.P[j + 2] + uz * t, y = Y(i) + (Y(i + 1) - Y(i)) * t, T = (s) => !cover(x + (uz / L) * s, y, z - (ux / L) * s);
+        const c = T(0), a = T(o), b = T(-o); // + sol
+        if (a || c) l = true;
+        if (b || c) r = true;
+      }
+      if (l || r) fix.push([R, i, l, r]);
+    }
+  }
+  for (const [R, i, l, r] of fix) {
+    for (const q of [i, i + 1]) {
+      if (R.jn && (R.jn[q - 1] >= 0 || R.jn[q] >= 0)) continue; // kesim kesiti poligonla ortak
+      if (l && R.hl[q] < R.w / 2) R.hl[q] = R.w / 2;
+      if (r && R.hr[q] < R.w / 2) R.hr[q] = R.w / 2;
+    }
+    if (R.hid) R.hid[i] = 0;
+    inc('bosluk_onarilan');
   }
 }
 

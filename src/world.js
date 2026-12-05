@@ -531,15 +531,25 @@ export function createWorld(scene, textures, waterMat, treeKit) {
     weldRoadEnds(d.roads);
     for (const road of d.roads) {
       const { P, f } = road, n = P.length / 3, r = road;
+      // katılma / ayrılma: kolun kaplaması ana yola karışarak 2,6 m'nin altına iniyorsa bütün daralma "tap"tır (trafik incelen şeridi değil, katılma çizgisini izler)
+      let tap = null;
+      if (road.hl && r.w >= 4) {
+        const W = (i) => road.hl[i] + road.hr[i];
+        for (let i = 0; i < n; i++) if (W(i) < 2.6) {
+          tap ||= new Uint8Array(n - 1);
+          for (let q = i - 1; q >= 0 && (tap[q] = 1) && W(q) < r.w - 0.3; q--);
+          for (let q = i; q < n - 1 && (tap[q] = 1) && W(q + 1) < r.w - 0.3; q++);
+        }
+      }
       for (let i = 0; i < n - 1; i++) {
         const ax = P[i * 3], ay = P[i * 3 + 1], az = P[i * 3 + 2], bx = P[i * 3 + 3], by = P[i * 3 + 4], bz = P[i * 3 + 5];
         const len = Math.hypot(bx - ax, bz - az);
         if (len < 0.05) continue;
         const seg = { ax, ay, az, bx, by, bz, len, dx: (bx - ax) / len, dz: (bz - az) / len, hw: r.w / 2, w: r.w, k: r.k, f: f[i], br: road.br, tn: road.tn, ow: road.ow, name: road.n, tile: d, a: null, b: null,
-          l0: r.w / 2, l1: r.w / 2, r0: r.w / 2, r1: r.w / 2, rd: road, i, j: 0, hid: 0 }; // l/r: sol / sağ kenar uzaklığı (a ve b ucunda); j: kavşak poligonu, hid: ana yolun içinde kalan bağlantı parçası
+          l0: r.w / 2, l1: r.w / 2, r0: r.w / 2, r1: r.w / 2, rd: road, i, j: 0, hid: 0, tap: 0 }; // l/r: sol / sağ kenar uzaklığı (a ve b ucunda); j: kavşak poligonu, hid: ana yolun içinde kalan bağlantı parçası, tap: sıfıra inen daralma
         if (road.hl) {
           seg.l0 = road.hl[i]; seg.l1 = road.hl[i + 1]; seg.r0 = road.hr[i]; seg.r1 = road.hr[i + 1]; seg.hw = Math.max(0, (seg.l0 + seg.l1 + seg.r0 + seg.r1) / 4);
-          seg.j = road.jn ? road.jn[i] : 0; seg.hid = road.hid ? road.hid[i] : 0;
+          seg.j = road.jn ? road.jn[i] : 0; seg.hid = road.hid ? road.hid[i] : 0; seg.tap = tap ? tap[i] : 0;
         }
         seg.wm = Math.max(seg.l0, seg.l1, seg.r0, seg.r1); seg.nr = 0;
         const na = navNode(ax, ay, az), nb = navNode(bx, by, bz);
