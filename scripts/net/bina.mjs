@@ -157,7 +157,21 @@ export function trimRect([x, z, ang, hu, hv], y, top, index) {
     const [, k, [u, v]] = m; if (k === 0) u0 = u + PAY; else if (k === 1) u1 = u - PAY; else if (k === 2) v0 = v + PAY; else v1 = v - PAY;
   }
   const nu = (u1 - u0) / 2, nv = (v1 - v0) / 2, mu = (u0 + u1) / 2, mv = (v0 + v1) / 2;
-  if (nu < 2.4 || nv < 2.4 || nu * nv < hu * hv * 0.4) return { fail: 1 };
+  if (nu < 2.4 || nv < 2.4 || nu * nv < hu * hv * 0.4) {
+    // Yol dikdörtgenin ortasından geçiyor (cami + avlu çevresi): kırpmaya devam edilir, yolsuz kalan en büyük parça bırakılır.
+    // Cami küçülür ama yolun üstüne çizilmez. Yalnız eskiden kırpılamayan camiler buraya düşer; ötekilerin sonucu değişmez.
+    const inside = () => pts.filter(([u, v]) => u > u0 - PAY + 0.01 && u < u1 + PAY - 0.01 && v > v0 - PAY + 0.01 && v < v1 + PAY - 0.01);
+    for (let it = 0; it < 60; it++) {
+      const In = inside(); if (!In.length) break;
+      const cost = ([u, v]) => [[(u - u0 + PAY) * (v1 - v0), 0], [(u1 - u + PAY) * (v1 - v0), 1], [(v - v0 + PAY) * (u1 - u0), 2], [(v1 - v + PAY) * (u1 - u0), 3]].sort((a, b) => a[0] - b[0])[0];
+      let m = null; for (const p of In) { const q = cost(p); if (!m || q[0] > m[0]) m = [...q, p]; }
+      const [, k, [u, v]] = m; if (k === 0) u0 = u + PAY; else if (k === 1) u1 = u - PAY; else if (k === 2) v0 = v + PAY; else v1 = v - PAY;
+      if (u1 - u0 < 4.8 || v1 - v0 < 4.8) break;
+    }
+    const nu2 = (u1 - u0) / 2, nv2 = (v1 - v0) / 2, mu2 = (u0 + u1) / 2, mv2 = (v0 + v1) / 2;
+    if (nu2 < 2.4 || nv2 < 2.4 || inside().length) return { fail: 1 };
+    return { r: [x + mu2 * c - mv2 * s, z + mu2 * s + mv2 * c, nu2, nv2], loss: 1 - (nu2 * nv2) / (hu * hv), buyuk: 1 };
+  }
   return { r: [x + mu * c - mv * s, z + mu * s + mv * c, nu, nv], loss: 1 - (nu * nv) / (hu * hv) };
 }
 
@@ -178,7 +192,7 @@ export function tileBuildings(d, ox, oz, index, inc) {
     const t = trimRect([ox + r[0] / 10, oz + r[1] / 10, r[3] / 1000, r[4] / 10, r[5] / 10], r[2] / 10, r[2] / 10 + 12, index);
     if (!t) return;
     if (t.fail) { inc('cami_kirpilamadi'); return; }
-    inc('cami_kirpilan'); M.push([i, Math.round((t.r[0] - ox) * 10), Math.round((t.r[1] - oz) * 10), Math.floor(t.r[2] * 10), Math.floor(t.r[3] * 10)]);
+    inc('cami_kirpilan'); if (t.buyuk) inc('cami_kirpilan_avlulu'); M.push([i, Math.round((t.r[0] - ox) * 10), Math.round((t.r[1] - oz) * 10), Math.floor(t.r[2] * 10), Math.floor(t.r[3] * 10)]);
   });
   return { B, G, M, n: B.length || G.length || M.length ? (d.b || []).length : 0 };
 }
