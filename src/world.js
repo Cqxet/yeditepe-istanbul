@@ -2510,8 +2510,10 @@ export function createWorld(scene, textures, waterMat, treeKit) {
   // İç (parçanın üstünde) adaylar, uç kapaklarından önce gelir: dik yolda kapak sahte basamak yaratmasın
   const cIn = { y: 0, s: null, w: false }, cCap = { y: 0, s: null, w: false }, cHigh = { y: 0, s: null, w: false };
   function offer(c, y, s, walk) {
-    // önce araç yolu, sonra kaldırım; farklı kotlarda en yükseği
-    if (!c.s || y > c.y + 0.35 || (c.w && !walk && y > c.y - 0.35)) { c.y = y; c.s = s; c.w = walk; }
+    // önce araç yolu, sonra kaldırım ve yaya yolu (k ≥ 4); farklı kotlarda en yükseği. Yaya yolunun ucu araç kaplamasının içine
+    // kendi kotuyla girebilir (15 Temmuz, 1106158076: 0,3 m yukarıda): aynı kottaysa araç yolu seçilir
+    const lo = walk || s.k >= 4, cLo = c.s && (c.w || c.s.k >= 4);
+    if (!c.s || y > c.y + 0.35 || (cLo && !lo && y > c.y - 0.35)) { c.y = y; c.s = s; c.w = walk; }
   }
   // prefer: aracın bir önceki adımda üstünde olduğu segment (yalnız oyuncu aracı verir). Üst üste binen iki yol
   // (ayrılan rampa, bitişik paralel yol) farklı kottaysa eski kural en yükseğini seçiyordu: araç kendi yolundan
