@@ -236,9 +236,38 @@ export function finishShape(c, ends, { NX, NY, NZ }) {
       break;
     }
   }
+  // iç noktalar yalnız içine düştükleri üçgeni böler; kulak kırpmanın uzun kenarları kalır. Eğimli kolun alçak köşesinden karşı köşeye uzanan
+  // ince üçgen, kenarı boyunca kotu doğrusal indirip iç noktaların arasında oluk açar (Levent, Hakim Sokağı kavşağı: 0,4 m). İç kenarları
+  // Delaunay ölçütüyle çevir: sınır kenarı tek üçgene ait olduğundan değişmez, alan ve kapsam aynı kalır.
+  flipDelaunay(tri, pts);
   tri = tri.filter((t) => Math.abs(cross(...t)) > 1e-4).map((t) => (cross(...t) < 0 ? t : [t[0], t[2], t[1]])); // yukarı bakan sarım (world.js disk ile aynı)
   let cx = 0, cz = 0; for (const n of c.N) { cx += NX[n] / c.N.size; cz += NZ[n] / c.N.size; }
   return { pts, tri: tri.flat(), rings: out.map((r, ri) => r.map((p, i) => idx[ri][i] * 2 + (p.edge !== undefined ? 1 : 0))), cx, cz, area: want, k: Math.min(...c.arms.map((A) => A.a.R.k), 3), dy: y1 - y0 };
+}
+function flipDelaunay(tri, pts) {
+  const X = (i) => pts[i][0], Z = (i) => pts[i][2];
+  const orient = (a, b, c) => (X(b) - X(a)) * (Z(c) - Z(a)) - (Z(b) - Z(a)) * (X(c) - X(a));
+  const inCirc = (a, b, c, d) => {
+    const ax = X(a) - X(d), az = Z(a) - Z(d), bx = X(b) - X(d), bz = Z(b) - Z(d), cx = X(c) - X(d), cz = Z(c) - Z(d);
+    const det = (ax * ax + az * az) * (bx * cz - cx * bz) - (bx * bx + bz * bz) * (ax * cz - cx * az) + (cx * cx + cz * cz) * (ax * bz - bx * az);
+    return orient(a, b, c) > 0 ? det : -det;
+  };
+  let flips = 0;
+  for (let it = 0; it < 60; it++) {
+    const E = new Map();
+    tri.forEach((t, q) => { for (let k = 0; k < 3; k++) { const a = t[k], b = t[(k + 1) % 3], key = a < b ? a * 65536 + b : b * 65536 + a; (E.get(key) || E.set(key, []).get(key)).push(q); } });
+    const used = new Set(); let n = 0;
+    for (const [key, L] of E) {
+      if (L.length !== 2 || used.has(L[0]) || used.has(L[1])) continue;
+      const a = Math.floor(key / 65536), b = key % 65536, c = tri[L[0]].find((v) => v !== a && v !== b), d = tri[L[1]].find((v) => v !== a && v !== b);
+      if (c === undefined || d === undefined || c === d) continue;
+      if (orient(a, b, c) * orient(a, b, d) >= 0 || orient(c, d, a) * orient(c, d, b) >= 0) continue; // dışbükey değil
+      if (inCirc(a, b, c, d) <= 1e-6) continue;
+      tri[L[0]] = [a, c, d]; tri[L[1]] = [b, d, c]; used.add(L[0]); used.add(L[1]); n++;
+    }
+    flips += n; if (!n) break;
+  }
+  return flips;
 }
 function at3(W, s) { let q = 1; while (q < W.length - 1 && W[q].s < s) q++; const a = W[q - 1], b = W[q] || a, t = clamp((s - a.s) / (b.s - a.s || 1), 0, 1); return { x: a.x + (b.x - a.x) * t, z: a.z + (b.z - a.z) * t, y: a.y + (b.y - a.y) * t, l: a.l + (b.l - a.l) * t, r: a.r + (b.r - a.r) * t }; }
 function at(W, s) { let q = 1; while (q < W.length - 1 && W[q].s < s) q++; const a = W[q - 1], b = W[q] || a, t = clamp((s - a.s) / (b.s - a.s || 1), 0, 1); return [a.x + (b.x - a.x) * t, a.z + (b.z - a.z) * t, a.y + (b.y - a.y) * t]; }
