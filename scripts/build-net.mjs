@@ -667,12 +667,18 @@ if (!metaOnly) {
 }
 
 // ---------- 8) Uç gönyeleri: yol değişse de kenar sürekli ----------
+const hairpin = (p, q) => { // iki kolun düğümden çıkış yönleri: düz devamda zıt (cos ≈ -1), U dönüşünde aynı yön
+  const n = p.R.v[p.i], d = (a) => { const x = a.R.P[(a.i + a.d) * 3] - NX[n], z = a.R.P[(a.i + a.d) * 3 + 2] - NZ[n], l = Math.hypot(x, z) || 1; return [x / l, z / l]; };
+  const u = d(p), v = d(q); return -(u[0] * v[0] + u[1] * v[1]) < -0.17;
+};
 if (!metaOnly) {
   for (let n = 0; n < NX.length; n++) {
     if (INC[n].length !== 4 || deg(n) !== 2) continue;
     const [p, q] = armsOf(n);
     if (p.R === q.R && p.d !== q.d && p.i === q.i) continue;
     if (outside(p.R) || outside(q.R)) continue;
+    // 100°'den keskin dönüşte (U dönüşü) gönye yok: yön ortalaması tersine döner, son dörtgen kendi üstüne bükülüp boşluk bırakıyordu
+    if (hairpin(p, q)) { inc('uc_gonye_keskin_donus'); continue; }
     for (const [a, b] of [[p, q], [q, p]]) {
       const o = [b.R.P[(b.i + b.d) * 3], b.R.P[(b.i + b.d) * 3 + 2]];
       const end = a.i === 0 ? 'a' : a.i === a.R.v.length - 1 ? 'z' : null;
@@ -684,7 +690,7 @@ if (!metaOnly) {
 if (!metaOnly) for (const f of forks) { // ayrım düğümünde ana yolun iki parçası da ortak gönyeyle buluşur
   if (!f.B.length) continue;
   const n = f.B[0].b.R.v[f.B[0].b.i], A = armsOf(n), M = f.main.map((m) => A.find((a) => a.R === m.R && a.d === m.d));
-  if (!M[0] || !M[1] || M.some((a) => outside(a.R))) continue;
+  if (!M[0] || !M[1] || M.some((a) => outside(a.R)) || hairpin(M[0], M[1])) continue;
   for (const [a, b] of [[M[0], M[1]], [M[1], M[0]]]) {
     const end = a.i === 0 ? 'a' : a.i === a.R.v.length - 1 ? 'z' : null;
     if (!end || a.R[end]) continue;

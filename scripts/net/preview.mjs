@@ -1,4 +1,4 @@
-// Yol ağı v2 kuşbakışı önizleme: node scripts/net/preview.mjs x z yarıçap çıktı.png [--v1]
+// Yol ağı v2 kuşbakışı önizleme: node scripts/net/preview.mjs x z yarıçap çıktı.png [--v1]   (NETD: v2 veri klasörü, varsayılan public/tiles/net)
 import fs from 'node:fs';
 import sharp from 'sharp';
 import { applyNet, normals, META, laneCenter, unpackJunc } from '../../src/roadnet.js';
@@ -7,7 +7,7 @@ const X = (v) => ((v - x + R) * S).toFixed(1), Z = (v) => ((v - z + R) * S).toFi
 const o = [], top = [];
 for (let a = Math.floor((x - R) / T); a <= Math.floor((x + R) / T); a++) for (let b = Math.floor((z - R) / T); b <= Math.floor((z + R) / T); b++) {
   const f = `public/tiles/${a}_${b}.json`; if (!fs.existsSync(f)) continue;
-  const d = JSON.parse(fs.readFileSync(f)), nf = `public/tiles/net/${a}_${b}.json`, net = !v1 && fs.existsSync(nf) ? JSON.parse(fs.readFileSync(nf)) : {}, ox = a * T, oz = b * T;
+  const d = JSON.parse(fs.readFileSync(f)), nf = `${process.env.NETD || 'public/tiles/net'}/${a}_${b}.json`, net = !v1 && fs.existsSync(nf) ? JSON.parse(fs.readFileSync(nf)) : {}, ox = a * T, oz = b * T;
   (d.r || []).forEach((r, ri) => {
     if (r.k > 3) return;
     const P = new Float32Array(r.p.length); for (let i = 0; i < P.length; i += 3) { P[i] = ox + r.p[i] / 10; P[i + 1] = r.p[i + 1] / 10; P[i + 2] = oz + r.p[i + 2] / 10; }
