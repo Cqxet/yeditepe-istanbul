@@ -547,10 +547,14 @@ export function createWorld(scene, textures, waterMat, treeKit) {
         const len = Math.hypot(bx - ax, bz - az);
         if (len < 0.05) continue;
         const seg = { ax, ay, az, bx, by, bz, len, dx: (bx - ax) / len, dz: (bz - az) / len, hw: r.w / 2, w: r.w, k: r.k, f: f[i], br: road.br, tn: road.tn, ow: road.ow, name: road.n, tile: d, a: null, b: null,
-          l0: r.w / 2, l1: r.w / 2, r0: r.w / 2, r1: r.w / 2, rd: road, i, j: 0, hid: 0, tap: 0 }; // l/r: sol / sağ kenar uzaklığı (a ve b ucunda); j: kavşak poligonu, hid: ana yolun içinde kalan bağlantı parçası, tap: sıfıra inen daralma
+          l0: r.w / 2, l1: r.w / 2, r0: r.w / 2, r1: r.w / 2, rd: road, i, j: 0, hid: 0, tap: 0, ma: 0, mb: 0 }; // l/r: sol / sağ kenar uzaklığı (a ve b ucunda); j: kavşak poligonu, hid: ana yolun içinde kalan bağlantı parçası, tap: sıfıra inen daralma
         if (road.hl) {
           seg.l0 = road.hl[i]; seg.l1 = road.hl[i + 1]; seg.r0 = road.hr[i]; seg.r1 = road.hr[i + 1]; seg.hw = Math.max(0, (seg.l0 + seg.l1 + seg.r0 + seg.r1) / 4);
           seg.j = road.jn ? road.jn[i] : 0; seg.hid = road.hid ? road.hid[i] : 0; seg.tap = tap ? tap[i] : 0;
+        }
+        if (road.net) { // uçlardaki gönye: yanal 1 m için kesit çizgisinin yol boyunca kayması. Fizik, çizilen gönyeli parçayla aynı kotu versin
+          const N = road.L, g = (q) => { const x = N[q * 2], z = N[q * 2 + 1], c = x * seg.dz - z * seg.dx; return c > 0.3 ? (x * seg.dx + z * seg.dz) / c : 0; };
+          seg.ma = g(i); seg.mb = g(i + 1);
         }
         seg.wm = Math.max(seg.l0, seg.l1, seg.r0, seg.r1); seg.nr = 0;
         const na = navNode(ax, ay, az), nb = navNode(bx, by, bz);
@@ -1217,7 +1221,9 @@ export function createWorld(scene, textures, waterMat, treeKit) {
 
   // Binanın altından geçen araç yolları (geçit): ekseni poligonun içine giren k<=2 parçalar
   const PASS_H = 5;
-  function passagesOf(p, n, y, top) {
+  // list: v2'de üreticinin yazdığı geçit yolları (net.G); karoların yüklenme sırasına bağlı değildir
+  function passagesOf(p, n, y, top, list0 = null) {
+    if (list0) return passSpans(list0, p);
     let x0 = 1e9, x1 = -1e9, z0 = 1e9, z1 = -1e9;
     for (let i = 0; i < n; i++) { x0 = Math.min(x0, p[i * 2]); x1 = Math.max(x1, p[i * 2]); z0 = Math.min(z0, p[i * 2 + 1]); z1 = Math.max(z1, p[i * 2 + 1]); }
     let list = null;
@@ -1228,13 +1234,19 @@ export function createWorld(scene, textures, waterMat, treeKit) {
         seen.add(s);
         const ry = (s.ay + s.by) / 2;
         if (ry < y - 4 || ry > top - 1.5) continue;
-        let t0 = 2, t1 = -1;
-        for (let q = 0; q <= 8; q++) { const t = q / 8; if (inPoly(s.ax + (s.bx - s.ax) * t, s.az + (s.bz - s.az) * t, p)) { t0 = Math.min(t0, t); t1 = Math.max(t1, t); } }
-        if (t1 < 0) continue;
-        (list ||= []).push({ s, t0: Math.max(0, t0 - 0.125), t1: Math.min(1, t1 + 0.125) });
+        (list ||= []).push(s);
       }
     }
-    return list;
+    return list && passSpans(list, p);
+  }
+  function passSpans(list, p) {
+    let out = null;
+    for (const s of list) {
+      let t0 = 2, t1 = -1;
+      for (let q = 0; q <= 8; q++) { const t = q / 8; if (inPoly(s.ax + (s.bx - s.ax) * t, s.az + (s.bz - s.az) * t, p)) { t0 = Math.min(t0, t); t1 = Math.max(t1, t); } }
+      if (t1 >= 0) (out ||= []).push({ s, t0: Math.max(0, t0 - 0.125), t1: Math.min(1, t1 + 0.125) });
+    }
+    return out;
   }
 
   // Duvarın tüpün üstüne gelen kısmı: [başlangıç, bitiş, üst kot, alt kot] açıklıkları (yoksa null). Bina eteği
@@ -1263,11 +1275,17 @@ export function createWorld(scene, textures, waterMat, treeKit) {
     d.bl = [];
     let cnt = 0;
     const tbs = tubes.filter((t) => tubeNear(t, d, t.Wmax + 1));
+    // yol – kaldırım – bina kuralı (scripts/net/bina.mjs): kaplamaya taşan taban kırpılmış hâliyle, geçitler hazır listeyle gelir
+    const net = d.net && d.net.nb === (d.b || []).length ? d.net : null, cut = new Map(net?.B || []), gec = net ? new Map() : null;
+    for (const q of net?.G || []) {
+      const ax = d.ox + q[1] / 100, ay = q[2] / 100, az = d.oz + q[3] / 100, bx = d.ox + q[4] / 100, by = q[5] / 100, bz = d.oz + q[6] / 100, len = Math.hypot(bx - ax, bz - az) || 1;
+      (gec.get(q[0]) || gec.set(q[0], []).get(q[0])).push({ ax, ay, az, bx, by, bz, len, dx: (bx - ax) / len, dz: (bz - az) / len, hw: Math.max(q[7], q[8]) / 100 });
+    }
     for (const b of d.b || []) {
       if ((++cnt & 3) === 0 && over()) yield;
       let p = new Float32Array(b.p.length);
       for (let i = 0; i < p.length; i += 2) { p[i] = d.ox + b.p[i] / 10; p[i + 1] = d.oz + b.p[i + 1] / 10; }
-      const n = p.length / 2;
+      let n = p.length / 2;
       if (n < 3) continue;
       let mx = 0, mz = 0, ar = 0;
       for (let i = 0, j = n - 1; i < n; j = i++) { mx += p[i * 2]; mz += p[i * 2 + 1]; ar += p[j * 2] * p[i * 2 + 1] - p[i * 2] * p[j * 2 + 1]; }
@@ -1278,9 +1296,19 @@ export function createWorld(scene, textures, waterMat, treeKit) {
         for (let i = 0; i < n; i++) { q[i * 2] = p[(n - 1 - i) * 2]; q[i * 2 + 1] = p[(n - 1 - i) * 2 + 1]; }
         p = q;
       }
+      const rev = ar < 0;
       ar = Math.abs(ar) / 2;
       const y = b.y / 10, h = ghslHeight(b.s, b.h / 10, mx, mz), top = y + h;
       const r = sRand(p[0], p[1]), r2 = sRand(p[1], p[0] + 3.3), r3 = sRand(mx, mz);
+      // biçim, renk ve stil özgün tabandan; duvar, çatı ve çarpışma kırpılmış tabandan
+      let arN = ar;
+      const ct = cut.get(cnt - 1);
+      if (ct) {
+        n = ct.length / 2; p = new Float32Array(ct.length); arN = 0;
+        for (let i = 0; i < n; i++) { const q = rev ? n - 1 - i : i; p[i * 2] = d.ox + ct[q * 2] / 100; p[i * 2 + 1] = d.oz + ct[q * 2 + 1] / 100; }
+        for (let i = 0, j = n - 1; i < n; j = i++) arN += p[j * 2] * p[i * 2 + 1] - p[i * 2] * p[j * 2 + 1];
+        arN = Math.abs(arN) / 2;
+      }
       // Karo stilini (0..4) yükseklik, taban alanı ve konuma göre 9 İstanbul mimari stiline (0..8) dağıt
       let st = b.s;
       if (st === 0) {
@@ -1306,7 +1334,7 @@ export function createWorld(scene, textures, waterMat, treeKit) {
       const colOff = Math.floor(r2 * 8);
       const seed = (Math.floor(r * 251) + 0.5) / 256;
       const balcK = Math.floor(seed * 4);
-      const pass = passagesOf(p, n, y, top);
+      const pass = passagesOf(p, n, y, top, gec ? gec.get(cnt - 1) || [] : null);
       if (pass) for (const { s: g, t0, t1 } of pass) { // geçidin yan duvarları ve tavanı
         const A = [g.ax + (g.bx - g.ax) * t0, g.ay + (g.by - g.ay) * t0, g.az + (g.bz - g.az) * t0], B = [g.ax + (g.bx - g.ax) * t1, g.ay + (g.by - g.ay) * t1, g.az + (g.bz - g.az) * t1], o = g.hw + 1.2;
         const P = (e, sd, h) => [e[0] + g.dz * o * sd, e[1] + h, e[2] - g.dx * o * sd];
@@ -1385,7 +1413,7 @@ export function createWorld(scene, textures, waterMat, treeKit) {
       const pitched = h < 30 && st !== 2 && !holes.length && r3 < pitchProb;
       const roofC = TILES_RED[Math.floor(r * TILES_RED.length)].clone().multiplyScalar(0.88 + 0.22 * r3);
       const rr = (k) => sRand(mx + k * 1.37, mz - k * 2.11); // bina başına sabit rastgele
-      const hip = pitched && hipRoof(tileR, p, n, ar, top, roofC);
+      const hip = pitched && hipRoof(tileR, p, n, arN, top, roofC);
       if (hip) pitchedRoofDetails(rd, hip, rr);
       else {
         const contour = [];
@@ -1406,7 +1434,8 @@ export function createWorld(scene, textures, waterMat, treeKit) {
         }
         if (!holes.length && n <= 40) flatRoofDetails(rd, p, n, mx, mz, ar, h, st, top, wallC, rr);
       }
-      addPoly(d, p, top);
+      const poly = addPoly(d, p, top);
+      if (pass) poly.pass = pass;
       d.bl.push(p);
     }
     if (over()) yield;
@@ -2255,7 +2284,7 @@ export function createWorld(scene, textures, waterMat, treeKit) {
     yield;
     stage = 'cami-simge';
     if (d.m) {
-      const { mesh, feet } = buildMosques(d.m, d.ox, d.oz, inClear);
+      const cm = new Map((d.net?.M || []).map((q) => [q[0], q])), { mesh, feet } = buildMosques(cm.size ? d.m.map((r, i) => { const q = cm.get(i); return q ? [q[1], q[2], r[2], r[3], q[3], q[4], ...r.slice(6)] : r; }) : d.m, d.ox, d.oz, inClear);
       add([mesh]);
       for (const f of feet) addPoly(d, new Float32Array(f.p), f.top);
     }
@@ -2504,6 +2533,8 @@ export function createWorld(scene, textures, waterMat, treeKit) {
     }
     return rSet;
   }
+  // Oyuncu aracının yönü (main.js her adımda yazar): düz giderken yanından ayrılan yokuş yola, dönerken de geride kalan yola takılmasın
+  const carDir = { x: 0, z: 0 };
   function roadProbe(x, z, curY, out, prefer = null) {
     const arr = segHash.get(hkey(Math.floor(x / SEG_CELL), Math.floor(z / SEG_CELL)));
     cIn.s = cCap.s = cHigh.s = cPref.s = cFor.s = null;
@@ -2512,11 +2543,17 @@ export function createWorld(scene, textures, waterMat, treeKit) {
     if (arr) for (const s of arr) {
       if (s.j && juncs.has(s.j)) continue; // yüzeyi kavşak poligonu verir
       const t = (x - s.ax) * s.dx + (z - s.az) * s.dz;
-      const tc = t < 0 ? 0 : t > s.len ? s.len : t;
+      let tc = t < 0 ? 0 : t > s.len ? s.len : t, u = tc / s.len, over = Math.abs(t - tc);
       const ex = x - s.ax - s.dx * tc, ez = z - s.az - s.dz * tc;
-      const dd = Math.sqrt(ex * ex + ez * ez);
-      let y = s.ay + ((s.by - s.ay) * tc) / s.len, walk = false;
-      const left = ex * s.dz - ez * s.dx > 0, u = tc / s.len, L = s.l0 + (s.l1 - s.l0) * u, R = s.r0 + (s.r1 - s.r0) * u, lim = left ? L : R;
+      let dd = Math.sqrt(ex * ex + ez * ez);
+      if (s.ma || s.mb) { // virajda parça dikdörtgen değil, iki gönye çizgisi arasındaki yamuktur: kot da o çizgiler arasında değişir
+        const lat = (x - s.ax) * s.dz - (z - s.az) * s.dx, m0 = lat * s.ma, m1 = s.len + lat * s.mb, W = m1 - m0;
+        if (W > 0.05) {
+          if (t >= m0 && t <= m1) { u = (t - m0) / W; over = 0; dd = Math.abs(lat); } else { u = t < m0 ? 0 : 1; over = Math.max(over, t < m0 ? m0 - t : t - m1); }
+        } else over = Math.max(over, 0.1); // dönemecin iç ucunda bu parçaya yer kalmıyor
+      }
+      let y = s.ay + (s.by - s.ay) * u, walk = false;
+      const left = ex * s.dz - ez * s.dx > 0, L = s.l0 + (s.l1 - s.l0) * u, R = s.r0 + (s.r1 - s.r0) * u, lim = left ? L : R;
       if (dd < (left ? -R : -L)) continue; // kaplama eksenin öbür yanında başlıyor (gore'da kırpılmış bağlantı)
       if (dd > lim) {
         if (dd > lim + SIDEWALK_W || s.k < 1 || s.k > 2) continue;
@@ -2525,10 +2562,14 @@ export function createWorld(scene, textures, waterMat, treeKit) {
       }
       if (y > curY + 1.7) continue;
       if (RS && Math.abs(y - curY) > 0.35 && !RS.has(s)) { offer(cFor, y, s, walk); continue; }
-      offer(y > curY + 1 ? cHigh : t < -0.05 || t > s.len + 0.05 ? cCap : cIn, y, s, walk);
+      offer(y > curY + 1 ? cHigh : over > 0.05 ? cCap : cIn, y, s, walk);
       // uç kapakları da aday: virajın dışında iki parça arasında kalan noktada tercih kopmasın
-      if (prefer && !walk && Math.abs(y - curY) < 1 && (!cPref.s || dd < cPref.d) &&
-        (s === prefer || s.a === pa || s.a === pb || s.b === pa || s.b === pb)) { cPref.s = s; cPref.y = y; cPref.d = dd; }
+      // kot farkı da uzaklık sayılır (10 cm = 60 cm): yokuş yan yol ana kaplamanın içinden çıkarken ekseni daha yakın diye ona atlanmaz.
+      // Ucunu geçmiş parça ayrıca pahalı: dik yokuşta bir sonraki parça alçak diye öncekinin ucunda asılı kalınmaz
+      if (prefer && !walk && Math.abs(y - curY) < 1 && (s === prefer || s.a === pa || s.a === pb || s.b === pa || s.b === pb || (s.rd === prefer.rd && Math.abs(s.i - prefer.i) < 4))) {
+        const c = dd + 6 * Math.max(0, Math.abs(y - curY) - 0.1) + 3 * over + (s.k > prefer.k ? 0.5 : 0) + 2.5 * Math.abs(s.dx * carDir.z - s.dz * carDir.x);
+        if (!cPref.s || c < cPref.d) { cPref.s = s; cPref.y = y; cPref.d = c; }
+      }
     }
     const ja = juncHash.size ? juncHash.get(hkey(Math.floor(x / SEG_CELL), Math.floor(z / SEG_CELL))) : null;
     if (ja) for (const j of ja) {
@@ -2538,7 +2579,10 @@ export function createWorld(scene, textures, waterMat, treeKit) {
       if (!s) continue;
       if (RS && Math.abs(y - curY) > 0.35 && !juncSegs.get(j.id).some((q) => RS.has(q))) { offer(cFor, y, s, false); continue; }
       offer(y > curY + 1 ? cHigh : cIn, y, s, false);
-      if (RS && Math.abs(y - curY) < 1 && (prefer.j === j.id || RS.has(s))) { cPref.s = s; cPref.y = y; cPref.d = 0; }
+      if (RS && Math.abs(y - curY) < 1 && (prefer.j === j.id || RS.has(s))) { // kavşak yüzeyi önce gelir; ama araç kendi yolunda, kavşak 10 cm'den fazla başka kottaysa yolunda kalır
+        const c = 6 * Math.max(0, Math.abs(y - curY) - 0.1);
+        if (!cPref.s || c < 0.01 || c < cPref.d) { cPref.s = s; cPref.y = y; cPref.d = c; }
+      }
     }
     const near = (c) => c.s && c.y > curY - 1.5;
     let c = near(cIn) ? cIn : near(cCap) ? cCap : cIn.s && cCap.s ? (cIn.y >= cCap.y ? cIn : cCap) : cIn.s ? cIn : cCap.s ? cCap : null;
@@ -2557,10 +2601,10 @@ export function createWorld(scene, textures, waterMat, treeKit) {
     if (arr) for (const q of arr) if (q.prop && !q.dead && x >= q.x0 && x <= q.x1 && z >= q.z0 && z <= q.z1 && y <= q.top && inPoly(x, z, q.p)) return true;
     return false;
   }
-  function onCarriageway(x, z, y, skip = null, inset = 0.25) {
+  function onCarriageway(x, z, y, skip = null, inset = 0.25, wMin = 4) {
     const arr = segHash.get(hkey(Math.floor(x / SEG_CELL), Math.floor(z / SEG_CELL)));
     if (arr) for (const s of arr) {
-      if (s.k > 3 || s.w < 4 || s === skip) continue;
+      if (s.k > 3 || s.w < wMin || s === skip) continue;
       const t = (x - s.ax) * s.dx + (z - s.az) * s.dz;
       if (t < 0 || t > s.len) continue;
       const ex = x - s.ax - s.dx * t, ez = z - s.az - s.dz * t;
@@ -2622,6 +2666,16 @@ export function createWorld(scene, textures, waterMat, treeKit) {
     for (const q of arr) {
       if (q.dead || x < q.x0 || x > q.x1 || z < q.z0 || z > q.z1 || y > q.top || (ignoreProps && q.prop)) continue;
       if (inPoly(x, z, q.p)) return !(tubes.length && tubeAt(x, z, 0.5) && y < TI.y + PT.Hc + 1);
+    }
+    return false;
+  }
+
+  // Binanın altındaki geçidin içinde mi (çizilen açıklıkla aynı ölçü)
+  function inPassage(x, z, y) {
+    const arr = polyHash.get(hkey(Math.floor(x / POLY_CELL), Math.floor(z / POLY_CELL)));
+    if (arr) for (const q of arr) if (q.pass && !q.dead) for (const { s } of q.pass) {
+      const t = clamp((x - s.ax) * s.dx + (z - s.az) * s.dz, 0, s.len), g = s.ay + ((s.by - s.ay) * t) / s.len;
+      if (Math.hypot(x - s.ax - s.dx * t, z - s.az - s.dz * t) < s.hw + 1.1 && y > g - 1 && y < g + PASS_H) return true;
     }
     return false;
   }
@@ -3193,7 +3247,7 @@ export function createWorld(scene, textures, waterMat, treeKit) {
   return {
     init, updateTiles, terrainHeightAt, roadAt, segAt, groundAt, streetNameAt, hitsBuilding, findNearestRoad, findSpawnRoad, collectSegments, isReadyAt, nearestRoadDist,
     updateGrass, getLampVersion: () => lampVersion,
-    addLoosePoly, removePoly, portals, tubes, onCarriageway, hitsProp,
+    addLoosePoly, removePoly, portals, tubes, onCarriageway, inPassage, carDir, netV2: NET_V2, hitsProp,
     juncs, juncSegs, sigs, juncY, netTiles, reachOf, // v2 yol ağı (salt okunur)
     ramps, getDecks: () => decks, // salt okunur: src/dev/maptest.js (harita doğrulama testleri)
     takeParked(rec) { rec.gone = true; takenParked.add(rec.key); if (rec.poly) removePoly(rec.poly); },

@@ -806,6 +806,7 @@ export function createTrafficSystem(scene, world) {
       a.x = (f[0] + b[0]) / 2; a.y = (f[1] + b[1]) / 2; a.z = (f[2] + b[2]) / 2;
       a.heading = Math.atan2(f[0] - b[0], f[2] - b[2]);
       a.stuck = 0; a.bump = 0; a.wait = false; a.zone = null; a.odo = 0; a.sAt = -99; a.dg = null; a.dgT = 0;
+      if (s.rd.net) { const z = nextZone(a, 45); if (z && z.light) { const de = z.e - a.L / 2 - 0.4; if (de < 1) continue; a.speed = Math.min(a.speed, Math.sqrt(5 * de)); } } // ışığın dibinde, duramayacağı hızla doğmasın
       a.active = true;
       return true;
     }

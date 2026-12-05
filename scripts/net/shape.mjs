@@ -192,8 +192,10 @@ export function finishShape(c, ends, { NX, NY, NZ }) {
   const want = Math.abs(area(out[0].map((p) => [p.x, p.z]))) - out.slice(1).reduce((s, r) => s + Math.abs(area(r.map((p) => [p.x, p.z]))), 0);
   if (Math.abs(sum - want) > 0.02 * want + 0.3) return { fail: 'ucgen' };
   // düğümler iç nokta olarak: yol ekseninin kotu poligonda da tutsun
-  for (const n of c.N) {
-    const p = [NX[n], NY[n], NZ[n]], e = pts.length;
+  const inner = [...c.N].map((n) => [NX[n], NY[n], NZ[n]]);
+  if (c.warp > 0.12) for (const A of [...c.arms, ...c.inner]) { const e = c.arms.includes(A) ? A.trim : A.W[A.W.length - 1].s, k = Math.floor(e / 3); for (let q = 1; q <= k; q++) { const p = at(A.W, (e * q) / (k + 1)); if (!inner.some((o) => Math.hypot(o[0] - p[0], o[2] - p[1]) < 1.2)) inner.push([p[0], p[2], p[1]]); } } // eğri yüzeyde eksen boyunca ara noktalar
+  for (const p of inner) {
+    const e = pts.length;
     for (let q = 0; q < tri.length; q++) {
       const [a, b, d] = tri[q];
       pts.push(p);

@@ -9,6 +9,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { readRoads, makeMatcher, listTiles, TILE } from './net/osm.mjs';
 import { junctionShape, finishShape } from './net/shape.mjs';
+import { makeIndex, tileBuildings, footprints } from './net/bina.mjs';
 import { CLASSES, isLink, roadsHash, normals, insertStations, guessLanes, packJunc } from '../src/roadnet.js';
 
 const argv = process.argv.slice(2), opt = (k) => { const i = argv.indexOf('--' + k); return i >= 0 ? argv[i + 1] ?? true : null; };
@@ -54,6 +55,7 @@ for (const key of load) {
   const d = JSON.parse(fs.readFileSync(path.join(DIR, `${key}.json`), 'utf8'));
   const ox = d.tx * TILE, oz = d.tz * TILE, T = { key, ox, oz, list: d.r || [], j: d.j || [], R: [], turns: [], meta: [] };
   tiles.set(key, T);
+  if (!metaOnly) T.b = (d.b || []).filter((b) => b.p.length >= 6);
   const tIdx = (s) => { if (!s) return 0; let i = T.turns.indexOf(s); if (i < 0) i = T.turns.push(s) - 1; return i + 1; };
   T.list.forEach((r, ri) => {
     const n = r.p.length / 3, P = new Float64Array(n * 3);
@@ -85,6 +87,7 @@ for (const key of load) {
     R.id = roads.length; roads.push(R); T.R[ri] = R;
   });
 }
+const houses = metaOnly ? () => false : footprints(tiles);
 log(`karo ${load.size} (hedef ${target.length}), yol ${ST.yol}, araç yolu ${roads.length}, eşleşmeyen yol ${ST.eslesmeyen_yol || 0}`);
 
 // ---------- Rampaya inen yollar: geometriye dokunma ----------
@@ -294,6 +297,69 @@ if (!metaOnly) {
   inc('karsi_yon_kirpilan_kose', cut.length / 4);
 }
 
+// ---------- 4c) Yan kol ağzı: yan yol, ana kaplamanın içinde onun kotunda kalır ----------
+// Yol ekseni düğümden (ana yolun ekseninden) kendi eğimiyle başlar; ana kaplama ise enine düzdür. Yokuş yan yolun ilk 3–7 metresi ana kaplamanın içinde
+// 0,5–3 m yukarıda / aşağıda kalıyordu: araç düz giderken iki yüzey arasında atlıyor, kavşak da "kot farkı" diye çözülemiyordu.
+// Kol, ana kaplamanın kenarına (köşe payıyla) kadar ana yolun kotunu izler, sonra Lb metrede kendi profiline döner. Öteki uçtaki düğümün kotu değişmez.
+const mouths = [], mouthWhy = new Map();
+if (!metaOnly) {
+  const L = [], pair = (A) => {
+    let best = null, bs = -1e9;
+    for (let i = 0; i < A.length; i++) for (let j = i + 1; j < A.length; j++) {
+      const c = A[i].u[0] * A[j].u[0] + A[i].u[1] * A[j].u[1];
+      if (c > -0.75) continue;
+      const s = -Math.max(A[i].R.k, A[j].R.k) * 100 + Math.min(A[i].R.w, A[j].R.w) * 3 - c * 10 - (A[i].R.link ? 20 : 0) - (A[j].R.link ? 20 : 0) + (A[i].R === A[j].R ? 4 : 0);
+      if (s > bs) { bs = s; best = [A[i], A[j], s]; }
+    }
+    return best;
+  };
+  for (const n of juncs.keys()) { const A = armsOf(n); for (const a of A) { a.u = armDir(a); a.W = walk(a, 70); } const m = pair(A); if (m) L.push({ n, A, m }); else { inc('agiz_ana_yok'); mouthWhy.set(`${NX[n].toFixed(1)}_${NZ[n].toFixed(1)}`, 'ana_yok'); } }
+  L.sort((p, q) => q.m[2] - p.m[2] || p.n - q.n);
+  const armKey = (R, i, d) => `${R.id}_${i}_${d}`, reserve = new Map(), S = [];
+  for (const { n, A, m } of L) {
+    const line = [...m[0].W.slice(1).reverse().map((p) => ({ x: p.x, y: p.y, z: p.z, l: p.r, r: p.l })), ...m[1].W.map((p, i) => (i ? p : { ...p, l: Math.max(p.l, m[0].W[0].r), r: Math.max(p.r, m[0].W[0].l) }))]; // m0 ucundan m1 ucuna
+    const proj = (x, z) => { let bd = 1e18, o = null; for (let i = 1; i < line.length; i++) { const a = line[i - 1], b = line[i], dx = b.x - a.x, dz = b.z - a.z, l2 = dx * dx + dz * dz; if (l2 < 1e-4) continue; const t = clamp(((x - a.x) * dx + (z - a.z) * dz) / l2, 0, 1), ex = x - a.x - dx * t, ez = z - a.z - dz * t, d = ex * ex + ez * ez; if (d < bd) { bd = d; const left = ex * dz - ez * dx > 0; o = { d: Math.sqrt(d), y: () => a.y + (b.y - a.y) * t, h: left ? a.l + (b.l - a.l) * t : a.r + (b.r - a.r) * t }; } } return o; };
+    for (const a of A) {
+      if (a === m[0] || a === m[1] || a.R.k < Math.max(m[0].R.k, m[1].R.k)) continue;
+      const W = a.W, len = W[W.length - 1].s;
+      let sIn = 0;
+      for (let s = 0.25; s <= Math.min(len, 32); s += 0.25) { const p = ptAt(W, s), q = proj(p[0], p[1]); if (q && q.d > q.h + 0.2) { sIn = s; break; } }
+      if (!sIn) { inc('agiz_paralel'); continue; }
+      const c = Math.abs(a.u[0] * m[1].u[0] + a.u[1] * m[1].u[1]), sP = sIn + 0.8 + Math.min(5, (Math.max(W[0].l, W[0].r) * c) / Math.sqrt(Math.max(0.04, 1 - c * c)));
+      reserve.set(armKey(a.R, a.i, a.d), sP);
+      S.push({ n, a, W, len, sIn, sP, proj });
+    }
+  }
+  for (const g of S) {
+    const { a, W, len, sIn, sP, proj } = g, e = W[W.length - 1];
+    const need = (s) => { const p = ptAt(W, s), q = proj(p[0], p[1]); return q.y() - p[2]; };
+    const K = []; let worst = 0;
+    for (let s = 0; s < sIn; s += 0.5) { const v = need(s); K.push([s, v]); worst = Math.max(worst, Math.abs(v)); }
+    K[0][1] = 0; // düğümün kotu ortaktır
+    const D = need(sIn); K.push([sIn, D]); worst = Math.max(worst, Math.abs(D));
+    // sIn ile sP arası (köşe payı) düz: ana yolun kenar kotu
+    for (let s = sIn + 0.5; s <= sP; s += 0.5) K.push([s, D + ptAt(W, sIn)[2] - ptAt(W, Math.min(s, len))[2]]);
+    const Dp = K[K.length - 1][1]; worst = Math.max(worst, Math.abs(Dp));
+    if (worst <= 0.2) { inc('agiz_uygun'); continue; }
+    const skip = (w) => { inc('agiz_v1_' + w); mouthWhy.set(`${NX[g.n].toFixed(1)}_${NZ[g.n].toFixed(1)}`, w); };
+    const why = W.some((p) => p.s < sP + 30 && outside(p.R)) ? 'sinir' : W.some((p) => p.s < sP + 8 && (p.R.br || nearRamp(p.x, p.y, p.z))) ? 'kopru_rampa' : null;
+    if (why) { skip(why); continue; }
+    const other = e.n >= 0 && deg(e.n) !== 2 ? reserve.get(armKey(e.R, e.i, -e.d)) || 0.5 : 0.5, room = (W.endNode >= 0 || len < 69 ? len : 70) - sP - other;
+    if (room < 3) { skip('yer_yok'); continue; }
+    const F = (Lb) => (s) => { if (s >= sP + Lb) return 0; if (s >= sP) return Dp * (1 - smooth((s - sP) / Lb)); let q = 1; while (q < K.length - 1 && K[q][0] < s) q++; const p0 = K[q - 1], p1 = K[q]; return p0[1] + (p1[1] - p0[1]) * clamp((s - p0[0]) / (p1[0] - p0[0] || 1), 0, 1); };
+    const grade = (f) => { let mx = 0, py = null; for (let s = sP - 1; s <= Math.min(len, sP + 42); s += 1) { const y = ptAt(W, s)[2] + f(s); if (py !== null) mx = Math.max(mx, Math.abs(y - py)); py = y; } return mx; };
+    const own = grade(() => 0);
+    let best = null;
+    for (const q of [0.1, 0.07, 0.045, 0]) { const Lb = Math.min(room, q ? clamp(Math.abs(Dp) / q, 8, 45) : 45), gr = grade(F(Lb)); if (!best || gr < best.gr - 0.01) best = { Lb, gr }; if (gr <= 0.2) break; }
+    if (best.gr > Math.max(0.32, own * 1.1 + 0.02)) { skip('dik'); continue; }
+    const f = F(best.Lb);
+    mouths.push({ W, f, sP, Lb: best.Lb, K });
+    for (const p of W) for (const v of p.next ? [p, p.next] : [p]) { const h = f(p.s); if (!v.R.y0) v.R.y0 = Float64Array.from({ length: v.R.v.length }, (_, i) => v.R.P[i * 3 + 1]); if (Math.abs(h) < 1e-4) continue; v.R.P[v.i * 3 + 1] += h; NY[v.R.v[v.i]] = v.R.P[v.i * 3 + 1]; v.R.changed = true; }
+    for (const p of W) p.y = p.R.P[p.i * 3 + 1];
+    inc('agiz_duzeltilen'); inc('agiz_kot_m', Math.abs(Dp));
+  }
+}
+
 // ---------- 5) Kavşak kümeleri ----------
 // Kol: kavşak düğümünden çıkan kaplama. Sert kesim: kolun kesitinin öteki kolların kaplamasından çıktığı uzaklık.
 const quadsOf = (W, s1 = 1e9) => { // yürüyüş çizgisi → dörtgenler [[x,z]×4]
@@ -421,9 +487,30 @@ if (!metaOnly) {
       if (A.max < A.hard) A.max = Math.min(len - 0.3, A.hard);
       A.max = Math.min(A.max, 55);
     }
-    const sh = junctionShape(c, { quadsOf, sdQuad, ptAt });
+    // düzlemden sapma: yokuş kollar poligonun içine uzadıkça yüzey eğrilir; 20 cm'yi aşarsa köşe yarıçapı küçültülür (poligon ana kaplamaya yaklaşır)
+    const warp = () => {
+      let n = 0, sx = 0, sz = 0, sy = 0; const P = [];
+      for (const A of every) { const e = c.arms.includes(A) ? A.trim : A.W[A.W.length - 1].s; for (let s = 0; s <= e + 0.01; s += Math.max(1, e / 10)) { const p = ptAt(A.W, s); P.push(p); n++; sx += p[0]; sz += p[1]; sy += p[2]; } }
+      sx /= n; sz /= n; sy /= n; let a = 1e-3, b = 0, d = 1e-3, u = 0, v = 0;
+      for (const [x, z, y] of P) { a += (x - sx) ** 2; b += (x - sx) * (z - sz); d += (z - sz) ** 2; u += (x - sx) * (y - sy); v += (z - sz) * (y - sy); }
+      const D = a * d - b * b, gx = D ? (u * d - v * b) / D : 0, gz = D ? (v * a - u * b) / D : 0;
+      return Math.max(...P.map(([x, z, y]) => Math.abs(y - sy - gx * (x - sx) - gz * (z - sz))));
+    };
+    // köşe yuvarlaması binanın içine giriyorsa köşe binaya yer verir: dar dokuda kavşak köşesi zaten yuvarlak değildir (net/bina.mjs kuralıyla birlikte)
+    const yc = [...c.nodes].reduce((a, n) => a + NY[n], 0) / c.nodes.size, inB = ({ x0, z0, nx, h, f, d0 }) => { let m = 0; if (!d0) return 0; for (let k = 0; k < f.length; k++) if (f[k] < 0 && d0[k] > 0.1 && houses(x0 + (k % nx) * h, yc, z0 + Math.floor(k / nx) * h)) m++; return m * h * h; };
+    let sh = null, w0 = 1e9, b0 = 1e9; const R0 = c.Rad;
+    for (const q of [1, 0.45, 0.12]) {
+      c.Rad = R0 * q;
+      const t = junctionShape(c, { quadsOf, sdQuad, ptAt });
+      if (t.fail) { sh ||= t; break; }
+      const w = warp(), b = inB(t.G);
+      if (sh && !sh.fail && !(w < w0 - 0.05 || (b < b0 * 0.6 && w < w0 + 0.05))) { for (const A of c.arms) A.trim = A.trim0; break; } // küçültmek düzeltmedi: büyük köşe kalsın
+      sh = t; w0 = w; b0 = b; for (const A of c.arms) A.trim0 = A.trim;
+      if (w <= 0.2 && b <= 0.4) break;
+      if (q === 1) inc(w > 0.2 ? 'kavsak_egri' : 'kavsak_kosede_bina');
+    }
     if (sh.fail) return bad(sh.fail);
-    c.shape = sh;
+    c.warp = w0; c.shape = sh;
   }
   function insideTrimmed(c, x, z) { // kesilmiş poligonun içinde mi (0,4 m pay)
     const g = c.shape.G, i = Math.round((x - g.x0) / g.h), j = Math.round((z - g.z0) / g.h), k = j * g.nx + i;
@@ -476,13 +563,21 @@ if (!metaOnly) {
       }
     }
   }
+  // yan kol ağzı: kotun kırıldığı yerlerde kesit (ana kaplamanın kenarı, köşe payının sonu, dönüş eğrisi 3–5 m arayla)
+  for (const g of mouths) {
+    const e = g.W[g.W.length - 1].s, at = [g.sP]; for (let s = 2; s < g.sP - 0.8; s += 2) at.push(s);
+    const k = Math.max(2, Math.ceil(g.Lb / 4)); for (let q = 1; q <= k; q++) at.push(g.sP + (g.Lb * q) / k);
+    for (const s of at) if (s < e - 0.3) { const q = stationAt(g.W, s), j = q.i * 3, l = Math.hypot(q.R.P[j + 3] - q.R.P[j], q.R.P[j + 5] - q.R.P[j + 2]); if (q.t * l > 0.6 && (1 - q.t) * l > 0.6 && !q.R.x.some(([i, t]) => i === q.i && Math.abs(t / 1000 - q.t) * l < 0.6)) addX(q.R, q.i, q.t); }
+  }
   // uygula
   for (const R of roads) {
+    if (R.y0) R.yb = R.y0;
     if (!R.x.length) continue;
     R.x.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
     const x = [];
     for (const [i, t] of R.x) { const L = x.length; if (L && x[L - 2] === i && t - x[L - 1] < 6) { if (t !== x[L - 1]) R.snap = [...(R.snap || []), [i, t, x[L - 1]]]; continue; } x.push(i, t); }
     R.x = x; R.changed = true;
+    if (R.y0) { const b = Float64Array.from(R.P); for (let i = 0; i < R.y0.length; i++) b[i * 3 + 1] = R.y0[i]; const q = insertStations(b, R.f, x).P; R.yb = Float64Array.from({ length: q.length / 3 }, (_, i) => q[i * 3 + 1]); }
     const n0 = R.v.length, r = insertStations(Float64Array.from(R.P), R.f, x), n = r.P.length / 3;
     const hl = new Float64Array(n), hr = new Float64Array(n), sd = R.side && new Uint8Array(n);
     let q = 0, w = 0;
@@ -506,6 +601,13 @@ if (!metaOnly) {
   for (const c of clusters.values()) if (c.shape) for (const A of c.arms) { A.cv = newIdx(A.cut.R, A.cut.i, A.cut.t); A.cR = A.cut.R; }
   for (const f of forks) for (const a of new Set(f.B.flatMap((b) => [b.b, b.m]))) a.i = a.R.map ? a.R.map[a.i] : a.i; // kol nesneleri paylaşılabilir: bir kez
   for (const c of clusters.values()) for (const A of [...c.arms, ...c.inner]) A.i1 = A.a.R.map ? A.a.R.map[A.a.i] : A.a.i;
+  // yan kol ağzı: yeni kesitlerle birlikte kesin kot = karodaki kot + düzeltmelerin toplamı (kolun iki ucu da düzeltilmiş olabilir)
+  for (const R of roads) if (R.yb) for (let i = 0; i < R.v.length; i++) R.P[i * 3 + 1] = R.yb[i];
+  buildNodes();
+  for (const g of mouths) {
+    const p0 = g.W[0], done = new Set();
+    for (const p of walk({ R: p0.R, i: p0.R.map ? p0.R.map[p0.i] : p0.i, d: p0.d }, g.W[g.W.length - 1].s + 0.5)) for (const v of p.next ? [p, p.next] : [p]) { const k = v.R.id * 1e5 + v.i; if (done.has(k) || !v.R.yb) continue; done.add(k); v.R.P[v.i * 3 + 1] += g.f(p.s); }
+  }
   buildNodes();
   // eski düğüm numaraları değişti: kümelerin düğümlerini kollardan yeniden al
   for (const c of clusters.values()) { c.N = new Set([...c.arms, ...c.inner].map((A) => A.a.R.v[A.i1])); }
@@ -583,7 +685,7 @@ const planOf = (f, b, m) => {
   if (!ended && B[B.length - 1].s >= LIM - 0.5) { inc('gore_bitmeyen'); ok = false; }
   const main = new Set(); // sınır alınan ana yol kesitleri
   for (const p of M) if (p.s <= shareEnd + 3) for (const v of p.next ? [p, p.next] : [p]) main.add(v.R.id * 4096 + v.i);
-  if (maxDy > 1.6) { inc('gore_kot_uyusmaz'); ok = false; }
+  if (maxDy > (m.R.k === 0 ? 1.6 : 2.2)) { inc('gore_kot_uyusmaz'); ok = false; }
   return { f, b, m, ok: ok && set.length >= 3, set, B, side, shareEnd, maxDy, rec, main };
 };
 if (!metaOnly) {
@@ -603,7 +705,7 @@ if (!metaOnly) {
   }
 }
 // kot: ortak kenar boyunca bağlantı ana yolun kotunda (sabit); sonra 35 m'de kendi profiline döner. Aynı bağlantının öteki ucu da
-// yaslıysa iki sabit bölge arasında yumuşak geçilir; geçişe yer yoksa (%12'den dik) kısa olan v1'de kalır.
+// yaslıysa iki sabit bölge arasında yumuşak geçilir; geçişe yer yoksa (otoyolda %12'den, öteki yollarda %17'den dik) kısa olan v1'de kalır.
 if (!metaOnly) for (;;) {
   for (const R of roads) if (R.dyH) { R.dyH = null; R.dyW = null; }
   let bad = null;
@@ -627,7 +729,7 @@ if (!metaOnly) for (;;) {
     if (Math.abs(hAt(e0)) > 0.12 || (W.endNode >= 0 && Math.abs(hAt(e1)) > 0.12)) { bad = g; break; }
     if (!to && W.endNode >= 0 && e1.s > g.shareEnd) to = [e1.s, 0, g];
     const D = to ? to[0] - ls : 1e9;
-    if (to && Math.abs(to[1] - last) > 0.2 && Math.abs(to[1] - last) / Math.max(D, 0.5) > 0.12) { bad = g.shareEnd <= to[2].shareEnd ? g : to[2]; break; }
+    if (to && Math.abs(to[1] - last) > 0.2 && Math.abs(to[1] - last) / Math.max(D, 0.5) > (g.m.R.k === 0 ? 0.12 : 0.17)) { bad = g.shareEnd <= to[2].shareEnd ? g : to[2]; break; }
     for (const e of g.dy) if (!e[2]) e[1] = D < 70 ? last + (to[1] - last) * smooth((e[3] - ls) / D) : last * (1 - smooth((e[3] - ls) / 35));
   }
   if (!bad) break;
@@ -715,7 +817,7 @@ if (!metaOnly) {
   // ayrım bölgeleri kotu değiştirdi: kol çizgileri çözülen kotla yeniden (yüzey ve güvenceler bunu kullanır)
   const lift = (A) => {
     const W2 = walk({ R: A.a.R, i: A.i1, d: A.a.d }, A.W[A.W.length - 1].s + 0.01);
-    if (!W2.some((p) => p.R.dy)) return;
+    if (!W2.some((p) => p.R.dy || p.R.yb)) return;
     for (const p of W2) if (p.R.dy) p.y += p.R.dy[p.i];
     W2.endNode = A.W.endNode; A.W = W2;
   };
@@ -736,7 +838,8 @@ if (!metaOnly) {
     // güvence: yüzey, kollarının kotunda olmalı (kolları farklı katlara giden düğümde tek yüzey olmaz)
     let gap = 0;
     for (const A of [...c.arms, ...c.inner]) { const e = A.cut ? A.trim : A.W[A.W.length - 1].s; for (let s = 0.5; s < e; s += 1) { const q = ptAt(A.W, s), y = yTri(res, q[0], q[1]); if (y === y) gap = Math.max(gap, Math.abs(y - q[2])); } }
-    if (gap > 0.5) { c.fail = 'kot_farki'; c.shape = null; inc('kavsak_v1_kot_farki'); continue; }
+    if (gap > 0.5 && argv.includes('--debug')) console.log('KOT', ends[0].l.map((v) => v.toFixed(0)).join(), 'gap', gap.toFixed(2), 'eğri', (c.warp || 0).toFixed(2), 'Rad', c.Rad.toFixed(1), c.arms.map((A) => `k${A.a.R.k}w${A.a.R.w} sert${A.hard.toFixed(1)} kes${A.trim.toFixed(1)} y${[0, 0.25, 0.5, 0.75, 1].map((q) => ptAt(A.W, A.trim * q)[2].toFixed(1)).join('/')}`).join(' | '));
+    if (gap > 0.5) { c.fail = 'kot_farki'; c.shape = null; inc('kavsak_v1_kot_farki'); inc('kot_farki_' + ([...c.N].map((n) => mouthWhy.get(`${NX[n].toFixed(1)}_${NZ[n].toFixed(1)}`)).find(Boolean) || 'duzeltildi')); continue; }
     c.out = res;
     inc('kavsak_poligon'); inc('poligon_ucgen', res.tri.length / 3);
   }
@@ -860,6 +963,7 @@ const runs = (arr, test) => { const o = []; for (let i = 0; i < arr.length; i++)
 const sigOf = new Map();
 for (const c of clusters.values()) if (c.out && Array.isArray(c.out.sig)) sigOf.set(cid.get(c.id), c.out.sig);
 const netTiles = [];
+const bIndex = metaOnly ? null : makeIndex(roads, clusters); // 12) yol – kaldırım – bina kuralı (net/bina.mjs)
 for (const key of target) {
   const T = tiles.get(key);
   if (!T.list.length) continue;
@@ -871,7 +975,7 @@ for (const key of target) {
     if (R.x.length) e.x = R.x;
     if (R.hl.some((v) => Math.abs(v - half) > 0.005)) e.l = Array.from(R.hl, cm);
     if (R.hr.some((v) => Math.abs(v - half) > 0.005)) e.r = Array.from(R.hr, cm);
-    if (R.dy && R.dy.some((v) => Math.abs(v) > 0.004)) e.y = Array.from(R.dy, cm);
+    if (R.yb || R.dy) { const h = Array.from(R.v, (_, i) => (R.yb ? R.P[i * 3 + 1] - R.yb[i] : 0) + (R.dy ? R.dy[i] : 0)); if (h.some((v) => Math.abs(v) > 0.004)) e.y = h.map(cm); }
     if (R.jn) e.j = runs(R.jn, (v) => v >= 0).map((v, i) => (i % 3 === 2 ? cid.get(v) : v));
     if (R.hid && R.hid.some(Boolean)) e.h = runs(R.hid, Boolean);
     if (R.sh && R.sh.some(Boolean)) e.s = runs(R.sh, Boolean);
@@ -909,6 +1013,7 @@ for (const key of target) {
   for (const c of cByTile.get(key) || []) if (Array.isArray(c.out.sig)) S.push(cid.get(c.id), ...c.out.sig);
   for (const r of Object.values(g)) if (r.j) for (let q = 2; q < r.j.length; q += 3) { const sg = sigOf.get(r.j[q]); if (sg && !S.some((v, i) => i % 3 === 0 && v === r.j[q])) S.push(r.j[q], ...sg); }
   if (S.length) o.S = S;
+  if (bIndex) { const q = tileBuildings(JSON.parse(fs.readFileSync(path.join(DIR, `${key}.json`), 'utf8')), T.ox, T.oz, bIndex, inc); if (q.B.length) o.B = q.B; if (q.G.length) o.G = q.G; if (q.M.length) o.M = q.M; if (q.n) o.nb = q.n; }
   const s = JSON.stringify(o);
   bytes += s.length; files++;
   fs.writeFileSync(path.join(OUT, `${key}.json`), s);

@@ -618,10 +618,11 @@ function stepCar(dt) {
     const px = x + fx * a + rx * b, pz = z + fz * a + rz * b;
     if (!world.hitsBuilding(px, pz, carState.y + 0.9)) return false;
     // yola taşan bina köşesi engel sayılmaz; eşya ve park etmiş araç sayılır
-    return !(onRoad && !world.hitsProp(px, pz, carState.y + 0.9) && world.onCarriageway(px, pz, carState.y));
+    return !(onRoad && !world.hitsProp(px, pz, carState.y + 0.9) && (world.onCarriageway(px, pz, carState.y, null, 0.25, world.netV2 ? 2.6 : 4) || world.inPassage(px, pz, carState.y + 0.9)));
   });
   // ışınlanma, yeniden doğma, araç değişimi: konum adım dışında değiştiyse eski yol parçası geçersiz
   if (Math.hypot(carState.x - carSegX, carState.z - carSegZ) > 3) carSeg = null;
+  world.carDir.x = fx * (carState.speed < 0 ? -1 : 1); world.carDir.z = fz * (carState.speed < 0 ? -1 : 1);
   const canStand = (x, z) => {
     const g = world.groundAt(x, z, carState.y, carSeg);
     if (!g || (g.water && carState.y < 2.2)) return null;
@@ -691,11 +692,14 @@ function stepCar(dt) {
       carState.vy -= 26 * dt;
       const step = Math.max(targetY, carState.y + carState.vy * dt);
       // küçük inişlerde tekerlek yere yapışık kalsın
-      carState.y = carState.y - targetY < 0.6 ? carState.y + (targetY - carState.y) * Math.min(1, dt * 18) : step;
+      // (o sırada düşüş hızı da birikmez: birikince uzun inişte korkuluk denetimi "araç havada" sanıp kenardan bırakıyordu)
+      if (carState.y - targetY < 0.6) { carState.y += (targetY - carState.y) * Math.min(1, dt * 18); carState.vy = 0; } else carState.y = step;
       if (carState.y - targetY < 0.03) carState.vy = 0;
     }
     if (!g.water) { lastGood.x = carState.x; lastGood.y = carState.y; lastGood.z = carState.z; }
   }
+
+  if (import.meta.env.DEV) window.__yt?.afterCar?.(dt); // sürüş gözcüsü (dev/surus.js)
 
   const tod = TODS[todIndex];
   const headPow = headlightOverride === true ? 1.3 : headlightOverride === false ? 0 : tod.head;
@@ -1204,6 +1208,7 @@ if (import.meta.env.DEV) {
     applyTOD,
     setMode: (m) => { mode = m; },
     getMode: () => mode,
+    isPlaying: () => playing,
     fly(x, y, z, yaw = 0, pitch = -0.3) {
       mode = 'freecam';
       Object.assign(freeCam, { x, y, z, yaw, pitch });
@@ -1211,7 +1216,7 @@ if (import.meta.env.DEV) {
     travel: startFastTravel,
     step: (dt) => { if (pendingTp) { const a = getActivePos(); world.updateTiles(a.x, a.z, 30); resolveFastTravel(); } else if (pendingTunnel) { world.updateTiles(carState.x, carState.z, 30); resolveTunnel(); } else if (mode === 'car') { if (boarding) stepBoarding(dt); stepCar(dt); placeCar(dt); } else if (mode === 'foot') { if (boarding) stepBoarding(dt); else stepFoot(dt); } updateCamera(dt); },
     toggleVehicleMode, stepBoarding: (dt) => boarding && stepBoarding(dt), isBoarding: () => Boolean(boarding), playerCar, nearestEnterable,
-    tunnel: () => pendingTunnel, resolveTunnel, carSeg: () => carSeg, setCarSeg: (s) => { carSeg = s; carSegX = carState.x; carSegZ = carState.z; },
+    tunnel: () => pendingTunnel, resolveTunnel, carSeg: () => carSeg, carSpec: () => playerCar.spec || specOf('taxi'), setCarSeg: (s) => { carSeg = s; carSegX = carState.x; carSegZ = carState.z; },
     isTraveling: () => Boolean(pendingTp),
     // test kareleri için: düşük FPS'te gölgelerin kendiliğinden kapanmasını engelle
     freezePerf: () => { autoDowngraded = true; },
@@ -1242,4 +1247,5 @@ if (import.meta.env.DEV) {
   import('./dev/shots.js').then((m) => m.installShots(window.__yt));
   import('./dev/maptest.js').then((m) => m.installMapTest(window.__yt));
   import('./dev/nettest.js').then((m) => m.installNetTest(window.__yt));
+  import('./dev/surus.js').then((m) => m.installSurus(window.__yt));
 }
