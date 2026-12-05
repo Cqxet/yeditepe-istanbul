@@ -2518,6 +2518,10 @@ export function createWorld(scene, textures, waterMat, treeKit) {
   // komşu yola tırmanıyor ya da ona düşüyordu (tüp 9/10, Topkapı). Süreklilik: aynı segment ya da ona düğümden
   // bağlı bir segmentin şeridi içindeysek ve kotu araca yakınsa o seçilir; birden çoksa ekseni en yakın olan.
   const cPref = { y: 0, s: null, d: 0 };
+  // Tercih adayları döngü sonunda seçilir: nokta bir yolun parçasının boyu içindeyken kaplamasının yanında kalıyorsa (gore'da daralan bağlantı),
+  // aynı yolun uç kapakları o noktada tercih edilemez; yoksa araç biten kaplamanın uç kotunda asılı kalır.
+  const prefC = [], latOut = new Set();
+  let prefN = 0;
   // v2: aracın yolundan bağlantılarla 45 m içinde varılabilen parçalar. Bunların dışındaki, farklı kottaki yol "yabancı"dır:
   // başka aday varken seçilmez; tek adaysa foreign işaretlenir (main.js o kenarı bariyer sayar).
   const cFor = { y: 0, s: null, w: false };
@@ -2537,7 +2541,7 @@ export function createWorld(scene, textures, waterMat, treeKit) {
   const carDir = { x: 0, z: 0 };
   function roadProbe(x, z, curY, out, prefer = null) {
     const arr = segHash.get(hkey(Math.floor(x / SEG_CELL), Math.floor(z / SEG_CELL)));
-    cIn.s = cCap.s = cHigh.s = cPref.s = cFor.s = null;
+    cIn.s = cCap.s = cHigh.s = cPref.s = cFor.s = null; prefN = 0; latOut.clear();
     const pa = prefer && prefer.a, pb = prefer && prefer.b;
     const RS = prefer && prefer.rd.net ? reachOf(prefer) : null;
     if (arr) for (const s of arr) {
@@ -2554,10 +2558,9 @@ export function createWorld(scene, textures, waterMat, treeKit) {
       }
       let y = s.ay + (s.by - s.ay) * u, walk = false;
       const left = ex * s.dz - ez * s.dx > 0, L = s.l0 + (s.l1 - s.l0) * u, R = s.r0 + (s.r1 - s.r0) * u, lim = left ? L : R;
-      if (dd < (left ? -R : -L)) continue; // kaplama eksenin öbür yanında başlıyor (gore'da kırpılmış bağlantı)
+      if (dd < (left ? -R : -L)) { if (over < 0.05) latOut.add(s.rd); continue; } // kaplama eksenin öbür yanında başlıyor (gore'da kırpılmış bağlantı)
       if (dd > lim) {
-        if (dd > lim + SIDEWALK_W || s.k < 1 || s.k > 2) continue;
-        if (!(s.f & (left ? 1 : 2))) continue;
+        if (dd > lim + SIDEWALK_W || s.k < 1 || s.k > 2 || !(s.f & (left ? 1 : 2))) { if (over < 0.05) latOut.add(s.rd); continue; }
         y += SIDEWALK_H; walk = true;
       }
       if (y > curY + 1.7) continue;
@@ -2568,9 +2571,10 @@ export function createWorld(scene, textures, waterMat, treeKit) {
       // Ucunu geçmiş parça ayrıca pahalı: dik yokuşta bir sonraki parça alçak diye öncekinin ucunda asılı kalınmaz
       if (prefer && !walk && Math.abs(y - curY) < 1 && (s === prefer || s.a === pa || s.a === pb || s.b === pa || s.b === pb || (s.rd === prefer.rd && Math.abs(s.i - prefer.i) < 4))) {
         const c = dd + 6 * Math.max(0, Math.abs(y - curY) - 0.1) + 3 * over + (s.k > prefer.k ? 0.5 : 0) + 2.5 * Math.abs(s.dx * carDir.z - s.dz * carDir.x);
-        if (!cPref.s || c < cPref.d) { cPref.s = s; cPref.y = y; cPref.d = c; }
+        const e = prefC[prefN] || (prefC[prefN] = { s: null, y: 0, c: 0, o: 0 }); prefN++; e.s = s; e.y = y; e.c = c; e.o = over;
       }
     }
+    for (let k = 0; k < prefN; k++) { const e = prefC[k]; if (e.o > 0.05 && latOut.has(e.s.rd)) continue; if (!cPref.s || e.c < cPref.d) { cPref.s = e.s; cPref.y = e.y; cPref.d = e.c; } }
     const ja = juncHash.size ? juncHash.get(hkey(Math.floor(x / SEG_CELL), Math.floor(z / SEG_CELL))) : null;
     if (ja) for (const j of ja) {
       const y = juncY(j, x, z);
