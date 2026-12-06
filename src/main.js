@@ -705,7 +705,9 @@ function stepCar(dt) {
     // basamak bir karede 0,1 m ise 6 m/sn düşey hız sayılır ve gövdeyi fırlatır. Basamağı lastik ve yay karşılar; %45'ten dik eğim yol sayılmaz.
     const vRef = susp.ok && Math.abs(susp.slope) <= 0.45 ? carState.speed * susp.slope : 0;
     const e = ref - carState.y, eDot = vRef - carState.vy;
-    const lift = Math.max(0, GRAV + SUSP_K * Math.min(e, SUSP_STOP) + SUSP_C * eDot); // yayın ittiği ivme (çekemez)
+    // yayın ittiği ivme (çekemez). Teker sarkma sınırının (12 cm) ötesinde yerden kesilmiştir: yay da sönümleyici de itmez.
+    // (Aşama 6'ya dek sönümleyici havada da itiyordu: 1 m'den düşen gövde yere 4,1 yerine 2,3 m/sn ile değiyor, tepede havada süzülüyordu.)
+    const lift = e < -SUSP_DROOP ? 0 : Math.max(0, GRAV + SUSP_K * Math.min(e, SUSP_STOP) + SUSP_C * eDot);
     carState.vy += (lift - GRAV) * dt;
     carState.y += carState.vy * dt;
     if (ref - carState.y > SUSP_STOP) { carState.y = ref - SUSP_STOP; carState.vy = Math.max(carState.vy, vRef); } // tampon: lastik ve süspansiyon sonu
