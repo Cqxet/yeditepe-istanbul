@@ -1,13 +1,13 @@
 // Kaplama sürekliliği (oyun açılmaz): yol ekseninin ve eksenin 1,2 m iki yanının altında kaplama var mı?
 //   node --max-old-space-size=6000 src/dev/net-bosluk.mjs [x0,x1,z0,z1|hepsi] [veri klasörü]
 // net-kot.mjs yalnız kavşak poligonlarının içine bakar. Bu denetim kırpılmış kolların (katılma / ayrılma) ana yolla birleşimini de görür:
-// kol kırpıldığı yerde altındaki kaplamayı başka bir yol ya da poligon vermek zorundadır. 0,5 m'de bir örnek, kot farkı en çok 1 m.
+// kol kırpıldığı yerde altındaki kaplamayı başka bir yol ya da poligon vermek zorundadır. 0,5 m'de bir örnek (ADIM), kot farkı en çok 1 m.
 import fs from 'node:fs';
 import { applyNet, normals, unpackJunc } from '../roadnet.js';
 const T = 500, DIR = 'public/tiles', NET = process.argv[3] || `${DIR}/net`, arg = process.argv[2] || 'hepsi', C = 10;
 const keys = fs.readdirSync(NET).filter((f) => /^-?\d+_-?\d+\.json$/.test(f)).map((f) => f.slice(0, -5).split('_').map(Number));
 const [X0, X1, Z0, Z1] = arg === 'hepsi' ? [-1e9, 1e9, -1e9, 1e9] : arg.split(',').map(Number), r1 = (v) => Math.round(v * 10) / 10;
-const blocks = new Map(), B = 12;
+const blocks = new Map(), B = 12, STEP = +(process.env.ADIM || 0.5); // örnek aralığı (m); kısa boşluklar için ADIM=0.1
 for (const [a, b] of keys) if (a >= X0 && a <= X1 && b >= Z0 && b <= Z1) { const k = `${Math.floor(a / B)}_${Math.floor(b / B)}`; (blocks.get(k) || blocks.set(k, new Set()).get(k)).add(`${a}_${b}`); }
 const have = new Set(keys.map((k) => k.join('_'))), spots = []; let km = 0, miss = 0;
 for (const set of blocks.values()) {
@@ -40,7 +40,7 @@ for (const set of blocks.values()) {
     for (let i = 0; i < R.p.length / 3 - 1; i++) {
       const j = i * 3, ux = R.p[j + 3] - R.p[j], uy = R.p[j + 4] - R.p[j + 1], uz = R.p[j + 5] - R.p[j + 2], L = Math.hypot(ux, uz); if (L < 0.02) continue;
       km += L / 1000;
-      const m = Math.max(1, Math.round(L / 0.5)), o = Math.min(1.2, R.w / 2 - 0.6);
+      const m = Math.max(1, Math.round(L / STEP)), o = Math.min(1.2, R.w / 2 - 0.6);
       for (let q = 0; q < m; q++) {
         const t = (q + 0.5) / m, x = R.p[j] + ux * t, y = R.p[j + 1] + uy * t, z = R.p[j + 2] + uz * t; let bad = 0;
         for (const s of [0, o, -o]) if (!cover(x + (uz / L) * s, y, z - (ux / L) * s)) bad++;
