@@ -380,15 +380,39 @@ if (!metaOnly) {
     const otherRes = e.n >= 0 && deg(e.n) !== 2 ? reserve.get(armKey(e.R, e.i, -e.d)) : 0, other = otherRes || 0.5;
     const sStop = W.find((p) => p.s > sP && (p.R.br || p.R.tn || nearRamp(p.x, p.y, p.z))), lenOk = sStop ? sStop.s - 2 : W.endNode >= 0 || len < 109 ? len : 110;
     const room = Math.min(lenOk - sP - other, otherRes ? (len - sP - other) / 2 : 1e9);
-    if (room < 3) { skip('yer_yok'); continue; }
     // özgün profil kopyalanır: düzeltme uygulanınca W.y değişir, eğri yine özgün kota göre kalmalı
     const W0 = W.map((p) => ({ x: p.x, z: p.z, y: p.y, s: p.s })), yo = (s) => ptAt(W0, clamp(s, 0, len))[2], gAt = (s) => (yo(s + 1) - yo(s - 1)) / 2;
-    const F = (Lb) => {
-      const s1 = sP + Lb, y0 = yo(sP) + Dp, y1 = yo(s1), m1 = gAt(s1) * Lb;
+    const Kf = (s) => { let q = 1; while (q < K.length - 1 && K[q][0] < s) q++; const p0 = K[q - 1], p1 = K[q]; return p0[1] + (p1[1] - p0[1]) * clamp((s - p0[0]) / (p1[0] - p0[0] || 1), 0, 1); };
+    const apply = (f, Lb) => {
+      mouths.push({ W, f, sP, Lb, K });
+      for (const p of W) for (const v of p.next ? [p, p.next] : [p]) { const h = f(p.s); if (!v.R.y0) v.R.y0 = Float64Array.from({ length: v.R.v.length }, (_, i) => v.R.P[i * 3 + 1]); if (Math.abs(h) < 1e-4) continue; v.R.P[v.i * 3 + 1] += h; NY[v.R.v[v.i]] = v.R.P[v.i * 3 + 1]; v.R.changed = true; }
+      for (const p of W) p.y = p.R.P[p.i * 3 + 1];
+      inc('agiz_duzeltilen'); inc('agiz_kot_m', Math.abs(Dp));
+    };
+    // Kenar rampası: yumuşak geçiş sığmayınca (dik / yer yok) yan yol yine de ana kaplamanın içinde ana yolun kotunda kalır; fark kaplamanın
+    // kenarından sonra doğrusal bir rampayla alınır. Ana yolun şeridinde yan yolun yokuşu kalmaz (15 Temmuz, Muallim Naci: yan yol 229738029
+    // 7 m'de 3 m tırmanıyor, kaplamanın içinde şeride 2 m'lik kama giriyordu). Rampa yolun kendi en dik eğiminden dik olabilir: sayılır;
+    // duvar (%60'tan dik) olacaksa ağız v1'de kalır
+    const edge = (w) => {
+      const y0 = yo(sP) + Dp, top = Math.min(lenOk - other, sP + Math.max(room, 0)), lim = Math.max(0.32, Array.from({ length: 21 }, (_, i) => Math.abs(yo(sP + i) - yo(sP + i - 1))).reduce((m, v) => Math.max(m, v), 0) * 1.1 + 0.02);
+      let pick = null;
+      for (let s1 = sP + 1; s1 <= top + 1e-6; s1 += 1) { const g = Math.abs(yo(s1) - y0) / (s1 - sP), own = s1 + 1 <= len ? Math.abs(gAt(s1 + 0.5)) : 0, m = Math.max(g, own); if (!pick || m < pick.m - 1e-3) pick = { s1, m }; if (m <= lim) break; }
+      if (!pick || pick.m > 0.6) { skip(w); return; }
+      const { s1 } = pick, f = (s) => (s >= s1 ? 0 : s < sP ? Kf(s) : y0 + ((yo(s1) - y0) * (s - sP)) / (s1 - sP) - yo(s));
+      inc('agiz_kenar_rampa'); if (pick.m > lim) inc('agiz_kenar_rampa_dik'); if (pick.m > 0.45) inc('agiz_kenar_rampa_45ustu');
+      if (process.env.AGIZ_IZ || process.env.KENAR_IZ) console.error('KENAR', w, W[0].x.toFixed(1), W[0].z.toFixed(1), a.R.key + '/' + a.R.ri, 'k' + a.R.k, 'Dp', Dp.toFixed(2), 'egim', pick.m.toFixed(2), 'sinir', lim.toFixed(2), 's1', (s1 - sP).toFixed(0));
+      apply(f, s1 - sP);
+    };
+    if (room < 3) { edge('yer_yok'); continue; }
+    // g0: kenardaki başlangıç eğimi (yolun oradaki kendi eğimi yönünde, ondan dik değil). 0 = düz başlar (yumuşak, ama yokuşta uzun geçiş ister
+    // ve gerçek kottan sapar); 0,08 / 0,15 = kenarda küçük kırık. Aşama 4'ün doğrusal geçişi Sahil Çıkmazı'nda böyle 0,8 m sapmayla sığıyordu;
+    // yalnız düz başlangıç denenince ağız v1'de kaldı ve yol ana kaplamanın içinde 0,9 m alçaldı (trafik 0,6 m havada göründü)
+    const F = (Lb, g0 = 0) => {
+      const s1 = sP + Lb, y0 = yo(sP) + Dp, y1 = yo(s1), m1 = gAt(s1) * Lb, g = gAt(sP + 1), m0 = Math.sign(g) * Math.min(Math.abs(g), g0) * Lb;
       return (s) => {
         if (s >= s1) return 0;
-        if (s >= sP) { const t = (s - sP) / Lb, t2 = t * t, t3 = t2 * t; return y0 * (2 * t3 - 3 * t2 + 1) + y1 * (3 * t2 - 2 * t3) + m1 * (t3 - t2) - yo(s); }
-        let q = 1; while (q < K.length - 1 && K[q][0] < s) q++; const p0 = K[q - 1], p1 = K[q]; return p0[1] + (p1[1] - p0[1]) * clamp((s - p0[0]) / (p1[0] - p0[0] || 1), 0, 1);
+        if (s >= sP) { const t = (s - sP) / Lb, t2 = t * t, t3 = t2 * t; return y0 * (2 * t3 - 3 * t2 + 1) + m0 * (t3 - 2 * t2 + t) + y1 * (3 * t2 - 2 * t3) + m1 * (t3 - t2) - yo(s); }
+        return Kf(s);
       };
     };
     // eğim ve metre başına eğim değişimi (1 m adım), kenardan geçiş sonunun 10 m ötesine dek
@@ -400,26 +424,28 @@ if (!metaOnly) {
     const dik = (b) => b.gr > Math.max(0.32, b.own * 1.1 + 0.02);
     let best = null, low = null, soft = null;
     for (let Lb = Math.min(room, 6); ; Lb = Math.min(room, Lb + 2)) {
-      const o = grade(() => 0, Lb), own = o.gr, q = grade(F(Lb), Lb), lim = Math.max(Gk, own + 0.01), cost = Math.max(0, q.gr - lim) * 4 + Math.max(0, q.gc - Math.max(Ck, o.gc + 0.005)); // yolun kendi kırığı sınırı aşıyorsa ölçü o
-      if (!low || q.dv < low.dv) low = { Lb, ...q, own, cost };
-      if (!dik({ ...q, own }) && (!soft || q.dv < soft.dv - 1e-4)) soft = { Lb, ...q, own, cost };
-      if (q.dv <= DV && (!best || cost < best.cost - 1e-4)) best = { Lb, ...q, own, cost };
-      if ((best && cost <= 0) || Lb >= room || Lb >= 100) break;
+      const o = grade(() => 0, Lb), own = o.gr, lim = Math.max(Gk, own + 0.01);
+      let done = false;
+      for (const g0 of [0, 0.08, 0.15]) { // düz başlangıç önce: eşit maliyette o kalır. Kenardaki kırık en çok %15 (kırılma eşiği %18'in altında)
+        const q = grade(F(Lb, g0), Lb), cost = Math.max(0, q.gr - lim) * 4 + Math.max(0, q.gc - Math.max(Ck, o.gc + 0.005)); // yolun kendi kırığı sınırı aşıyorsa ölçü o
+        if (!low || q.dv < low.dv) low = { Lb, g0, ...q, own, cost };
+        if (!dik({ ...q, own }) && (!soft || q.dv < soft.dv - 1e-4)) soft = { Lb, g0, ...q, own, cost };
+        if (q.dv <= DV && (!best || cost < best.cost - 1e-4)) best = { Lb, g0, ...q, own, cost };
+        if (best && cost <= 0) { done = true; break; }
+      }
+      if (done || Lb >= room || Lb >= 100) break;
     }
     if (!best) { best = low; inc('agiz_sapma_siniri_asilan'); }
     // sınıra uyan geçiş çok dikse ağız v1'de kalırdı (ana kaplamanın içinde 8 m'de 1,6 m: 15 Temmuz servis yolları); dik olmayanlardan
     // sapması en küçük olan alınır (en ucuzu değil: Sahil Çıkmazı Sokağı'nı gerçek kotunun 3,6 m üstüne kaldırıyordu). O da 1 m'yi aşıyorsa
     // ağız v1'de kalır; kavşak yüzeyinin ana şeride rampa taşımasını şerit güvencesi önler
     if (dik(best) && soft) { if (soft.dv <= 1) { best = soft; inc('agiz_sapma_siniri_asilan'); } else inc('agiz_gevsek_sapma_1m_ustu'); }
-    if (best.gr > Math.max(0.32, best.own * 1.1 + 0.02)) { skip('dik'); continue; }
+    if (best.gr > Math.max(0.32, best.own * 1.1 + 0.02)) { edge('dik'); continue; }
     if (best.cost > 0) inc('agiz_sinir_asilan');
     inc('agiz_gecis_m', best.Lb);
-    if (process.env.AGIZ_IZ) { const [ix, iz] = process.env.AGIZ_IZ.split(',').map(Number); if (Math.hypot(W[0].x - ix, W[0].z - iz) < 40) console.error('AGIZ', JSON.stringify({ n: [W[0].x, W[0].z], R: a.R.key + '/' + a.R.ri, sIn, sP, Dp, room, len, lenOk, otherRes, best, K: K.map((k) => k.map((v) => +v.toFixed(2))), prof: Array.from({ length: Math.ceil(best.Lb + 12) }, (_, i) => +(F(best.Lb)(sP - 2 + i)).toFixed(2)) })); }
-    const f = F(best.Lb);
-    mouths.push({ W, f, sP, Lb: best.Lb, K });
-    for (const p of W) for (const v of p.next ? [p, p.next] : [p]) { const h = f(p.s); if (!v.R.y0) v.R.y0 = Float64Array.from({ length: v.R.v.length }, (_, i) => v.R.P[i * 3 + 1]); if (Math.abs(h) < 1e-4) continue; v.R.P[v.i * 3 + 1] += h; NY[v.R.v[v.i]] = v.R.P[v.i * 3 + 1]; v.R.changed = true; }
-    for (const p of W) p.y = p.R.P[p.i * 3 + 1];
-    inc('agiz_duzeltilen'); inc('agiz_kot_m', Math.abs(Dp));
+    if (process.env.AGIZ_IZ) { const [ix, iz] = process.env.AGIZ_IZ.split(',').map(Number); if (Math.hypot(W[0].x - ix, W[0].z - iz) < 40) console.error('AGIZ', JSON.stringify({ n: [W[0].x, W[0].z], R: a.R.key + '/' + a.R.ri, sIn, sP, Dp, room, len, lenOk, otherRes, best, K: K.map((k) => k.map((v) => +v.toFixed(2))), prof: Array.from({ length: Math.ceil(best.Lb + 12) }, (_, i) => +(F(best.Lb, best.g0)(sP - 2 + i)).toFixed(2)) })); }
+    if (best.g0) inc('agiz_egimli_baslangic');
+    apply(F(best.Lb, best.g0), best.Lb);
   }
 }
 
