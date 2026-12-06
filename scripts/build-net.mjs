@@ -913,6 +913,16 @@ if (!metaOnly) {
     // güvence: kümenin en üst sınıf yolunun şeritleri kendi kotunda kalmalı. Bir kolun ağzı dik diye v1'de kalınca tırmanışı ana kaplamanın
     // içinde başlar, yüzey de bu rampayı ana yolun şeridine taşır (Muallim Naci Caddesi, 15 Temmuz: şeritte 2 m, araç havalanıyordu)
     const kMin = Math.min(...c.arms.map((A) => A.a.R.k));
+    // aynı sınıftan kesişen başka kolun kaplaması üstündeki nokta sayılmaz: eğimli iki eş yolun kesişiminde şerit öbür yolun eğimini taşır.
+    // ve Y ayrımında öbür kolun. Karşı yöndeki kol (yolun devamı) sayılır
+    const dirOf = (A) => { const q = ptAt(A.W, Math.min(4, A.W[A.W.length - 1].s)), dx = q[0] - A.W[0].x, dz = q[1] - A.W[0].z, l = Math.hypot(dx, dz) || 1; return [dx / l, dz / l]; };
+    const onPeer = (A, x, z) => c.arms.some((B) => {
+      if (B === A || B.a.R.k !== kMin) return false;
+      const ua = dirOf(A), ub = dirOf(B); if (ua[0] * ub[0] + ua[1] * ub[1] < -0.8) return false;
+      const e = B.cut ? B.trim : B.W[B.W.length - 1].s;
+      for (let i = 1; i < B.W.length && B.W[i - 1].s < e; i++) { const a = B.W[i - 1], b = B.W[i], dx = b.x - a.x, dz = b.z - a.z, l2 = dx * dx + dz * dz || 1e-9, t = clamp(((x - a.x) * dx + (z - a.z) * dz) / l2, 0, 1); if (Math.hypot(x - a.x - dx * t, z - a.z - dz * t) < Math.min(a.l, a.r) - 0.3) return true; }
+      return false;
+    });
     let gapS = 0;
     for (const A of c.arms) {
       if (A.a.R.k !== kMin) continue;
@@ -921,7 +931,7 @@ if (!metaOnly) {
         const q = ptAt(A.W, s), q1 = ptAt(A.W, Math.max(0, s - 0.5)), q2 = ptAt(A.W, Math.min(e, s + 0.5)), tx = q2[0] - q1[0], tz = q2[1] - q1[1], tl = Math.hypot(tx, tz) || 1;
         let k = 1; while (k < A.W.length - 1 && A.W[k].s < s) k++; const w = Math.min(A.W[k - 1].l, A.W[k - 1].r) - 1;
         if (w < 0.8) continue;
-        for (const o of [w, w / 2, -w / 2, -w]) { const y = yTri(res, q[0] - (tz / tl) * o, q[1] + (tx / tl) * o); if (y === y) gapS = Math.max(gapS, Math.abs(y - q[2])); }
+        for (const o of [w, w / 2, -w / 2, -w]) { const x = q[0] - (tz / tl) * o, z = q[1] + (tx / tl) * o, y = yTri(res, x, z); if (y === y && Math.abs(y - q[2]) > gapS && !onPeer(A, x, z)) gapS = Math.abs(y - q[2]); }
       }
     }
     if (gapS > 0.25) inc('kavsak_serit_sapma_25cm');
