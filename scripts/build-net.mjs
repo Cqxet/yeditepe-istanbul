@@ -839,6 +839,9 @@ const edge = (R, i, sg) => { const o = sg > 0 ? R.hl[i] : -R.hr[i]; return [R.P[
 // tamamen ana yolun içindeyse parça çizilmez; ayrıldıktan sonra aradaki boşluk 2 m'yi geçene dek (gore) dolu kalır.
 const GORE = 2.0;
 const gores = [], plans = [];
+// Ayrım sınıfı (Aşama 6 raporu): 3 katman (köprü / tünel / farklı katman / rampa yakını), 4 katılma–ayrılma (bağlantı yolu ana yoldan),
+// 1 / 2 Y ayrımı (eş türden iki yol) ortak kenarda kot farkı ≤ 0,3 / > 0,3 m. Sonuç: v2 ya da v1 nedeni. Yalnız sayılır.
+const forkLog = [], forkClass = (b, m, maxDy) => (b.R.br || b.R.tn || m.R.br || m.R.tn || b.R.layer !== m.R.layer ? 3 : b.R.link && !m.R.link ? 4 : maxDy <= 0.3 ? 1 : 2);
 const keepV1 = (set) => { for (const q of set) (q.R.keep ||= new Set()).add(q.i); }; // v1'de kalan ayrımın bağlantısı kırpılmaz: araç kendi yolunu kaybetmesin
 const planOf = (f, b, m) => {
   const LIM = 420, B = walk(b, LIM), M = walk(m, LIM + 60, true);
@@ -875,15 +878,16 @@ const planOf = (f, b, m) => {
     }
   }
   // yürüyüş sınırında hâlâ ana yola yaslıysa kaplama orada birden tam genişliğe dönerdi → v1
-  if (!ended && B[B.length - 1].s >= LIM - 0.5) { inc('gore_bitmeyen'); ok = false; }
+  let why = null;
+  if (!ended && B[B.length - 1].s >= LIM - 0.5) { inc('gore_bitmeyen'); ok = false; why = 'bitmeyen'; }
   const main = new Set(); // sınır alınan ana yol kesitleri
   for (const p of M) if (p.s <= shareEnd + 3) for (const v of p.next ? [p, p.next] : [p]) main.add(v.R.id * 4096 + v.i);
-  if (maxDy > (m.R.k === 0 ? 1.6 : 2.2)) { inc('gore_kot_uyusmaz'); ok = false; }
+  if (maxDy > (m.R.k === 0 ? 1.6 : 2.2)) { inc('gore_kot_uyusmaz'); ok = false; why = 'uyusmaz'; }
   if (process.env.AYRIM_IZ) { const [ix, iz] = process.env.AYRIM_IZ.split(',').map(Number); if (Math.hypot(rec.x - ix, rec.z - iz) < 60) console.error('AYRIM', rec.x.toFixed(1), rec.z.toFixed(1), b.R.key + '/' + b.R.ri, 'k' + b.R.k, 'ana', m.R.key + '/' + m.R.ri, 'ok', ok, 'set', set.length, 'paylasim', shareEnd.toFixed(1), 'maxDy', maxDy.toFixed(2), 'bitti', ended); }
-  return { f, b, m, ok: ok && set.length >= 3, set, B, side, shareEnd, maxDy, rec, main };
+  return { f, b, m, ok: ok && set.length >= 3, why: why || (set.length < 3 ? 'kisa' : null), set, B, side, shareEnd, maxDy, rec, main, cls: forkClass(b, m, maxDy) };
 };
 if (!metaOnly) {
-  for (const f of forks) for (const { b, m } of f.B) { const g = planOf(f, b, m); if (g.ok) plans.push(g); else { inc('gore_v1'); keepV1(g.set); } }
+  for (const f of forks) for (const { b, m } of f.B) { const g = planOf(f, b, m); forkLog.push(g); g.out = g.ok ? 'v2' : g.why; if (g.ok) plans.push(g); else { inc('gore_v1'); keepV1(g.set); } }
   // Bölünmüş yolun iki ucunda kollar farklı seçilmişse her yön ötekine göre kırpılır ve ortada hiç kaplama kalmaz: ikisi aynı yolu kırpsın
   const cut = (g) => g.set.filter((q) => q.s <= g.shareEnd && q.c > -900).map((q) => q.R.id * 4096 + q.i);
   const byMain = new Map();
@@ -895,22 +899,39 @@ if (!metaOnly) {
     const h = [...hit].find((q) => cut(q).some((k) => g.main.has(k)));
     if (!h) continue;
     const s = planOf(g.f, g.m, g.b), i = plans.indexOf(g);
-    if (s.ok && s.m.R !== s.b.R) { plans[i] = s; for (const k of s.main) (byMain.get(k) || byMain.set(k, []).get(k)).push(s); inc('karsilikli_cevrilen'); } else { plans.splice(i, 1); keepV1(g.set); inc('karsilikli_v1'); }
+    if (s.ok && s.m.R !== s.b.R) { plans[i] = s; g.out = 'cevrildi'; forkLog.push(s); s.out = 'v2'; for (const k of s.main) (byMain.get(k) || byMain.set(k, []).get(k)).push(s); inc('karsilikli_cevrilen'); } else { plans.splice(i, 1); keepV1(g.set); g.out = 'karsilikli'; inc('karsilikli_v1'); }
   }
 }
 // kot: ortak kenar boyunca bağlantı ana yolun kotunda (sabit); sonra 35 m'de kendi profiline döner. Aynı bağlantının öteki ucu da
 // yaslıysa iki sabit bölge arasında yumuşak geçilir; geçişe yer yoksa (otoyolda %12'den, öteki yollarda %17'den dik) kısa olan v1'de kalır.
+// ---------- 9a) Dikişli ayrım (Aşama 6 prototipi, DIKIS=1) ----------
+// Y ayrımında kol, ana yolun kenarı boyunca onun kotuna zorlanınca başka bir kısıtla çelişiyordu (kot çelişkisi: bütün haritada 944); ayrım
+// v1'e dönüyor, iki kaplama farklı kotta üst üste biniyordu (kama, yanlış zemin). Dikişte iki yüzey ayrı kalır: kol kendi kotunda, kenarı
+// ana yolun kenarından |Δ| / GS kadar geri çekilir; aradaki şerit iki kenarın kotunu bağlayan bir poligondur (dikiş). Δ ≤ 0,05 m'de dikiş
+// yoktur (kaplamalar buluşur, en çok 5 cm'lik kenar). Ortak kenarda kot farkı 1,5 m'yi aşan ya da kolu 3 m'den daraltacak ayrım dikişlenmez.
+const DIKIS = !!process.env.DIKIS, DIKIS_EN = +(process.env.DIKIS_EN || 3), GS = 0.8, seams = [];
+const seamW = (dy) => Math.max(0, Math.abs(dy) - 0.05) / GS;
+const seamOk = (g) => {
+  if (g.maxDy > 1.5) return inc('dikis_red_kot'), false;
+  for (const q of g.set) { // kolun görünen kısmı 3 m'den daralmasın (zaten ana yolun içinde kalıp gizlenen istasyonlar sayılmaz)
+    if (q.s > g.shareEnd || q.c <= -900) continue;
+    const R = q.R, nearL = g.side * q.d > 0, hf = nearL ? R.hr[q.i] : R.hl[q.i], yb = R.P[q.i * 3 + 1], w = seamW(q.y - yb);
+    if (q.c > -hf + 0.5 && q.c - w < -hf + DIKIS_EN) return inc('dikis_red_dar'), false;
+  }
+  return true;
+};
 if (!metaOnly) for (;;) {
   for (const R of roads) if (R.dyH) { R.dyH = null; R.dyW = null; }
   let bad = null;
   for (const g of plans) for (const q of g.set) {
-    if (q.s > g.shareEnd || q.c <= -900) continue;
+    if (g.seam || q.s > g.shareEnd || q.c <= -900) continue;
     const R = q.R, h = q.y - R.P[q.i * 3 + 1], o = (R.dyW ||= new Map()).get(q.i);
     R.dyH ||= new Float64Array(R.v.length).fill(NaN);
     if (!o) { R.dyH[q.i] = h; R.dyW.set(q.i, g); } else if (o !== g && Math.abs(R.dyH[q.i] - h) > 0.15) bad ||= g.shareEnd < o.shareEnd ? g : o; // iki yanındaki yollar farklı kotta
   }
   if (!bad) for (const g of plans) {
     g.dy = [];
+    if (g.seam) continue;
     let last = 0, ls = 0, to = null;
     for (const p of g.B) for (const v of p.next ? [p, p.next] : [p]) {
       const h = v.R.dyH ? v.R.dyH[v.i] : NaN, mine = v.R.dyW && v.R.dyW.get(v.i);
@@ -928,14 +949,25 @@ if (!metaOnly) for (;;) {
   }
   if (!bad) break;
   if (process.env.AYRIM_IZ) { const [ix, iz] = process.env.AYRIM_IZ.split(',').map(Number); if (Math.hypot(bad.rec.x - ix, bad.rec.z - iz) < 60) console.error('AYRIM_KOT', bad.rec.x.toFixed(1), bad.rec.z.toFixed(1), bad.b.R.key + '/' + bad.b.R.ri); }
-  plans.splice(plans.indexOf(bad), 1); keepV1(bad.set); inc('gore_kot_celiski'); inc('gore_v1');
+  // Dikiş (prototip, DIKIS=1): kot çelişkisinde ayrım v1'e dönmez; kol kendi kotunda kalır, ana yolla arası dikişle bağlanır (aşağıda)
+  if (DIKIS && seamOk(bad)) { bad.seam = true; bad.out = 'dikis'; inc('ayrim_dikis'); continue; }
+  plans.splice(plans.indexOf(bad), 1); keepV1(bad.set); bad.out = 'celiski'; inc('gore_kot_celiski'); inc('gore_v1');
 }
-for (const { set, side, shareEnd, maxDy, rec, dy } of plans) {
+for (const g of forkLog) if (g.out !== 'cevrildi') inc(`ayrim_sinif${g.cls}_${g.out}`);
+if (process.env.AYRIM_LISTE) fs.writeFileSync(process.env.AYRIM_LISTE, JSON.stringify(forkLog.filter((g) => g.out !== 'cevrildi').map((g) => [g.cls, g.out, +g.rec.x.toFixed(1), +g.rec.z.toFixed(1), +g.maxDy.toFixed(2), g.b.R.key + '/' + g.b.R.ri, g.m.R.key + '/' + g.m.R.ri])));
+for (const { set, side, shareEnd, maxDy, rec, dy, seam } of plans) {
   for (const [v, d] of dy) if (Math.abs(d) >= 0.005) { (v.R.dy ||= new Float64Array(v.R.v.length))[v.i] = d; v.R.changed = true; }
+  const S = seam ? [] : null;
   for (const q of set) {
     const { R, i, d, c } = q, nearL = side * d > 0; // yol yönünde: yakın kenar sol mu
     const hn = nearL ? R.hl[i] : R.hr[i], hf = nearL ? R.hr[i] : R.hl[i];
     let v = c > hn + GORE ? hn : c;
+    if (S && c > -900) { // dikiş: kenar geri çekilir (gore boyunca da); ana kenar ve kol kenarı noktaları kaydedilir
+      const yb = R.P[i * 3 + 1], w = seamW(q.y - yb), sg = nearL ? 1 : -1, nx = R.N[i * 2] * sg, nz = R.N[i * 2 + 1] * sg; // yakın yana (gönyeli)
+      v = Math.min(v, c - w);
+      const X = R.P[i * 3], Z = R.P[i * 3 + 2];
+      S.push({ s: q.s, w, m: [X + nx * c, q.y, Z + nz * c], b: [X + nx * v, yb, Z + nz * v] });
+    }
     q.gap = c - hn; q.hide = false;
     if (v < -hf) { v = -hf; q.hide = true; }
     if (nearL) R.hl[i] = v; else R.hr[i] = v;
@@ -950,6 +982,16 @@ for (const { set, side, shareEnd, maxDy, rec, dy } of plans) {
     const nearBit = side * a.d > 0 ? 1 : 2;
     if (a.gap <= GORE && e.gap <= GORE + 1.2) R.sh[s] |= nearBit;
     if (a.gap > 0.05 && e.gap > 0 && a.gap <= GORE) R.gore[s] |= nearBit;
+  }
+  if (S && S.length > 1) {
+    S.sort((a, b) => a.s - b.s);
+    const P = [], T = [];
+    for (let k = 0; k + 1 < S.length; k++) {
+      const a = S[k], b = S[k + 1];
+      if (a.w < 0.05 && b.w < 0.05) continue;
+      const o = P.length / 3; P.push(...a.m, ...a.b, ...b.b, ...b.m); T.push(o, o + 1, o + 2, o, o + 2, o + 3);
+    }
+    if (T.length) { seams.push({ P, T, x: S[0].m[0], z: S[0].m[2], k: set[0].R.k }); inc('dikis_m', S[S.length - 1].s - S[0].s); }
   }
   rec.len = shareEnd; rec.dy = maxDy; gores.push(rec);
   inc('gore');
@@ -1270,6 +1312,12 @@ for (const key of target) {
     for (let i = 0; i < q.pts.length; i++) p.push(cm(q.pts[i][0] - T.ox), cm(q.pts[i][1]), cm(q.pts[i][2] - T.oz));
     const e = { i: cid.get(c.id), k: q.k, p, t: q.tri, b: q.rings };
     J.push(packJunc(e));
+  }
+  // dikiş poligonları: kavşak poligonuyla aynı biçim, d: 1 (oyun yüzeyi en yakın yola bağlar), kenar halkası yok
+  for (const m of seams) {
+    if (`${Math.floor(m.x / TILE)}_${Math.floor(m.z / TILE)}` !== key) continue;
+    const p = []; for (let q = 0; q < m.P.length; q += 3) p.push(cm(m.P[q] - T.ox), cm(m.P[q + 1]), cm(m.P[q + 2] - T.oz));
+    J.push(packJunc({ i: ((Math.imul(Math.round(m.x * 10), 83492791) ^ Math.imul(Math.round(m.z * 10), 2654435761)) >>> 1) | 0x40000000, k: m.k, p, t: m.T, b: [], d: 1 }));
   }
   if (J.length) o.J = J;
   // karodaki yolların değdiği ışıklı kavşaklar: [kimlik, program, eksen°]… (poligon komşu karoda olabilir, kayıt yolun karosunda da durur)
