@@ -2579,7 +2579,17 @@ export function createWorld(scene, textures, waterMat, treeKit) {
         const e = prefC[prefN] || (prefC[prefN] = { s: null, y: 0, c: 0, o: 0 }); prefN++; e.s = s; e.y = y; e.c = c; e.o = over;
       }
     }
-    for (let k = 0; k < prefN; k++) { const e = prefC[k]; if (e.o > 0.05 && latOut.has(e.s.rd)) continue; if (!cPref.s || e.c < cPref.d) { cPref.s = e.s; cPref.y = e.y; cPref.d = e.c; } }
+    // Araç kendi yolunun kaplaması içindeyse, ondan alt sınıf başka bir yolun bu kaplamanın 25 cm'den çok altında kalan yüzeyi seçilmez: görünmez
+    // (üstünü ana yol örter). Ekseni yakın diye seçiliyordu: 15 Temmuz, Muallim Naci Caddesi'nin sağ şeridinde ağzı v1'de kalan Sahil Çıkmazı
+    // Sokağı 0,6 m aşağıdaydı. Yukarıda kalan (görünen) yüzey ve aynı sınıf kollar (ayrılan rampa, Y ayrımı) eski kuralla seçilir.
+    let ownY = NaN, ownC = 1e9;
+    if (prefer) for (let k = 0; k < prefN; k++) { const e = prefC[k]; if (e.s.rd === prefer.rd && e.o <= 0.05 && e.c < ownC) { ownC = e.c; ownY = e.y; } }
+    for (let k = 0; k < prefN; k++) {
+      const e = prefC[k];
+      if (e.o > 0.05 && latOut.has(e.s.rd)) continue;
+      if (e.y < ownY - 0.25 && e.s.rd !== prefer.rd && e.s.k > prefer.k) continue;
+      if (!cPref.s || e.c < cPref.d) { cPref.s = e.s; cPref.y = e.y; cPref.d = e.c; }
+    }
     const ja = juncHash.size ? juncHash.get(hkey(Math.floor(x / SEG_CELL), Math.floor(z / SEG_CELL))) : null;
     if (ja) for (const j of ja) {
       const y = juncY(j, x, z);
