@@ -327,6 +327,8 @@ function applyLocal(count) {
 applyLocal(true);
 
 // ---------- 4c) Yan kol ağzı: yan yol, ana kaplamanın içinde onun kotunda kalır ----------
+// Aşama 6 ayrıştırma anahtarları (ölçüm için): KENAR_RAMPA=0 sığmayan / dik ağızda kenar rampası yerine v1 (Aşama 5), EGIMLI_BAS=0 yalnız düz başlangıç
+const KENAR_RAMPA = process.env.KENAR_RAMPA !== '0', EGIMLI_BAS = process.env.EGIMLI_BAS !== '0', KENAR_MAX = +(process.env.KENAR_MAX || 0.45);
 // Yol ekseni düğümden (ana yolun ekseninden) kendi eğimiyle başlar; ana kaplama ise enine düzdür. Yokuş yan yolun ilk 3–7 metresi ana kaplamanın içinde
 // 0,5–3 m yukarıda / aşağıda kalıyordu: araç düz giderken iki yüzey arasında atlıyor, kavşak da "kot farkı" diye çözülemiyordu.
 // Kol, ana kaplamanın kenarına (köşe payıyla) kadar ana yolun kotunu izler, sonra Lb metrede kendi profiline döner. Öteki uçtaki düğümün kotu değişmez.
@@ -397,13 +399,13 @@ if (!metaOnly) {
       const y0 = yo(sP) + Dp, top = Math.min(lenOk - other, sP + Math.max(room, 0)), lim = Math.max(0.32, Array.from({ length: 21 }, (_, i) => Math.abs(yo(sP + i) - yo(sP + i - 1))).reduce((m, v) => Math.max(m, v), 0) * 1.1 + 0.02);
       let pick = null;
       for (let s1 = sP + 1; s1 <= top + 1e-6; s1 += 1) { const g = Math.abs(yo(s1) - y0) / (s1 - sP), own = s1 + 1 <= len ? Math.abs(gAt(s1 + 0.5)) : 0, m = Math.max(g, own); if (!pick || m < pick.m - 1e-3) pick = { s1, m }; if (m <= lim) break; }
-      if (!pick || pick.m > 0.6) { skip(w); return; }
+      if (!pick || pick.m > KENAR_MAX) { skip(w); return; } // araç fiziği %45'ten dik eğimi yol saymaz (main.js, süspansiyon): daha dik rampa yapılmaz
       const { s1 } = pick, f = (s) => (s >= s1 ? 0 : s < sP ? Kf(s) : y0 + ((yo(s1) - y0) * (s - sP)) / (s1 - sP) - yo(s));
       inc('agiz_kenar_rampa'); if (pick.m > lim) inc('agiz_kenar_rampa_dik'); if (pick.m > 0.45) inc('agiz_kenar_rampa_45ustu');
       if (process.env.AGIZ_IZ || process.env.KENAR_IZ) console.error('KENAR', w, W[0].x.toFixed(1), W[0].z.toFixed(1), a.R.key + '/' + a.R.ri, 'k' + a.R.k, 'Dp', Dp.toFixed(2), 'egim', pick.m.toFixed(2), 'sinir', lim.toFixed(2), 's1', (s1 - sP).toFixed(0));
       apply(f, s1 - sP);
     };
-    if (room < 3) { edge('yer_yok'); continue; }
+    if (room < 3) { if (KENAR_RAMPA) edge('yer_yok'); else skip('yer_yok'); continue; }
     // g0: kenardaki başlangıç eğimi (yolun oradaki kendi eğimi yönünde, ondan dik değil). 0 = düz başlar (yumuşak, ama yokuşta uzun geçiş ister
     // ve gerçek kottan sapar); 0,08 / 0,15 = kenarda küçük kırık. Aşama 4'ün doğrusal geçişi Sahil Çıkmazı'nda böyle 0,8 m sapmayla sığıyordu;
     // yalnız düz başlangıç denenince ağız v1'de kaldı ve yol ana kaplamanın içinde 0,9 m alçaldı (trafik 0,6 m havada göründü)
@@ -426,7 +428,7 @@ if (!metaOnly) {
     for (let Lb = Math.min(room, 6); ; Lb = Math.min(room, Lb + 2)) {
       const o = grade(() => 0, Lb), own = o.gr, lim = Math.max(Gk, own + 0.01);
       let done = false;
-      for (const g0 of [0, 0.08, 0.15]) { // düz başlangıç önce: eşit maliyette o kalır. Kenardaki kırık en çok %15 (kırılma eşiği %18'in altında)
+      for (const g0 of EGIMLI_BAS ? [0, 0.08, 0.15] : [0]) { // düz başlangıç önce: eşit maliyette o kalır. Kenardaki kırık en çok %15 (kırılma eşiği %18'in altında)
         const q = grade(F(Lb, g0), Lb), cost = Math.max(0, q.gr - lim) * 4 + Math.max(0, q.gc - Math.max(Ck, o.gc + 0.005)); // yolun kendi kırığı sınırı aşıyorsa ölçü o
         if (!low || q.dv < low.dv) low = { Lb, g0, ...q, own, cost };
         if (!dik({ ...q, own }) && (!soft || q.dv < soft.dv - 1e-4)) soft = { Lb, g0, ...q, own, cost };
@@ -440,7 +442,7 @@ if (!metaOnly) {
     // sapması en küçük olan alınır (en ucuzu değil: Sahil Çıkmazı Sokağı'nı gerçek kotunun 3,6 m üstüne kaldırıyordu). O da 1 m'yi aşıyorsa
     // ağız v1'de kalır; kavşak yüzeyinin ana şeride rampa taşımasını şerit güvencesi önler
     if (dik(best) && soft) { if (soft.dv <= 1) { best = soft; inc('agiz_sapma_siniri_asilan'); } else inc('agiz_gevsek_sapma_1m_ustu'); }
-    if (best.gr > Math.max(0.32, best.own * 1.1 + 0.02)) { edge('dik'); continue; }
+    if (best.gr > Math.max(0.32, best.own * 1.1 + 0.02)) { if (KENAR_RAMPA) edge('dik'); else skip('dik'); continue; }
     if (best.cost > 0) inc('agiz_sinir_asilan');
     inc('agiz_gecis_m', best.Lb);
     if (process.env.AGIZ_IZ) { const [ix, iz] = process.env.AGIZ_IZ.split(',').map(Number); if (Math.hypot(W[0].x - ix, W[0].z - iz) < 40) console.error('AGIZ', JSON.stringify({ n: [W[0].x, W[0].z], R: a.R.key + '/' + a.R.ri, sIn, sP, Dp, room, len, lenOk, otherRes, best, K: K.map((k) => k.map((v) => +v.toFixed(2))), prof: Array.from({ length: Math.ceil(best.Lb + 12) }, (_, i) => +(F(best.Lb, best.g0)(sP - 2 + i)).toFixed(2)) })); }
