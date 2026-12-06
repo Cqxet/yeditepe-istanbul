@@ -397,18 +397,20 @@ if (!metaOnly) {
     // gerçek kot korunur: yokuşta düz başlayan geçiş uzadıkça özgün profilin altına sarkar (Sarıbal Arkası Sokağı, 55 m'de 2,4 m).
     // Ağız farkının (Dp) ötesindeki sapma DV'yi aşan uzunluk seçilmez; hiçbiri sığmıyorsa sapması en küçük olan
     const DV = 0.35;
-    let best = null, low = null, free = null;
+    const dik = (b) => b.gr > Math.max(0.32, b.own * 1.1 + 0.02);
+    let best = null, low = null, soft = null;
     for (let Lb = Math.min(room, 6); ; Lb = Math.min(room, Lb + 2)) {
       const o = grade(() => 0, Lb), own = o.gr, q = grade(F(Lb), Lb), lim = Math.max(Gk, own + 0.01), cost = Math.max(0, q.gr - lim) * 4 + Math.max(0, q.gc - Math.max(Ck, o.gc + 0.005)); // yolun kendi kırığı sınırı aşıyorsa ölçü o
       if (!low || q.dv < low.dv) low = { Lb, ...q, own, cost };
-      if (!free || cost < free.cost - 1e-4) free = { Lb, ...q, own, cost };
+      if (!dik({ ...q, own }) && (!soft || q.dv < soft.dv - 1e-4)) soft = { Lb, ...q, own, cost };
       if (q.dv <= DV && (!best || cost < best.cost - 1e-4)) best = { Lb, ...q, own, cost };
       if ((best && cost <= 0) || Lb >= room || Lb >= 100) break;
     }
     if (!best) { best = low; inc('agiz_sapma_siniri_asilan'); }
-    // sınıra uyan geçiş çok dikse ağız v1'de kalırdı (ana kaplamanın içinde 8 m'de 1,6 m: 15 Temmuz servis yolları); sapma o yerde daha az kötü
-    const dik = (b) => b.gr > Math.max(0.32, b.own * 1.1 + 0.02);
-    if (dik(best) && free && !dik(free)) { best = free; inc('agiz_sapma_siniri_asilan'); }
+    // sınıra uyan geçiş çok dikse ağız v1'de kalırdı (ana kaplamanın içinde 8 m'de 1,6 m: 15 Temmuz servis yolları); dik olmayanlardan
+    // sapması en küçük olan alınır (en ucuzu değil: Sahil Çıkmazı Sokağı'nı gerçek kotunun 3,6 m üstüne kaldırıyordu). O da 1 m'yi aşıyorsa
+    // ağız v1'de kalır; kavşak yüzeyinin ana şeride rampa taşımasını şerit güvencesi önler
+    if (dik(best) && soft) { if (soft.dv <= 1) { best = soft; inc('agiz_sapma_siniri_asilan'); } else inc('agiz_gevsek_sapma_1m_ustu'); }
     if (best.gr > Math.max(0.32, best.own * 1.1 + 0.02)) { skip('dik'); continue; }
     if (best.cost > 0) inc('agiz_sinir_asilan');
     inc('agiz_gecis_m', best.Lb);
@@ -908,6 +910,22 @@ if (!metaOnly) {
     // güvence: yüzey, kollarının kotunda olmalı (kolları farklı katlara giden düğümde tek yüzey olmaz)
     let gap = 0;
     for (const A of [...c.arms, ...c.inner]) { const e = A.cut ? A.trim : A.W[A.W.length - 1].s; for (let s = 0.5; s < e; s += 1) { const q = ptAt(A.W, s), y = yTri(res, q[0], q[1]); if (y === y) gap = Math.max(gap, Math.abs(y - q[2])); } }
+    // güvence: kümenin en üst sınıf yolunun şeritleri kendi kotunda kalmalı. Bir kolun ağzı dik diye v1'de kalınca tırmanışı ana kaplamanın
+    // içinde başlar, yüzey de bu rampayı ana yolun şeridine taşır (Muallim Naci Caddesi, 15 Temmuz: şeritte 2 m, araç havalanıyordu)
+    const kMin = Math.min(...c.arms.map((A) => A.a.R.k));
+    let gapS = 0;
+    for (const A of c.arms) {
+      if (A.a.R.k !== kMin) continue;
+      const e = A.cut ? A.trim : A.W[A.W.length - 1].s;
+      for (let s = 0.5; s < e; s += 1) {
+        const q = ptAt(A.W, s), q1 = ptAt(A.W, Math.max(0, s - 0.5)), q2 = ptAt(A.W, Math.min(e, s + 0.5)), tx = q2[0] - q1[0], tz = q2[1] - q1[1], tl = Math.hypot(tx, tz) || 1;
+        let k = 1; while (k < A.W.length - 1 && A.W[k].s < s) k++; const w = Math.min(A.W[k - 1].l, A.W[k - 1].r) - 1;
+        if (w < 0.8) continue;
+        for (const o of [w, w / 2, -w / 2, -w]) { const y = yTri(res, q[0] - (tz / tl) * o, q[1] + (tx / tl) * o); if (y === y) gapS = Math.max(gapS, Math.abs(y - q[2])); }
+      }
+    }
+    if (gapS > 0.25) inc('kavsak_serit_sapma_25cm');
+    if (gapS > 0.5) { if (process.env.KAVSAK_IZ) { let cx = 0, cz = 0; for (const n of c.N) { cx += NX[n] / c.N.size; cz += NZ[n] / c.N.size; } console.error('KS', cx.toFixed(1), cz.toFixed(1), gapS.toFixed(2), c.arms.length); } c.fail = 'serit_kotu'; c.shape = null; inc('kavsak_v1_serit_kotu'); continue; }
     // ölçü (yalnız sayılır): kesim kenarında basamak. Kolun ucundan 0,3 m içeride, eksende ve şerit yerlerinde (kaplama kenarından 1 m içeride)
     // yüzey ile kolun kotu (yol enine düz) farkı; araç kavşaktan yola geçerken bunu basamak olarak hisseder. Düğüm yanında kollar üst üste
     // bindiğinden orada tek doğru kot yoktur, ölçülmez.
