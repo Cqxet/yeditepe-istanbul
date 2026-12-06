@@ -449,6 +449,85 @@ if (!metaOnly) {
   }
 }
 
+// ---------- 4d) Keskin virajda kot dengelemesi ----------
+// Eksen keskin virajı tek köşede (yarıçap 0) yapar; her parça enine düzdür. Kısa parçada iç kenarın gönyeli uçları birbirini geçer
+// (kenar geri katlanır): parçanın yüzeyi orada yoktur, iki komşu parça farklı kotta buluşur ve parçanın kot farkı iç kenarda basamak
+// olur (0,1–0,3 m; özgün karo köşelerinde). Eksen oynamaz (rampalar, tüpler ona göre kurulu); yalnız kot: katlanan parçanın kot farkı
+// kenarın gerçek ilerlemesi üzerinden %25'le sınırlanır (yol tasarımındaki "virajda eğim azaltma"), fark virajın öncesindeki ve
+// sonrasındaki parçalara uzunluklarıyla orantılı dağıtılır. Kot istasyonlarının yarattığı katlanma 7. bölümde önlenir. Pencere kavşakta, köprüde,
+// tünelde ve rampada durur; iki ucun kotu değişmez. Kot düzeltmesi yol başına saklanır, istasyonlar eklenince yeniden uygulanır.
+const bendDY = new Map();
+if (!metaOnly) {
+  const GE = 0.25, done = new Set();
+  // zincir noktalarında gönyeli kenar ilerlemesi (sol / sağ ayrı): parça başına en küçüğü
+  const edgeProg = (C) => {
+    const m = C.length, N = [];
+    for (let k = 0; k < m; k++) {
+      const p = C[Math.max(0, k - 1)], q = C[Math.min(m - 1, k + 1)], c = C[k];
+      let ux = c.x - p.x, uz = c.z - p.z, vx = q.x - c.x, vz = q.z - c.z; const ul = Math.hypot(ux, uz), vl = Math.hypot(vx, vz);
+      if (ul < 0.01) { ux = vx; uz = vz; } if (vl < 0.01) { vx = ux; vz = uz; }
+      const a = Math.hypot(ux, uz) || 1, b = Math.hypot(vx, vz) || 1; let tx = ux / a + vx / b, tz = uz / a + vz / b; const tl = Math.hypot(tx, tz);
+      if (tl < 0.2) { tx = vx / b; tz = vz / b; } else { tx /= tl; tz /= tl; }
+      const mi = 1 / Math.max(0.62, (tx * vx + tz * vz) / b);
+      N.push([tz * mi, -tx * mi]);
+    }
+    const E = [];
+    for (let k = 0; k + 1 < m; k++) {
+      const a = C[k], b = C[k + 1], dx = b.x - a.x, dz = b.z - a.z, l = Math.hypot(dx, dz) || 1, ux = dx / l, uz = dz / l;
+      const eL = ((b.x + N[k + 1][0] * b.l) - (a.x + N[k][0] * a.l)) * ux + ((b.z + N[k + 1][1] * b.l) - (a.z + N[k][1] * a.l)) * uz;
+      const eR = ((b.x - N[k + 1][0] * b.r) - (a.x - N[k][0] * a.r)) * ux + ((b.z - N[k + 1][1] * b.r) - (a.z - N[k][1] * a.r)) * uz;
+      E.push({ len: l, e: Math.min(eL, eR) });
+    }
+    return E;
+  };
+  for (const R of roads) {
+    if (outside(R) || R.br || R.tn || R.k > 3) continue;
+    for (let i = 1; i + 1 < R.v.length; i++) {
+      if (done.has(R.id * 1e5 + i)) continue;
+      if (deg(R.v[i]) !== 2) continue;
+      // köşenin iki yanında 40 m: zincir (derece-2 düğümlerden geçer)
+      const Wb = walk({ R, i, d: -1 }, 40), Wf = walk({ R, i, d: 1 }, 40);
+      const C = [...Wb.slice(1).reverse().map((p) => ({ ...p, s: -p.s, l: p.r, r: p.l, back: true })), ...Wf];
+      if (C.some((p) => Math.abs(p.s) < 12 && (p.R.br || p.R.tn || outside(p.R)))) continue;
+      const E = edgeProg(C), k0 = Wb.length - 1; // köşe C[k0]
+      const cap = (k) => Math.max(0, E[k].e) * GE + 0.03, dyOf = (k) => C[k + 1].y - C[k].y;
+      // köşeye değen sıkışan parçalar (en çok 8 m içinde)
+      const bad = []; for (let k = 0; k < E.length; k++) if (Math.abs(dyOf(k)) > cap(k) + 0.02 && Math.min(Math.abs(C[k].s), Math.abs(C[k + 1].s)) < 8 && E[k].e < 0.3) bad.push(k); // yalnız katlanan (kenarı ilerlemeyen) parça: sürekli ama dik iç kenar basamak değildir
+      if (!bad.length) continue;
+      const r0 = Math.min(...bad), r1 = Math.max(...bad);
+      for (let k = r0; k <= r1 + 1; k++) if (!C[k].back && C[k].R === R) done.add(R.id * 1e5 + C[k].i); else if (C[k].R === R) done.add(R.id * 1e5 + C[k].i);
+      const ownMax = E.reduce((m, e, k) => (e.len > 0.5 ? Math.max(m, Math.abs(dyOf(k)) / e.len) : m), 0), GL = Math.max(0.15, Math.min(0.32, ownMax * 1.1 + 0.02));
+      let sol = null;
+      for (let Dw = 6; Dw <= 30 && !sol; Dw += 4) {
+        let a = r0, b = r1 + 1;
+        while (a > 0 && C[a].s > C[r0].s - Dw && !(C[a - 1].n >= 0 && deg(C[a - 1].n) !== 2) && !C[a - 1].R.br && !C[a - 1].R.tn && !nearRamp(C[a - 1].x, C[a - 1].y, C[a - 1].z)) a--;
+        while (b < C.length - 1 && C[b].s < C[r1 + 1].s + Dw && !(C[b + 1].n >= 0 && deg(C[b + 1].n) !== 2) && !C[b + 1].R.br && !C[b + 1].R.tn && !nearRamp(C[b + 1].x, C[b + 1].y, C[b + 1].z)) b++;
+        const T = C[b].y - C[a].y, D = [];
+        let fixed = 0, free = 0;
+        for (let k = a; k < b; k++) { const d = dyOf(k), c = cap(k), cl = Math.abs(d) > c ? Math.sign(d) * c : null; D.push({ k, d, cl }); if (cl !== null) fixed += cl; else free += E[k].len; }
+        if (free < 2) continue;
+        let rest = T - fixed - D.reduce((m, q) => (q.cl === null ? m + q.d : m), 0);
+        const ok = D.every((q) => q.cl !== null || Math.abs(q.d + (rest * E[q.k].len) / free) <= Math.max(GL * E[q.k].len, cap(q.k)) + 1e-6);
+        if (ok || Dw + 4 > 30) sol = { a, b, D, rest, free, ok, Dw };
+      }
+      if (!sol) { inc('viraj_yer_yok'); continue; }
+      if (!sol.ok) { inc('viraj_sigmadi'); continue; }
+      let y = C[sol.a].y, worst = 0; const ny = [y];
+      for (const q of sol.D) { y += q.cl !== null ? q.cl : q.d + (sol.rest * E[q.k].len) / sol.free; ny.push(y); }
+      for (let k = sol.a; k <= sol.b; k++) {
+        const h = ny[k - sol.a] - C[k].y; if (Math.abs(h) < 1e-4) continue; worst = Math.max(worst, Math.abs(h));
+        for (const v of C[k].next ? [C[k], C[k].next] : [C[k]]) {
+          if (!v.R.y0) v.R.y0 = Float64Array.from({ length: v.R.v.length }, (_, q) => v.R.P[q * 3 + 1]);
+          let A = bendDY.get(v.R); if (!A) bendDY.set(v.R, (A = new Float64Array(v.R.v.length)));
+          A[v.i] += h; v.R.P[v.i * 3 + 1] += h; NY[v.R.v[v.i]] = v.R.P[v.i * 3 + 1]; v.R.changed = true;
+        }
+      }
+      inc('viraj_dengelenen'); inc('viraj_pencere_m', C[sol.b].s - C[sol.a].s); inc('viraj_kot_m', worst);
+      if (process.env.VIRAJ_IZ) { const [ix, iz] = process.env.VIRAJ_IZ.split(',').map(Number); if (process.env.VIRAJ_IZ === 'hepsi' || Math.hypot(C[k0].x - ix, C[k0].z - iz) < 30) console.error('VIRAJ', R.key + '/' + R.ri, C[k0].x.toFixed(1), C[k0].z.toFixed(1), 'bad', bad.map((k) => `${C[k].s.toFixed(1)}:${dyOf(k).toFixed(2)}/${E[k].e.toFixed(2)}`).join(' '), 'pencere', (C[sol.a].s).toFixed(1), (C[sol.b].s).toFixed(1), 'yeni', ny.map((v) => v.toFixed(2)).join(' ')); }
+    }
+  }
+}
+
 // ---------- 5) Kavşak kümeleri ----------
 // Kol: kavşak düğümünden çıkan kaplama. Sert kesim: kolun kesitinin öteki kolların kaplamasından çıktığı uzaklık.
 const quadsOf = (W, s1 = 1e9) => { // yürüyüş çizgisi → dörtgenler [[x,z]×4]
@@ -652,11 +731,20 @@ if (!metaOnly) {
       }
     }
   }
+  // Keskin köşenin yakınına kot istasyonu konmaz: köşede gönyeli kenar noktası iç yanda tan(θ/2) × yarı genişlik geri çekilir; daha yakın bir
+  // istasyonun kenarı düz kaldığı için iç kenar geri katlanır ve istasyonla köşe arasındaki kot farkı basamak olur (Leylekyuvası Sokağı'na
+  // çıkan yol, 65° dönüş: köşenin 2,2 ve 1,7 m yanındaki istasyonlar, iç kenarda 0,54 m)
+  const cornerZone = (R, v) => {
+    if (v <= 0 || v >= R.v.length - 1) return 0;
+    const ux = R.P[v * 3] - R.P[v * 3 - 3], uz = R.P[v * 3 + 2] - R.P[v * 3 - 1], wx = R.P[v * 3 + 3] - R.P[v * 3], wz = R.P[v * 3 + 5] - R.P[v * 3 + 2];
+    const c = (ux * wx + uz * wz) / ((Math.hypot(ux, uz) * Math.hypot(wx, wz)) || 1), th = Math.acos(clamp(c, -1, 1));
+    return th < 0.2 ? 0 : Math.max(R.hl[v], R.hr[v]) * Math.min(1.27, Math.tan(th / 2)) + 0.5;
+  };
   // yan kol ağzı: kotun kırıldığı yerlerde kesit (ana kaplamanın kenarı, köşe payının sonu, dönüş eğrisi 3–5 m arayla)
   for (const g of mouths) {
     const e = g.W[g.W.length - 1].s, at = [g.sP]; for (let s = 2; s < g.sP - 0.8; s += 2) at.push(s);
     const k = Math.max(2, Math.ceil(g.Lb / 4)); for (let q = 1; q <= k; q++) at.push(g.sP + (g.Lb * q) / k);
-    for (const s of at) if (s < e - 0.3) { const q = stationAt(g.W, s), j = q.i * 3, l = Math.hypot(q.R.P[j + 3] - q.R.P[j], q.R.P[j + 5] - q.R.P[j + 2]); if (q.t * l > 0.6 && (1 - q.t) * l > 0.6 && !q.R.x.some(([i, t]) => i === q.i && Math.abs(t / 1000 - q.t) * l < 0.6)) addX(q.R, q.i, q.t); }
+    for (const s of at) if (s < e - 0.3) { const q = stationAt(g.W, s), j = q.i * 3, l = Math.hypot(q.R.P[j + 3] - q.R.P[j], q.R.P[j + 5] - q.R.P[j + 2]); if (q.t * l > 0.6 && (1 - q.t) * l > 0.6 && (q.t * l > cornerZone(q.R, q.i) && (1 - q.t) * l > cornerZone(q.R, q.i + 1) || (inc('istasyon_kose_atlandi'), false)) && !q.R.x.some(([i, t]) => i === q.i && Math.abs(t / 1000 - q.t) * l < 0.6)) addX(q.R, q.i, q.t); }
   }
   // uygula
   for (const R of roads) {
@@ -694,6 +782,15 @@ if (!metaOnly) {
   for (const R of roads) if (R.yb) for (let i = 0; i < R.v.length; i++) R.P[i * 3 + 1] = R.yb[i];
   buildNodes();
   applyLocal(false);
+  // keskin viraj kot dengelemesi: eski köşelerdeki düzeltme, araya giren istasyonlara doğrusal
+  for (const [R, A] of bendDY) {
+    if (!R.yb) continue;
+    const n0 = A.length, M = R.map;
+    for (let i = 0; i < n0; i++) {
+      const k0 = M ? M[i] : i; R.P[k0 * 3 + 1] += A[i];
+      if (i + 1 < n0 && M) { const k1 = M[i + 1], L = Math.hypot(R.P[k1 * 3] - R.P[k0 * 3], R.P[k1 * 3 + 2] - R.P[k0 * 3 + 2]) || 1; for (let k = k0 + 1; k < k1; k++) R.P[k * 3 + 1] += A[i] + ((A[i + 1] - A[i]) * Math.hypot(R.P[k * 3] - R.P[k0 * 3], R.P[k * 3 + 2] - R.P[k0 * 3 + 2])) / L; }
+    }
+  }
   for (const g of mouths) {
     const p0 = g.W[0], done = new Set();
     for (const p of walk({ R: p0.R, i: p0.R.map ? p0.R.map[p0.i] : p0.i, d: p0.d }, g.W[g.W.length - 1].s + 0.5)) for (const v of p.next ? [p, p.next] : [p]) { const k = v.R.id * 1e5 + v.i; if (done.has(k) || !v.R.yb) continue; done.add(k); v.R.P[v.i * 3 + 1] += g.f(p.s); }
