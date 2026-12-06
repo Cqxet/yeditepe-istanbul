@@ -1,6 +1,6 @@
-# Yedi Tepe – Aşama 5 Elle Sürüş Kontrol Listesi
+# Yedi Tepe – Elle Sürüş Kontrol Listesi (Aşama 5 + Aşama 6)
 
-Bu liste **senin** (insan sürücünün) bakacağı yerler içindir. Otomatik pilotun sonuçları raporda ayrı durur (`YEDI_TEPE_ASAMA_5_RAPOR.md`, bölüm 6). Pilotun "temiz" dediği bir yer burada yine de bakılacak diye listelenmiş olabilir: pilot insan gibi sürmez, gözle görülen sorunu ölçemez.
+Bu liste **senin** (insan sürücünün) bakacağı yerler içindir. Otomatik pilotun sonuçları raporlarda ayrı durur (`YEDI_TEPE_ASAMA_5_RAPOR.md` bölüm 6, `YEDI_TEPE_ASAMA_6_RAPOR.md` bölüm 9). Pilotun "temiz" dediği bir yer burada yine de bakılacak diye listelenmiş olabilir: pilot insan gibi sürmez, gözle görülen sorunu ölçemez.
 
 ## Nasıl kullanılır
 
@@ -34,6 +34,26 @@ Bu liste **senin** (insan sürücünün) bakacağı yerler içindir. Otomatik pi
 
 Bu dosyayı bana geri verdiğinde işaretli yerleri koordinatından bulurum.
 
+## A6. Aşama 6'da değişen yerler (en öncelikli)
+
+Bu satırların hiçbiri insan tarafından sürülmedi. Not sütunundaki ölçümler otomatik pilottan ya da fizik ölçüm setinden gelir; senin hissini yerine koymaz.
+
+| # | Yer | Adres (eki) | Ne bakılacak | Sonuç | Not | İşaret |
+|---|---|---|---|---|---|---|
+| A6-1 | Levent, Hakim Sokağı yokuşu, üst uç | `?surus=levent&git=2017.1,-7945.9,0` | 50 ve 70 km/sa ile in. Tepede teker kalkıyorsa iniş artık daha sert olmalı (havada süzülme kaldırıldı). İniş "tak" diye mi, yoksa doğal mı? | [ ] | Fizik seti: en büyük kopma 0,13 m, tepede en çok 0,52 sn havada (20 m/sn) | |
+| A6-2 | Levent, Ağaoğlu / Hakim tepe noktası | `?surus=levent&git=1882,-7913` | Tepeden geç. Gövde 0,17 m kalkıyor (fizik seti); gözle sıçrama gibi görünüyor mu? | [ ] | Aşama 5'te de aynı yerde 0,17 m | |
+| A6-3 | Levent, Çil Sokağı 90° köşe | `?surus=levent&git=1572,-7786` | Köşeyi dönerken iç kenarda kaplama bitiyor, arazi 0,76 m alçakta. Araç köşede 23° yana yatıyor (yalnız görüntü). Kenar bir kot farkı gibi görünüyor mu, köşe dönülebilir mi? | [ ] | Gözlendi (zemin sorgusu) | |
+| A6-4 | 15 Temmuz, Muallim Naci Caddesi kavşağı | `?surus=15temmuz&git=4849.4,-5635.3,0` | Kavşaktan geç, Sahil Çıkmazı Sokağı'na dön. Ağızda basamak, havada duran ya da gömülen trafik aracı var mı? | [ ] | Sahil Çıkmazı ağzı artık eğimli başlangıçla v2 | |
+| A6-5 | 15 Temmuz, Muallim Naci'nin batısındaki dik yan yol (OSM 229738029) | `?surus=15temmuz&git=4849.4,-5635.3,4.7` | Bu yol veride ilk 8 m'de 3 m tırmanıyor (%36–40). Gerçekte böyle dik mi? Yokuşa çıkabiliyor musun? | [ ] | **İnsan kontrolü gerekli:** veri doğrulanamadı, ağız v1'de bırakıldı | |
+| A6-6 | 15 Temmuz, Leylekyuvası'na çıkan sokak, keskin viraj | `?surus=15temmuz&git=4064.6,-5712.3,3.14` | Virajın iç kenarından yavaş dön. Aşama 5'te 0,64 m basamak vardı; şimdi ölçümde 5 cm. | [ ] | Ölçüldü (üretici) | |
+| A6-7 | Mahmutbey, bağlantı kolu | `?surus=mahmutbey&git=-12262.3,-5634.4,0` | İki kaplamanın birleştiği çizgide araç bir an çöküyor mu? | [ ] | Pilot 113/114 → 114/114 | |
+| A6-8 | 15 Temmuz Köprüsü tabliye–viyadük birleşimi | `?surus=15temmuz&git=4900,-5400` | 70–90 km/sa ile köprüye gir ve çık. Birleşimde vuruntu ya da kamera titremesi var mı? | [ ] | | |
+| A6-9 | Sultanahmet, Torun Sokağı – Küçük Ayasofya kavşağı | `?surus=sultanahmet&git=152,10` | Kavşaktan yavaş geç. Taş yol ile asfalt birleşiminde basamak hissi var mı? | [ ] | Fizik seti: en büyük kopma 4,4 cm | |
+| A6-10 | Galata Köprüsü, Eminönü girişi | `?surus=galata&git=-353,-1510` | Köprüye gir. Girişte basamak var mı? | [ ] | | |
+| A6-11 | Galata (kapatılan 6,6 m boşluk) | `?surus=galata&git=4563.2,815.5,0` | Aşama 5'te çözülmeyen boşluk kapatıldı. Kaplamada delik görünüyor mu? | [ ] | Ölçüldü: boşluk denetiminde yok | |
+| A6-12 | Mahmutbey, v1'de kalan Y ayrımı (kot çelişkisi) | `?surus=mahmutbey&git=-12278.9,-5565.2` | İki yol üst üste biniyor (kot farkı 0,34 m). Hangi yüzeye bastığın belli mi, kenarda çıkıntı var mı? | [ ] | Dikiş prototipi bunu çözmedi (rapor bölüm 6) | |
+| A6-13 | Genel: sert fren ve dik yokuşta kalkış | Herhangi bir bölge | 100 km/sa'ten tam fren (ölçüm 48 m), %33'te kalkış (ölçüm: geri kayma yok). Gerçekçi mi? | [ ] | Fizik seti | |
+
 ## A. Aşama 5'te değişen yerler (öncelikli)
 
 | # | Yer | Adres (eki) | Ne bakılacak | Sonuç | Not | İşaret |
@@ -47,9 +67,9 @@ Bu dosyayı bana geri verdiğinde işaretli yerleri koordinatından bulurum.
 | A7 | Otoyol, ikinci kesim | `?surus=mahmutbey&git=2490.7,-23834.9,1.57` | A6 ile aynı | [ ] | | |
 | A8 | Kapatılan boşluk (U dönüşü) | `?surus=mahmutbey&git=-17095,-10414,0` | Kaplamada delik ya da üçgen boşluk var mı? | [ ] | | |
 | A9 | Kapatılan boşluk (U dönüşü) | `?surus=mahmutbey&git=-13936,-10843,0` | A8 ile aynı | [ ] | | |
-| A10 | **Çözülmeyen** 6,6 m boşluk | `?surus=galata&git=4563.2,815.5,0` | Boşluk görünüyor mu, araç içine düşüyor mu? (Çözülmedi, raporda bölüm 7.) | [ ] | | |
+| A10 | 6,6 m boşluk (Aşama 6'da kapatıldı, A6-11) | `?surus=galata&git=4563.2,815.5,0` | Boşluk görünüyor mu, araç içine düşüyor mu? (Çözülmedi, raporda bölüm 7.) | [ ] | | |
 | A12 | Levent, Güzeldere Caddesi bağlantı kolu | `?surus=levent&git=1690,-8398,4.3` | Batıya doğru 50 km/sa ile in. Kavşağa girerken basamak ya da sıçrama hissi var mı? (Zeminde iki yüzey üst üste: kol ucu 86,77, kavşak 86,50. Pilot bir koşuda takıldı, son koşuda temiz geçti.) | [ ] | | |
-| A13 | Mahmutbey, bağlantı kolu | `?surus=mahmutbey&git=-12262.3,-5634.4,0` | 0,5 m'lik kaplama boşluğu ve 0,42 m düşüş (pilot burada "yol kotu sıçraması" buldu). | [ ] | | |
+| A13 | Mahmutbey, bağlantı kolu | `?surus=mahmutbey&git=-12262.3,-5634.4,0` | 0,5 m'lik kaplama boşluğu ve 0,42 m düşüş (pilot burada "yol kotu sıçraması" buldu). Aşama 6: A6-7. | [ ] | | |
 | A14 | 15 Temmuz, Muallim Naci Caddesi kavşağı | `?surus=15temmuz&git=4860,-5660,0` | Caddeden kavşağa doğru 50 km/sa ile geç, sonra Sahil Çıkmazı Sokağı'na ve batıdaki dik yan yola dön. Kaplamada basamak, havalanma ya da havada duran trafik aracı var mı? (Kavşak v1'de; bu gece trafik araçları burada zeminin 0,6 m üstünde ölçüldü.) | [ ] | | |
 | A15 | 15 Temmuz, Leylekyuvası Sokağı'na çıkan sokak, viraj | `?surus=15temmuz&git=4067,-5690,3.14` | Yokuştan viraja doğru in, virajın iç kenarından yavaş dön. Virajda 0,6 m'lik basamak hissi var mı? (Pilot 3,5 m/sn ile bastı.) | [ ] | | |
 | A11 | Genel: yeni süspansiyon | Herhangi bir bölge | Kaldırım kenarına çıkış, hız kesici, sert fren ve dik yokuşta kalkış. Gövde fazla mı sallanıyor, sert mi? | [ ] | | |
