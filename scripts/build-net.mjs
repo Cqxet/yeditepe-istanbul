@@ -977,6 +977,9 @@ if (!metaOnly) {
     }
     return false;
   };
+  // nokta R'den başka bir yolun kaplamasında mı (sınıf, yön, sıra fark etmez; kot farkı 1 m'den az)
+  const atAll = segGrid((R, i) => R.k <= 3 && !(R.hid && R.hid[i]));
+  const covered = (R, x, y, z) => { const c = atAll(x, z); for (let q = 0; q < c.length; q += 2) { const Q = c[q], s = c[q + 1]; if (Q === R) continue; const ax = Q.P[s * 3], az = Q.P[s * 3 + 2], ex = Q.P[s * 3 + 3] - ax, ez = Q.P[s * 3 + 5] - az, e2 = ex * ex + ez * ez; if (e2 < 1e-4) continue; const t = ((x - ax) * ex + (z - az) * ez) / e2; if (t < 0 || t > 1) continue; const el = Math.sqrt(e2), o = ((x - ax) * ez - (z - az) * ex) / el, hl = Q.hl[s] + (Q.hl[s + 1] - Q.hl[s]) * t, hr = Q.hr[s] + (Q.hr[s + 1] - Q.hr[s]) * t, yy = Q.P[s * 3 + 1] + (Q.P[s * 3 + 4] - Q.P[s * 3 + 1]) * t; if (o < hl && o > -hr && Math.abs(yy - y) < 1) return true; } return false; };
   const out = [];
   for (const R of roads) {
     if (!(R.link || (R.ow && R.k <= 1)) || outside(R)) continue;
@@ -994,6 +997,20 @@ if (!metaOnly) {
       if (iL && iR) { let any = false; for (let q = 1; q < 6; q++) if (!T(L - ((L + r) * q) / 6)) any = true; if (!any) { out.push(R, i, -r, r); continue; } if (any) continue; } // iki yan da kapalı, orta açık: dokunma
       let a = iL ? L : -r, b = iL ? -r : L; // a içeride, b dışarıda
       for (let q = 0; q < 12; q++) { const m = (a + b) / 2; if (T(m)) a = m; else b = m; }
+      // kırpılan kenar komşu köşeye dek doğrusal daralır: o parçada açılan şeridi başka yol örtmüyorsa kırpılmaz (çakışma boşluktan iyidir).
+      // Taşköprü Caddesi'nin katıldığı yolda düğümden 0,25 m önceki köşe kırpılınca kenar 6,6 m boyunca daralıyor, katılan yol da bu yola göre
+      // kırpıldığı için arada kaplamasız üçgen kalıyordu
+      const old = iL ? L : -r, nw = b;
+      if (Math.abs(old - nw) > 0.3 && [i - 1, i + 1].some((j) => {
+        if (j < 0 || j >= n) return false;
+        const jx = R.P[j * 3], jz = R.P[j * 3 + 2], len = Math.hypot(jx - x, jz - z); if (len < 0.8) return false;
+        const jn = [R.N[j * 2], R.N[j * 2 + 1]], jo = iL ? R.hl[j] : -R.hr[j];
+        for (const t of [0.25, 0.5, 0.75]) {
+          const px = x + (jx - x) * t, pz = z + (jz - z) * t, nnx = nx + (jn[0] - nx) * t, nnz = nz + (jn[1] - nz) * t, eo = old + (jo - old) * t, en = nw + (jo - nw) * t, mo = (eo + en) / 2;
+          if (Math.abs(eo - en) > 0.2 && !covered(R, px + nnx * mo, y, pz + nnz * mo)) return true;
+        }
+        return false;
+      })) { inc('artik_kirpma_bosluk_atlandi'); continue; }
       if (iL) out.push(R, i, b, r); else out.push(R, i, L, -b);
     }
   }
