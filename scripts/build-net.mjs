@@ -997,22 +997,36 @@ if (!metaOnly) {
       if (iL && iR) { let any = false; for (let q = 1; q < 6; q++) if (!T(L - ((L + r) * q) / 6)) any = true; if (!any) { out.push(R, i, -r, r); continue; } if (any) continue; } // iki yan da kapalı, orta açık: dokunma
       let a = iL ? L : -r, b = iL ? -r : L; // a içeride, b dışarıda
       for (let q = 0; q < 12; q++) { const m = (a + b) / 2; if (T(m)) a = m; else b = m; }
-      // kırpılan kenar komşu köşeye dek doğrusal daralır: o parçada açılan şeridi başka yol örtmüyorsa kırpılmaz (çakışma boşluktan iyidir).
-      // Taşköprü Caddesi'nin katıldığı yolda düğümden 0,25 m önceki köşe kırpılınca kenar 6,6 m boyunca daralıyor, katılan yol da bu yola göre
-      // kırpıldığı için arada kaplamasız üçgen kalıyordu
-      const old = iL ? L : -r, nw = b;
-      if (Math.abs(old - nw) > 0.3 && [i - 1, i + 1].some((j) => {
-        if (j < 0 || j >= n) return false;
-        const jx = R.P[j * 3], jz = R.P[j * 3 + 2], len = Math.hypot(jx - x, jz - z); if (len < 0.8) return false;
-        const jn = [R.N[j * 2], R.N[j * 2 + 1]], jo = iL ? R.hl[j] : -R.hr[j];
-        for (const t of [0.25, 0.5, 0.75]) {
-          const px = x + (jx - x) * t, pz = z + (jz - z) * t, nnx = nx + (jn[0] - nx) * t, nnz = nz + (jn[1] - nz) * t, eo = old + (jo - old) * t, en = nw + (jo - nw) * t, mo = (eo + en) / 2;
-          if (Math.abs(eo - en) > 0.2 && !covered(R, px + nnx * mo, y, pz + nnz * mo)) return true;
-        }
-        return false;
-      })) { inc('artik_kirpma_bosluk_atlandi'); continue; }
+      // bindirme payı: kenar köşede komşunun kenarına değil 0,5 m içine; komşunun kenarı parça boyunca bükülürse arada şerit açılmasın
+      b = iL ? Math.min(L, b + 0.5) : Math.max(-r, b - 0.5);
       if (iL) out.push(R, i, b, r); else out.push(R, i, L, -b);
     }
+  }
+  // Kırpılan kenar komşu köşeye dek doğrusal ilerler; komşu yolun kenarı bükülürse ya da iki köşe birlikte kırpılırsa arada kaplamasız şerit
+  // kalır. Bütün kırpmalar bilindikten sonra her parçada eski ve yeni kenar arasındaki şerit taranır: başka yolun örtmediği nokta varsa
+  // parçanın iki ucundaki kırpma geri alınır (çakışma boşluktan iyidir). Taşköprü Caddesi'nin katıldığı yolda 6,6 m'lik üçgen; 1245643561'de
+  // 11 m'lik parçada 1,8 m'lik şerit
+  {
+    const nwL = new Map(); for (let q = 0; q < out.length; q += 4) { const R = out[q]; let m = nwL.get(R); if (!m) nwL.set(R, (m = new Map())); m.set(out[q + 1], q); }
+    const drop = new Set();
+    for (const [R, m] of nwL) {
+      const eL = (i) => (m.has(i) ? out[m.get(i) + 2] : R.hl[i]), eR = (i) => (m.has(i) ? out[m.get(i) + 3] : R.hr[i]);
+      for (let i = 0; i + 1 < R.v.length; i++) {
+        if (!m.has(i) && !m.has(i + 1)) continue;
+        if (R.hid && R.hid[i]) continue;
+        const x0 = R.P[i * 3], z0 = R.P[i * 3 + 2], x1 = R.P[i * 3 + 3], z1 = R.P[i * 3 + 5], y = R.P[i * 3 + 1] + (R.dy ? R.dy[i] : 0); if (Math.hypot(x1 - x0, z1 - z0) < 0.8) continue;
+        let hole = false;
+        for (const t of [0.15, 0.35, 0.5, 0.65, 0.85]) {
+          const px = x0 + (x1 - x0) * t, pz = z0 + (z1 - z0) * t, nnx = R.N[i * 2] + (R.N[i * 2 + 2] - R.N[i * 2]) * t, nnz = R.N[i * 2 + 1] + (R.N[i * 2 + 3] - R.N[i * 2 + 1]) * t;
+          const oL = R.hl[i] + (R.hl[i + 1] - R.hl[i]) * t, nL = eL(i) + (eL(i + 1) - eL(i)) * t, oR = -(R.hr[i] + (R.hr[i + 1] - R.hr[i]) * t), nR = -(eR(i) + (eR(i + 1) - eR(i)) * t);
+          for (const [o, n2] of [[oL, nL], [oR, nR]]) if (Math.abs(o - n2) > 0.2) for (const f of [0.05, 0.15, 0.3, 0.1 * Math.abs(o - n2), 0.3 * Math.abs(o - n2), 0.5 * Math.abs(o - n2), 0.8 * Math.abs(o - n2)]) { if (f >= Math.abs(o - n2)) continue; const mo = n2 + Math.sign(o - n2) * f; if (!covered(R, px + nnx * mo, y, pz + nnz * mo)) { hole = true; break; } }
+          if (hole) break;
+        }
+        if (hole) { if (m.has(i)) drop.add(m.get(i)); if (m.has(i + 1)) drop.add(m.get(i + 1)); }
+      }
+    }
+    if (process.env.ARTIK_IZ) { const [ix, iz] = process.env.ARTIK_IZ.split(',').map(Number); for (let q = 0; q < out.length; q += 4) { const R = out[q], i = out[q + 1]; if (Math.hypot(R.P[i * 3] - ix, R.P[i * 3 + 2] - iz) < 15) console.error('ARTIK', R.key + '/' + R.ri, i, R.P[i * 3].toFixed(1), R.P[i * 3 + 2].toFixed(1), 'l', R.hl[i].toFixed(2), '→', out[q + 2].toFixed(2), 'r', R.hr[i].toFixed(2), '→', out[q + 3].toFixed(2), drop.has(q) ? 'GERİ' : ''); } }
+    if (drop.size) { const keep = []; for (let q = 0; q < out.length; q += 4) if (!drop.has(q)) keep.push(out[q], out[q + 1], out[q + 2], out[q + 3]); inc('artik_kirpma_bosluk_atlandi', drop.size); out.length = 0; out.push(...keep); }
   }
   const touched = new Set();
   for (let q = 0; q < out.length; q += 4) { const R = out[q], i = out[q + 1]; (R.cl ||= new Uint8Array(R.v.length))[i] = out[q + 2] < R.hl[i] - 1e-6 && out[q + 3] < R.hr[i] - 1e-6 ? 3 : out[q + 2] < R.hl[i] - 1e-6 ? 1 : 2; R.hl[i] = out[q + 2]; R.hr[i] = out[q + 3]; R.changed = true; touched.add(R); }
