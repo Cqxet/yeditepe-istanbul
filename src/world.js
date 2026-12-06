@@ -2542,6 +2542,7 @@ export function createWorld(scene, textures, waterMat, treeKit) {
   }
   // Oyuncu aracının yönü (main.js her adımda yazar): düz giderken yanından ayrılan yokuş yola, dönerken de geride kalan yola takılmasın
   const carDir = { x: 0, z: 0 };
+  const EDGE_TOL = 0.1;
   function roadProbe(x, z, curY, out, prefer = null) {
     const arr = segHash.get(hkey(Math.floor(x / SEG_CELL), Math.floor(z / SEG_CELL)));
     cIn.s = cCap.s = cHigh.s = cPref.s = cFor.s = null; prefN = 0; latOut.clear();
@@ -2562,7 +2563,9 @@ export function createWorld(scene, textures, waterMat, treeKit) {
       let y = s.ay + (s.by - s.ay) * u, walk = false;
       const left = ex * s.dz - ez * s.dx > 0, L = s.l0 + (s.l1 - s.l0) * u, R = s.r0 + (s.r1 - s.r0) * u, lim = left ? L : R;
       if (dd < (left ? -R : -L)) { if (over < 0.05) latOut.add(s.rd); continue; } // kaplama eksenin öbür yanında başlıyor (gore'da kırpılmış bağlantı)
-      if (dd > lim) {
+      // EDGE_TOL: kenar payı (yalnız sorgu, çizim değil). Yan yana iki kaplama aradaki çizgide buluşurken köşeleri farklı yerde olduğundan arada
+      // 2–5 cm'lik yarık kalabiliyor; araç 7 m/sn'de karede 12 cm ilerlerken yarığa denk gelip alttaki araziye (0,4 m) düşüyordu (Mahmutbey, −12262; −5634)
+      if (dd > lim + EDGE_TOL) {
         if (dd > lim + SIDEWALK_W || s.k < 1 || s.k > 2 || !(s.f & (left ? 1 : 2))) { if (over < 0.05) latOut.add(s.rd); continue; }
         y += SIDEWALK_H; walk = true;
       }
