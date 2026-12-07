@@ -9,9 +9,11 @@ import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.j
 // Kaput uzunluğu (ön cam dibinden tampona): kabinli araçlarda neredeyse yok
 const NOSE = { bus: 0.25, truck: 0.35, transit: 0.95, ambulans: 0.95, vito: 1.0, doblo: 1.05 };
 
-// Gerçek iç mekân modeli (deneme): public/models/interior/<tür>.glb varsa kutu kokpit yerine o çizilir; yoksa ya da
-// yüklenemezse kutu kokpit aynen kalır. Model dosyası commit edilmez (yerel deneme).
-// İsteğe bağlı ayar dosyası public/models/interior/<tür>.json (hepsi isteğe bağlı):
+// Gerçek iç mekân modeli: kutu kokpit yerine çizilecek model sırayla aranır:
+//   1) public/models/interior/<tür>.glb (yerel deneme, commit edilmez)
+//   2) aşağıdaki INTERIOR tablosundaki model (repoda, yayında)
+// İkisi de yoksa ya da yüklenemezse kutu kokpit aynen kalır.
+// Ayar: tablodaki değerler, üstüne isteğe bağlı public/models/interior/<tür>.json (hepsi isteğe bağlı):
 //   olcek      : sayı; yoksa modelin genişliği aracın genişliğine (spec.W) oturtulur
 //   donY       : derece; modelin önü +z'ye bakmıyorsa (yoksa uzun yatay eksen z'ye çevrilir, ön/arka ayrımı için 180 verilir)
 //   kaydir     : [x, y, z] metre; oturtmadan sonra ek kaydırma (varsayılan: model ortalanır, tabanı y = 0)
@@ -19,8 +21,21 @@ const NOSE = { bus: 0.25, truck: 0.35, transit: 0.95, ambulans: 0.95, vito: 1.0,
 //   direksiyon : düğüm adı (tam ad ya da düzenli ifade); bulunursa kendi merkezi ve en ince ekseni çevresinde döner
 //   direksiyonYon: 1 ya da -1 (ters dönüyorsa)
 //   gizle      : [düzenli ifade, …]; adı uyan düğümler gizlenir (ör. içeriden görüşü kapatan opak dış cam)
-const INTERIOR = new Set(['ds3']);
 const ASSET = import.meta.env.BASE_URL + 'models/interior/';
+const INTERIOR = new Map([
+  // DS3 Racing kokpiti (sağdan direksiyonlu). scripts/build-kokpit.mjs ile işlendi:
+  //   node scripts/build-kokpit.mjs ds3_racing_cockpit.glb public/models/hq/ds3_kokpit.glb --egim Steering_Column_Assembly_RHD=-20
+  // Model metre, önü −z, tabanı y = 0. kaydir: taban araç tabanına (tavan gövde yüksekliğine) kalkar; goz: sağ koltukta
+  // sürücü gözü; direksiyonYon -1: direksiyon kutu kokpitle aynı yöne döner (tarayıcıda ölçüldü).
+  ['ds3', { url: import.meta.env.BASE_URL + 'models/hq/ds3_kokpit.glb', ayar: { olcek: 1, donY: 180, kaydir: [0, 0.13, 0], goz: [-0.37, 1.4, -0.36], direksiyon: 'Steering_Wheel_Pivot', direksiyonYon: -1 } }],
+]);
+
+// geliştirme sunucusu olmayan dosya için index.html döndürür: içerik türünden ayırt et
+async function fetchFile(url) {
+  const r = await fetch(url).catch(() => null);
+  if (!r || !r.ok || (r.headers.get('content-type') || '').includes('text/html')) return null;
+  return r;
+}
 
 export function createCockpit(playerCar) {
   const group = new THREE.Group();
@@ -153,18 +168,20 @@ export function createCockpit(playerCar) {
   const _m = new THREE.Matrix4(), _t = new THREE.Matrix4(), _r = new THREE.Matrix4();
 
   async function loadInterior(type, bust = '') {
-    const it = { durum: 'yukleniyor', kok: null, ayar: {}, hata: null };
+    const def = INTERIOR.get(type) || {};
+    const it = { durum: 'yukleniyor', kok: null, ayar: { ...(def.ayar || {}) }, hata: null, kaynak: null };
     interiors.set(type, it);
     try {
-      const r = await fetch(`${ASSET}${type}.json${bust}`).catch(() => null);
-      if (r && r.ok && (r.headers.get('content-type') || '').includes('json')) it.ayar = await r.json();
+      const r = await fetchFile(`${ASSET}${type}.json${bust}`);
+      if (r && (r.headers.get('content-type') || '').includes('json')) Object.assign(it.ayar, await r.json());
     } catch (e) { it.hata = 'ayar okunamadı: ' + e.message; }
     try {
-      const r = await fetch(`${ASSET}${type}.glb${bust}`);
-      // geliştirme sunucusu olmayan dosya için index.html döndürür: içerik türünden ayırt et
-      if (!r.ok || (r.headers.get('content-type') || '').includes('text/html')) throw new Error(`dosya yok (${ASSET}${type}.glb)`);
+      let url = `${ASSET}${type}.glb${bust}`, r = await fetchFile(url);
+      if (!r && def.url) r = await fetchFile((url = def.url));
+      if (!r) throw new Error(`dosya yok (${ASSET}${type}.glb${def.url ? ', ' + def.url : ''})`);
+      it.kaynak = url;
       // meshopt sıkıştırması çözülür (projedeki modeller gibi); Draco/KTX2 sıkıştırmalı model önce dönüştürülmeli
-      const g = await new GLTFLoader().setMeshoptDecoder(MeshoptDecoder).parseAsync(await r.arrayBuffer(), ASSET);
+      const g = await new GLTFLoader().setMeshoptDecoder(MeshoptDecoder).parseAsync(await r.arrayBuffer(), url.slice(0, url.lastIndexOf('/') + 1));
       it.kok = g.scene;
       it.kok.traverse((o) => {
         if (o.isMesh) { o.castShadow = false; o.receiveShadow = true; }
@@ -380,7 +397,7 @@ export function createCockpit(playerCar) {
     },
     status() {
       const it = interiors.get(playerCar.type);
-      return { tur: playerCar.type, destekli: INTERIOR.has(playerCar.type), durum: it?.durum ?? 'yok', hata: it?.hata ?? null, ayar: it ? { ...it.ayar } : null, goz: eye.toArray(), direksiyon: steerNode?.node.name ?? null };
+      return { tur: playerCar.type, destekli: INTERIOR.has(playerCar.type), durum: it?.durum ?? 'yok', kaynak: it?.kaynak ?? null, hata: it?.hata ?? null, ayar: it ? { ...it.ayar } : null, goz: eye.toArray(), direksiyon: steerNode?.node.name ?? null };
     },
     update(speed, steer, rpm, now) {
       const spec = playerCar.spec;
