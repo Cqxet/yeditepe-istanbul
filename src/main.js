@@ -14,6 +14,7 @@ import { createPeople } from './people.js';
 import { loadVehicles, specOf, typeOf, CATALOG } from './vehicleModels.js';
 import { createAudioSystem } from './audio.js';
 import { createUI } from './ui.js';
+import { createCrash } from './carpisma.js';
 
 // ---------- Ayarlar & Sahne ----------
 const settings = loadSettings();
@@ -75,6 +76,7 @@ const playerCar = createPlayerCar(scene, settings.vehicleStyle);
 const cockpit = createCockpit(playerCar);
 const playerChar = createPlayerCharacter(scene);
 const traffic = createTrafficSystem(scene, world);
+const crash = createCrash(world, traffic);
 const trams = createTramSystem(scene, world);
 const people = createPeople(scene, renderer);
 const cityLife = createCityLife(scene, world, people, playerChar);
@@ -630,6 +632,7 @@ function stepCar(dt) {
   const hitsAt = (x, z) => CORNERS.some(([a, b]) => {
     const px = x + fx * a + rx * b, pz = z + fz * a + rz * b;
     if (!world.hitsBuilding(px, pz, carState.y + 0.9)) return false;
+    if (crash.carAt(px, pz, carState.y) && !world.hitsBuilding(px, pz, carState.y + 0.9, true)) return false; // itilebilir araç: carpisma.js çözer
     // yola taşan bina köşesi engel sayılmaz; eşya ve park etmiş araç sayılır
     return !(onRoad && !world.hitsProp(px, pz, carState.y + 0.9) && (world.onCarriageway(px, pz, carState.y, null, 0.25, world.netV2 ? 2.6 : 4) || world.inPassage(px, pz, carState.y + 0.9)));
   });
@@ -677,15 +680,9 @@ function stepCar(dt) {
   carState.x = nx; carState.z = nz;
   carSeg = g && g.road ? g.seg : null; carSegX = nx; carSegZ = nz;
 
-  // Trafikle çarpışma
-  const hit = traffic.collide(carState.x, carState.z, carState.y, carState.heading, spec.L / 2, spec.W / 2);
-  if (hit) {
-    const px = carState.x + hit.nx * hit.pen, pz = carState.z + hit.nz * hit.pen;
-    if (!hitsAt(px, pz)) { carState.x = px; carState.z = pz; }
-    const along = fx * hit.nx + fz * hit.nz;
-    if (along * carState.speed < 0) carState.speed *= Math.abs(along) > 0.6 ? -0.15 : 0.85;
-    carState.lat *= 0.5;
-  }
+  // Araçlarla çarpışma: trafik, park etmiş ve bırakılmış araçlar (kütleli darbe, carpisma.js)
+  crash.player(carState, spec, (x, z) => hitsAt(x, z));
+  crash.step(dt);
   trams.nearCars(carState.x, carState.z, 24, (p, h, len) => {
     const dx = carState.x - p.x, dz = carState.z - p.z, sx = Math.sin(h), sz = Math.cos(h);
     const f = dx * sx + dz * sz, l = dx * sz - dz * sx;
@@ -1222,7 +1219,7 @@ renderer.setAnimationLoop(frame);
 // Geliştirme sürümünde test/inceleme kancası (üretim derlemesine girmez)
 if (import.meta.env.DEV) {
   window.__yt = {
-    THREE, scene, camera, renderer, world, post, env, G, lampMap, people, traffic, trams, cityLife, carState, footState, freeCam, settings, keys, ui,
+    THREE, scene, camera, renderer, world, post, env, G, lampMap, people, traffic, crash, trams, cityLife, carState, footState, freeCam, settings, keys, ui,
     applyTOD,
     setMode: (m) => { mode = m; },
     getMode: () => mode,

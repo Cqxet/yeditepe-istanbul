@@ -5,6 +5,7 @@ import { upgradeVehicleToAAA } from './aaaVehicle.js';
 import { upgradeHQVehicle } from './hqVehicle.js';
 import { section, laneCenter, connectLanes, mergeLane, connector, signalState, signalAxis, signalEntry, signalClock, SIGNAL_T } from './roadnet.js';
 import { G as GFX } from './gfx/materials.js';
+import { railStep, wreckStep } from './carpisma.js';
 
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 const angDiff = (a, b) => Math.atan2(Math.sin(a - b), Math.cos(a - b));
@@ -805,7 +806,7 @@ export function createTrafficSystem(scene, world) {
       const half = a.L * 0.3, r = Math.min(5, 2 + a.L * 0.4), f = smooth(a, a.s + half, r), b = smooth(a, a.s - half, r);
       a.x = (f[0] + b[0]) / 2; a.y = (f[1] + b[1]) / 2; a.z = (f[2] + b[2]) / 2;
       a.heading = Math.atan2(f[0] - b[0], f[2] - b[2]);
-      a.stuck = 0; a.bump = 0; a.wait = false; a.zone = null; a.odo = 0; a.sAt = -99; a.dg = null; a.dgT = 0;
+      a.stuck = 0; a.bump = 0; a.wait = false; a.zone = null; a.odo = 0; a.sAt = -99; a.dg = null; a.dgT = 0; a.cr = null; a.wr = null;
       if (s.rd.net) { const z = nextZone(a, 45); if (z && z.light) { const de = z.e - a.L / 2 - 0.4; if (de < 1) continue; a.speed = Math.min(a.speed, Math.sqrt(5 * de)); } } // ışığın dibinde, duramayacağı hızla doğmasın
       a.active = true;
       return true;
@@ -820,6 +821,7 @@ export function createTrafficSystem(scene, world) {
   return {
     cars,
     loose,
+    get near() { return nearList; }, // yakındaki park/bırakılmış araçlar (carpisma.js)
     seed,
     // Oyuncunun bıraktığı aracı sokağa koy
     dropCar(x, y, z, h, type, color) {
@@ -903,6 +905,7 @@ export function createTrafficSystem(scene, world) {
         pool = pool.concat(main, main);
       }
       const still = loose.filter((r) => !r.gone && Math.hypot(r.x - px, r.z - pz) < 320).map((r) => { const g = specOf(r.type); return { x: r.x, y: r.y, z: r.z, h: r.h, L: g.L, W: g.W }; });
+      for (const b of cars) if (b.active && b.wr) still.push({ x: b.x, y: b.y, z: b.z, h: b.heading, L: b.L, W: b.W });
       if (player && player.car !== false && Math.abs(player.speed) < 0.4) still.push({ x: player.x, y: player.y, z: player.z, h: player.heading, L: player.L, W: player.W });
       const first = warm < 2.5;
       warm += dt;
@@ -917,6 +920,7 @@ export function createTrafficSystem(scene, world) {
         if (!a.active) continue;
         const dP = Math.hypot(a.x - px, a.z - pz);
         if (dP > 300) { a.active = false; continue; }
+        if (a.wr) { if (!wreckStep(a, dt, world, dP, cam, cars)) a.active = false; continue; } // kaza: şeritten kopmuş serbest gövde (carpisma.js)
 
         const e = a.path[a.cur];
         // --- hedef hız ---
@@ -946,7 +950,7 @@ export function createTrafficSystem(scene, world) {
           if (lim < v) { v = Math.max(0, lim); if (gap < 3) blocked = true; }
         };
         for (const b of cars) {
-          if (b === a || !b.active) continue;
+          if (b === a || !b.active || b.wr) continue; // kaza aracı duran engel listesinde (still)
           const dx = b.x - a.x, dz = b.z - a.z;
           if (dx > 46 || dx < -46 || dz > 46 || dz < -46 || dx * fx + dz * fz < -6) continue;
           const q0 = queueAt;
@@ -1098,8 +1102,10 @@ export function createTrafficSystem(scene, world) {
         const nx = (f[0] + b[0]) / 2, ny = (f[1] + b[1]) / 2, nz = (f[2] + b[2]) / 2;
         const hd = Math.atan2(f[0] - b[0], f[2] - b[2]);
         a.x = nx; a.y = ny; a.z = nz;
+        if (a.cr) a.heading -= a.cr.oh; // çarpışma yön sapması şerit yönünden ayrı tutulur
         a.heading += clamp(angDiff(hd, a.heading) * Math.min(1, dt * 9), -2.8 * dt, 2.8 * dt);
         a.pitch = -Math.atan2(f[1] - b[1], half * 2);
+        if (a.cr) railStep(a, dt); // çarpışma kayması (carpisma.js)
       }
 
       setHQTrafficNight(nightGlow);

@@ -229,7 +229,7 @@ export function installSurus(yt) {
   const place = (p) => { const a = p[0], b = p[3] || p[1]; Object.assign(carState, { x: a[0], y: a[1] + 0.1, z: a[2], heading: Math.atan2(b[0] - a[0], b[2] - a[2]), speed: 0, lat: 0, yaw: 0, steer: 0, vy: 0 }); yt.setMode('car'); const g = world.groundAt(a[0], a[2], a[1] + 0.3); if (g && g.road) yt.setCarSeg(g.seg); };
   T.canli = async (id, tag, saniye = 180) => {
     const G = (await gorevler(id)).filter((g) => g.tur !== 'şerit değiştirme'), R = rndOf(77), out = [], W = watcher(), t0 = performance.now(), F = [];
-    let carp = 0; const col = traffic.collide; traffic.collide = (...a) => { const h = col(...a); if (h) carp++; return h; };
+    let carp = 0; const cpl = yt.crash.player; yt.crash.player = (...a) => { const h = cpl(...a); if (h && h.car) carp++; return h; }; // oyuncu aracının trafikle temas adımı (carpisma.js)
     let lt = performance.now();
     try {
       while ((performance.now() - t0) / 1000 < saniye) {
@@ -246,7 +246,7 @@ export function installSurus(yt) {
         }
         P.stop(); yt.afterCar = null; out.push({ tur: g.tur, ad: g.ad, son, bas: g.pts[0], kalan: Math.round(P.kalan) });
       }
-    } finally { yt.afterCar = null; traffic.collide = col; }
+    } finally { yt.afterCar = null; yt.crash.player = cpl; }
     F.sort((a, b) => a - b);
     const res = { bolge: id, ...W.ozet(), surus: out.length, biten: out.filter((o) => o.son === 'bitti').length, cikan: out.filter((o) => !/bitti|süre/.test(o.son)), trafikTemasAdimi: carp, kareOrtMs: r2(F.reduce((a, b) => a + b, 0) / F.length), kareP99Ms: r2(F[Math.floor(F.length * 0.99)]), olay: W.olay, gorevler: out };
     await save(`${tag}-canli-${id}`, res);

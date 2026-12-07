@@ -207,10 +207,11 @@ export function installMapTest(yt) {
 
   // traffic çarpışması testi bozmasın; oyun döngüsü dursun
   async function session(fn) {
-    const tc = yt.traffic.collide;
+    const tc = yt.traffic.collide, cp = yt.crash.player;
     yt.traffic.collide = () => null;
+    yt.crash.player = () => null; // araç–araç çarpışması (carpisma.js) da kapalı
     yt.pauseLoop(true);
-    try { return await fn(); } finally { yt.traffic.collide = tc; yt.pauseLoop(false); }
+    try { return await fn(); } finally { yt.traffic.collide = tc; yt.crash.player = cp; yt.pauseLoop(false); }
   }
 
   const rampD = (r, s) => { const t = Math.max(0, Math.min(1, 1 - s / r.L)); return r.D * t * t * (3 - 2 * t); }; // world.js ile aynı
