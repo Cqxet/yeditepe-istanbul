@@ -21,13 +21,26 @@ const NOSE = { bus: 0.25, truck: 0.35, transit: 0.95, ambulans: 0.95, vito: 1.0,
 //   direksiyon : düğüm adı (tam ad ya da düzenli ifade); bulunursa kendi merkezi ve en ince ekseni çevresinde döner
 //   direksiyonYon: 1 ya da -1 (ters dönüyorsa)
 //   gizle      : [düzenli ifade, …]; adı uyan düğümler gizlenir (ör. içeriden görüşü kapatan opak dış cam)
+//   dis        : true ise araç içi görünümde dış gövde de çizilir (iç mekân modeli yalnız ön kabini veriyorsa arkaya ve
+//                yana bakınca boşluk kalmasın; gövdenin iç yüzü görünür). Dış model çift yüzlü malzemeli olmalı.
+//   disGizle   : [düzenli ifade, …]; dış gövdede araç içinden bakarken gizlenecek düğümler (ör. içeriden opak görünen cam)
+//   disKirp    : { dugum: düzenli ifade, kutu: [[x0, y0, z0, x1, y1, z1], …] } dış gövdenin kendi basit iç mekânı
+//                kaportayla tek parçaysa: araç içindeyken adı uyan parçaların ağırlık merkezi kutulardan birine düşen
+//                üçgenleri çizilmez (gövde ekseninde, metre). Parçanın geometrisi yalnız araç içindeyken süzülmüş kopyayla
+//                değişir; dışarıdan bakınca asıl geometri döner.
 const ASSET = import.meta.env.BASE_URL + 'models/interior/';
 const INTERIOR = new Map([
   // DS3 Racing kokpiti (sağdan direksiyonlu). scripts/build-kokpit.mjs ile işlendi:
   //   node scripts/build-kokpit.mjs ds3_racing_cockpit.glb public/models/hq/ds3_kokpit.glb --egim Steering_Column_Assembly_RHD=-20
-  // Model metre, önü −z, tabanı y = 0. kaydir: taban araç tabanına (tavan gövde yüksekliğine) kalkar; goz: sağ koltukta
-  // sürücü gözü; direksiyonYon -1: direksiyon kutu kokpitle aynı yöne döner (tarayıcıda ölçüldü).
-  ['ds3', { url: import.meta.env.BASE_URL + 'models/hq/ds3_kokpit.glb', ayar: { olcek: 1, donY: 180, kaydir: [0, 0.13, 0], goz: [-0.37, 1.4, -0.36], direksiyon: 'Steering_Wheel_Pivot', direksiyonYon: -1 } }],
+  // Model metre, önü −z, tabanı y = 0. Model yalnız ön kabini verir: dis ile dış gövde (ds3_real) de çizilir, arkaya/yana
+  // bakınca boşluk kalmaz; kokpitin kendi tavan/cam çerçevesi gizlenir (dış gövdeninkiyle çakışıyordu), dış gövdenin
+  // içeriden opak görünen camı gizlenir. goz: sağ koltukta; dış gövdenin ön cam üst kenarı 1,38 m, göz onun altında
+  // kalmalı (1,40'ta tavan kenarı camın ortasını kesiyordu). kaydir: kokpit tabanı 5 cm yukarı. direksiyonYon -1:
+  // direksiyon kutu kokpitle aynı yöne döner. Hepsi tarayıcıda ölçülerek bulundu.
+  ['ds3', { url: import.meta.env.BASE_URL + 'models/hq/ds3_kokpit.glb', ayar: { olcek: 1, donY: 180, kaydir: [0, 0.05, 0], goz: [-0.37, 1.24, -0.36], gizle: ['Cabin_Frame_And_Glass'], direksiyon: 'Steering_Wheel_Pivot', direksiyonYon: -1, dis: true, disGizle: ['glasses_glass_windows.*'],
+    // dış gövdenin (ds3_real) kendi panosu, soldan direksiyonu ve ön koltukları kaporta parçasında: araç içinde çizilmez
+    // (iki direksiyon görünüyordu). Pano kutusu 1,12 m'de biter (ön cam direkleri kesilmesin); arka koltuk bölgesi kalır.
+    disKirp: { dugum: 'chassis_pivot_(carpaint|details).*', kutu: [[-0.66, 0.35, 0.0, 0.66, 1.12, 0.95], [-0.66, 0.3, -0.8, 0.66, 1.3, 0.0]] } } }],
 ]);
 
 // geliştirme sunucusu olmayan dosya için index.html döndürür: içerik türünden ayırt et
@@ -374,12 +387,69 @@ export function createCockpit(playerCar) {
     lastDraw = -1;
   }
 
+  // Araç içinden dış gövde (ayar.dis): gövde görünür kalır, disGizle'ye uyan düğümleri (cam) gizlenir. Dış model araç
+  // değişince ya da HQ model sonradan yüklenince yenilenir: gizlenecek düğümler saniyede bir yeniden aranır (birkaç düzine
+  // düğüm). Kapanınca gizlenenler geri açılır.
+  const disGizli = new Set(), disKirpik = new Map(); // kırpılan mesh → asıl geometri
+  let disAcik = false, disArama = -1e9;
+  const icMekanin = (o) => { let p = o; while (p && p !== group) p = p.parent; return p === group; };
+  // ağırlık merkezi kutulardan birine düşen üçgenleri atılmış kopya (konumlar paylaşılır, yalnız indeks yeni)
+  function kirpGeo(o, kutu) {
+    const geo = o.geometry, pos = geo.attributes.position, n = geo.index ? geo.index.count : pos.count;
+    const m = new THREE.Matrix4().copy(playerCar.chassis.matrixWorld).invert().multiply(o.matrixWorld);
+    const a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3(), keep = [];
+    const at = (i) => (geo.index ? geo.index.getX(i) : i);
+    for (let i = 0; i < n; i += 3) {
+      const i0 = at(i), i1 = at(i + 1), i2 = at(i + 2);
+      a.fromBufferAttribute(pos, i0); b.fromBufferAttribute(pos, i1); c.fromBufferAttribute(pos, i2);
+      a.add(b).add(c).multiplyScalar(1 / 3).applyMatrix4(m);
+      if (!kutu.some((k) => a.x > k[0] && a.y > k[1] && a.z > k[2] && a.x < k[3] && a.y < k[4] && a.z < k[5])) keep.push(i0, i1, i2);
+    }
+    // öznitelikler aynı nesneler (GPU'ya yeniden yüklenmez); kopya asıl geometride saklanır, dispose edilmez (paylaşılan
+    // tamponları silerdi)
+    const g = new THREE.BufferGeometry();
+    for (const k of Object.keys(geo.attributes)) g.setAttribute(k, geo.attributes[k]);
+    g.setIndex(keep);
+    g.boundingSphere = geo.boundingSphere;
+    g.userData.kirpik = true;
+    return g;
+  }
+  function disGoster(on, desen = [], now = 0, kirp = null) {
+    if (on) {
+      playerCar.setExterior(true);
+      if (!disAcik || now - disArama > 1000) {
+        const res = desen.map((p) => new RegExp(`^(?:${p})$`, 'i'));
+        const kre = kirp ? new RegExp(`^(?:${kirp.dugum})$`, 'i') : null;
+        playerCar.chassis.updateMatrixWorld(true);
+        playerCar.chassis.traverse((o) => {
+          if (o === group || icMekanin(o)) return; // iç mekân modelinin kendi düğümü
+          if (o.visible && res.some((re) => re.test(o.name))) { o.visible = false; disGizli.add(o); }
+          if (kre && o.isMesh && !disKirpik.has(o) && !o.geometry.userData.kirpik && kre.test(o.name)) {
+            const g0 = o.geometry;
+            disKirpik.set(o, g0);
+            o.geometry = g0.userData.kirpGeo ??= kirpGeo(o, kirp.kutu);
+          }
+        });
+        disArama = now;
+      }
+      disAcik = true;
+    } else if (disAcik) {
+      for (const o of disGizli) o.visible = true;
+      disGizli.clear();
+      for (const [o, g] of disKirpik) o.geometry = g;
+      disKirpik.clear();
+      disAcik = false;
+      if (group.visible) playerCar.setExterior(false); // araç içinde kalındı (ör. dış gövdesiz araca geçildi)
+    }
+  }
+
   return {
     group,
     // kamera için sürücü göz konumu (gövdenin yerel ekseninde)
     eye,
     setActive(on) {
       group.visible = on;
+      if (!on) disGoster(false);
     },
     // geliştirme: iç mekân modelini ve ayarını diskten yeniden oku (önbelleği atlar)
     reload() {
@@ -404,6 +474,8 @@ export function createCockpit(playerCar) {
       if (!spec) return;
       const key = `${playerCar.type}|${spec.L}`;
       if (key !== built) { build(playerCar.type, spec); built = key; }
+      const it = interiors.get(playerCar.type);
+      disGoster(Boolean(it && it.durum === 'hazir' && it.ayar?.dis), it?.ayar?.disGizle, now, it?.ayar?.disKirp);
       if (playerCar.color != null) paintMat.color.setHex(playerCar.color);
       if (wheel) wheel.rotation.z += (-steer * 2.4 - wheel.rotation.z) * 0.35;
       if (steerNode) {
