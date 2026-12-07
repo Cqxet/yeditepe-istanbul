@@ -734,6 +734,40 @@ export function createWorld(scene, textures, waterMat, treeKit) {
     asp.extra('r');
     const white = C(0xe9e6dc), yellow = C(0xd8b24a);
     const sk = (x, z) => localH(d, x, z);
+    // tramvay hattı (karo ve 40 m çevresi; bütün ağdan, karo sınırında kesilmesin): korkuluk ve kaldırım tramvayın geçtiği yere çizilmez
+    const tramSegs = [];
+    for (const q of lines.lines) if (q.kind === 7) for (let k = 3; k < q.p.length; k += 3) {
+      const ax = q.p[k - 3] / 10, az = q.p[k - 1] / 10, bx = q.p[k] / 10, bz = q.p[k + 2] / 10;
+      if (Math.max(ax, bx) < d.ox - 40 || Math.min(ax, bx) > d.ox + TILE + 40 || Math.max(az, bz) < d.oz - 40 || Math.min(az, bz) > d.oz + TILE + 40) continue;
+      tramSegs.push([ax, q.p[k - 2] / 10, az, bx, q.p[k + 1] / 10, bz]);
+    }
+    // noktanın en yakın tramvay eksenine uzaklığı (yön gözetmeksizin)
+    const tramDist = (x, z, y) => {
+      let best = Infinity;
+      for (const [ax, ay, az, bx, by, bz] of tramSegs) {
+        const dx = bx - ax, dz = bz - az, t = clamp(((x - ax) * dx + (z - az) * dz) / (dx * dx + dz * dz || 1), 0, 1);
+        if (Math.abs(ay + (by - ay) * t - y) < 4) best = Math.min(best, Math.hypot(x - ax - dx * t, z - az - dz * t));
+      }
+      return best;
+    };
+    const nearTram = (x, z, y, R) => tramSegs.some(([ax, ay, az, bx, by, bz]) => {
+      const dx = bx - ax, dz = bz - az, t = clamp(((x - ax) * dx + (z - az) * dz) / (dx * dx + dz * dz || 1), 0, 1);
+      return Math.hypot(x - ax - dx * t, z - az - dz * t) < R && Math.abs(ay + (by - ay) * t - y) < 4;
+    });
+    // (x, z) noktasından n yönünde (yola dik, dışa), yola paralel giden tramvay hattının eksenine uzaklık; yoksa Infinity
+    const tramGap = (x, z, y, nx, nz) => {
+      let best = Infinity;
+      for (const [ax, ay, az, bx, by, bz] of tramSegs) {
+        const dx = bx - ax, dz = bz - az, L = Math.hypot(dx, dz) || 1;
+        if (Math.abs((dx * nx + dz * nz) / L) > 0.4) continue; // hat yolu kesiyor (hemzemin geçit): paralel değil
+        const t = clamp(((x - ax) * dx + (z - az) * dz) / (L * L), 0, 1), px = ax + dx * t - x, pz = az + dz * t - z;
+        if (Math.abs(ay + (by - ay) * t - y) > 4) continue;
+        const along = px * nx + pz * nz; // dışa doğru uzaklık
+        if (along > -0.5 && Math.hypot(px, pz) < along + 1.5) best = Math.min(best, along);
+      }
+      return best;
+    };
+    const cRail = C(0x9aa1a8);
     const ap = { p: [], n: [], c: [], u: [], a: [], i: [] }; // rampa duvarı arkasındaki arazi şeridi
 
     // nokta, kotu yakın başka bir alçaltılmış yolun (kaldırımı dahil) içinde mi
@@ -799,8 +833,37 @@ export function createWorld(scene, textures, waterMat, treeKit) {
         if (!r.tn) for (const [bit, sg] of [[1, 1], [2, -1]]) {
           if (r.sh && r.sh[i] & bit) continue; // komşu kaplamayla ortak kenar
           const on = fl & bit;
-          const walk = on && r.k >= 1 && r.k <= 2;
           const E0 = eo(i, sg) * sg, E1 = eo(i + 1, sg) * sg; // sg yanındaki kenar uzaklığı
+          // yola paralel tramvay hattı kenara yakınsa (Galata Köprüsü'nün ortası gibi): kaldırım çizilmez (ray üstünden geçerdi),
+          // yerine araçların hatta girmesini önleyen bordür + korkuluk konur
+          let tGap = Infinity, tM = null, tN = null;
+          let tG0 = Infinity, tG1 = Infinity;
+          if (on && r.k <= 2 && tramSegs.length) {
+            const m0 = at(i, sg * E0), m1 = at(i + 1, sg * E1), q0 = at(i, sg * (E0 + 1)), q1 = at(i + 1, sg * (E1 + 1));
+            tM = mix(m0, m1, 0.5);
+            const nx = (q0[0] - m0[0] + q1[0] - m1[0]) / 2, nz = (q0[2] - m0[2] + q1[2] - m1[2]) / 2, nl = Math.hypot(nx, nz) || 1;
+            tN = [nx / nl, nz / nl];
+            tGap = tramGap(tM[0], tM[2], tM[1], tN[0], tN[1]);
+            if (tGap < Infinity) { tG0 = tramGap(m0[0], m0[2], m0[1], tN[0], tN[1]); tG1 = tramGap(m1[0], m1[2], m1[1], tN[0], tN[1]); }
+          }
+          const tramBar = tGap < SIDEWALK_W + 1.45 + 0.6;
+          const walk = on && r.k >= 1 && r.k <= 2 && !tramBar;
+          // korkuluk tramvayın gövdesine (yarı en 1,25 m) değmesin: iki uçta ayrı ölçülür; hat kaplamanın içindeyse (karışık trafik) konmaz
+          const bo0 = Math.min(0.25, Math.min(tG0, tGap + 1) - 1.65), bo1 = Math.min(0.25, Math.min(tG1, tGap + 1) - 1.65);
+          const b0 = tramBar ? at(i, sg * (E0 + bo0)) : null, b1 = tramBar ? at(i + 1, sg * (E1 + bo1)) : null;
+          const barOk = tramBar && segL > 0.3 && bo0 > -0.6 && bo1 > -0.6 && [0, 0.25, 0.5, 0.75, 1].every((u) => { const q = mix(b0, b1, u); return tramDist(q[0], q[2], q[1]) > 1.5; });
+          if (barOk) {
+            const bm = mix(b0, b1, 0.5);
+            const ux = (b1[0] - b0[0]) / segL, uz = (b1[2] - b0[2]) / segL, hu = segL / 2 + 0.02, y = Math.min(b0[1], b1[1]);
+            str.box(bm[0], bm[2], ux, uz, hu, 0.14, y - 0.05, y + 0.28, cConc); // bordür
+            for (const [y0, y1] of [[0.82, 0.92], [0.5, 0.57]]) str.box(bm[0], bm[2], ux, uz, hu, 0.03, y + y0, y + y1, cRail); // lata
+            const steps = Math.max(1, Math.round(segL / 2.5));
+            for (let q = 0; q < steps; q++) { const pm = mix(b0, b1, q / steps); str.box(pm[0], pm[2], ux, uz, 0.04, 0.04, pm[1] + 0.2, pm[1] + 0.92, cRail); } // dikme
+            const vx = -uz * 0.2, vz = ux * 0.2;
+            const poly = addPoly(d, new Float32Array([b0[0] - vx, b0[2] - vz, b1[0] - vx, b1[2] - vz, b1[0] + vx, b1[2] + vz, b0[0] + vx, b0[2] + vz]), y + 1.2);
+            poly.prop = true; // araç fiziği engel sayar (yola taşan bina istisnası buna uygulanmaz)
+            (d.tbar || (d.tbar = [])).push([b0[0], b0[2], b1[0], b1[2], y]); // denetim için (src/dev)
+          }
           let edge0 = E0, edge1 = E1;
           let h0 = 0, h1 = 0;
           if (walk) {
@@ -827,7 +890,10 @@ export function createWorld(scene, textures, waterMat, treeKit) {
           if (r.br) {
             // tabliye yanağı + korkuluk
             const d0 = [e0[0], e0[1] - 1.15, e0[2]], d1 = [e1[0], e1[1] - 1.15, e1[2]];
-            if (on || r.k >= 3) {
+            // kenarın dışı başka bir taşıt yolunun şeridiyse (köprüde yan yana iki kaplama) korkuluk ve yanak çizilmez: yolun içinde kalırdı
+            const o0 = at(i, sg * (edge0 + 0.6), 0), o1 = at(i + 1, sg * (edge1 + 0.6), 0), om = mix(o0, o1, 0.5);
+            const shared = [o0, om, o1].filter((p) => onCarriageway(p[0], p[2], p[1], null, 0.1)).length >= 2 || tramBar || [e0, mix(e0, e1, 0.5), e1].some((p) => nearTram(p[0], p[2], p[1], 2.2));
+            if ((on || r.k >= 3) && !shared) {
               str.quad(d0, d1, e1, e0, cConc);
               const ry = r.k <= 1 ? 0.95 : 1.05;
               if (r.k === 0) str.quad(e0, e1, [e1[0], e1[1] + ry, e1[2]], [e0[0], e0[1] + ry, e0[2]], cConcD);
@@ -2248,7 +2314,7 @@ export function createWorld(scene, textures, waterMat, treeKit) {
     flattenPads(d);
     d.strB = new Buf(false); d.sideB = new Buf();
     d.sideB.extra('r'); // kaldırım: (yol boyunca m, bordürden uzaklık m, 1, yol sınıfı); diğer yüzeyler 0
-    d.segs = []; d.cells = []; d.pcells = []; d.decks = []; d.trams = []; d.bl = []; d.roads = []; d.junc = []; d.jcells = [];
+    d.segs = []; d.cells = []; d.pcells = []; d.decks = []; d.trams = []; d.tbar = []; d.bl = []; d.roads = []; d.junc = []; d.jcells = [];
     const group = new THREE.Group();
     group.matrixAutoUpdate = false;
     d.group = group;
