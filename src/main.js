@@ -1230,6 +1230,7 @@ if (import.meta.env.DEV) {
     },
     travel: startFastTravel,
     step: (dt) => { if (pendingTp) { const a = getActivePos(); world.updateTiles(a.x, a.z, 30); resolveFastTravel(); } else if (pendingTunnel) { world.updateTiles(carState.x, carState.z, 30); resolveTunnel(); } else if (mode === 'car') { if (boarding) stepBoarding(dt); stepCar(dt); placeCar(dt); } else if (mode === 'foot') { if (boarding) stepBoarding(dt); else stepFoot(dt); } updateCamera(dt); },
+    kokpit: cockpit, // iç mekân modeli denemesi: __yt.kokpit.status() / reload() / tune({...})
     toggleVehicleMode, stepBoarding: (dt) => boarding && stepBoarding(dt), isBoarding: () => Boolean(boarding), playerCar, nearestEnterable,
     tunnel: () => pendingTunnel, resolveTunnel, carSeg: () => carSeg, carSpec: () => playerCar.spec || specOf('taxi'), setCarSeg: (s) => { carSeg = s; carSegX = carState.x; carSegZ = carState.z; },
     isTraveling: () => Boolean(pendingTp),

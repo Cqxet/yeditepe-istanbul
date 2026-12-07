@@ -1,4 +1,6 @@
 import * as THREE from 'three';
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
 
 // Araç içi (birinci şahıs) kokpit: dış model gizlenir, yerine aracın ölçülerinden üretilen basit bir kokpit çizilir.
 // Kokpit oyuncu aracının gövdesine (chassis) bağlıdır: yalpalama/yunuslama ile birlikte hareket eder.
@@ -6,6 +8,19 @@ import * as THREE from 'three';
 
 // Kaput uzunluğu (ön cam dibinden tampona): kabinli araçlarda neredeyse yok
 const NOSE = { bus: 0.25, truck: 0.35, transit: 0.95, ambulans: 0.95, vito: 1.0, doblo: 1.05 };
+
+// Gerçek iç mekân modeli (deneme): public/models/interior/<tür>.glb varsa kutu kokpit yerine o çizilir; yoksa ya da
+// yüklenemezse kutu kokpit aynen kalır. Model dosyası commit edilmez (yerel deneme).
+// İsteğe bağlı ayar dosyası public/models/interior/<tür>.json (hepsi isteğe bağlı):
+//   olcek      : sayı; yoksa modelin genişliği aracın genişliğine (spec.W) oturtulur
+//   donY       : derece; modelin önü +z'ye bakmıyorsa (yoksa uzun yatay eksen z'ye çevrilir, ön/arka ayrımı için 180 verilir)
+//   kaydir     : [x, y, z] metre; oturtmadan sonra ek kaydırma (varsayılan: model ortalanır, tabanı y = 0)
+//   goz        : [x, y, z] metre; sürücü gözü (yoksa kutu kokpitin göz noktası)
+//   direksiyon : düğüm adı (tam ad ya da düzenli ifade); bulunursa kendi merkezi ve en ince ekseni çevresinde döner
+//   direksiyonYon: 1 ya da -1 (ters dönüyorsa)
+//   gizle      : [düzenli ifade, …]; adı uyan düğümler gizlenir (ör. içeriden görüşü kapatan opak dış cam)
+const INTERIOR = new Set(['ds3']);
+const ASSET = import.meta.env.BASE_URL + 'models/interior/';
 
 export function createCockpit(playerCar) {
   const group = new THREE.Group();
@@ -131,8 +146,102 @@ export function createCockpit(playerCar) {
     return m;
   };
 
+  // ---------- gerçek iç mekân modeli ----------
+  // tür → { durum: 'yukleniyor' | 'hazir' | 'yok', kok, ayar, hata }
+  const interiors = new Map();
+  let steerNode = null; // { node, base: Matrix4, c: Vector3, axis: Vector3, yon }
+  const _m = new THREE.Matrix4(), _t = new THREE.Matrix4(), _r = new THREE.Matrix4();
+
+  async function loadInterior(type, bust = '') {
+    const it = { durum: 'yukleniyor', kok: null, ayar: {}, hata: null };
+    interiors.set(type, it);
+    try {
+      const r = await fetch(`${ASSET}${type}.json${bust}`).catch(() => null);
+      if (r && r.ok && (r.headers.get('content-type') || '').includes('json')) it.ayar = await r.json();
+    } catch (e) { it.hata = 'ayar okunamadı: ' + e.message; }
+    try {
+      const r = await fetch(`${ASSET}${type}.glb${bust}`);
+      // geliştirme sunucusu olmayan dosya için index.html döndürür: içerik türünden ayırt et
+      if (!r.ok || (r.headers.get('content-type') || '').includes('text/html')) throw new Error(`dosya yok (${ASSET}${type}.glb)`);
+      // meshopt sıkıştırması çözülür (projedeki modeller gibi); Draco/KTX2 sıkıştırmalı model önce dönüştürülmeli
+      const g = await new GLTFLoader().setMeshoptDecoder(MeshoptDecoder).parseAsync(await r.arrayBuffer(), ASSET);
+      it.kok = g.scene;
+      it.kok.traverse((o) => {
+        if (o.isMesh) { o.castShadow = false; o.receiveShadow = true; }
+        o.updateMatrix(); o.userData.m0 = o.matrix.clone(); // direksiyon her kurulumda bu ilk duruştan döndürülür
+      });
+      it.durum = 'hazir';
+    } catch (e) {
+      it.durum = 'yok'; // dosya yok ya da bozuk: kutu kokpit kalır
+      it.hata = (it.hata ? it.hata + '; ' : '') + 'model yüklenemedi: ' + (e.message || e);
+    }
+    if (interiors.get(type) === it) built = ''; // bir sonraki karede yeniden kur
+    return it;
+  }
+
+  // modeli gövdenin yerel eksenine oturt: yön, ölçek, merkez; sonra ayar dosyasındaki kaydırma
+  function placeInterior(it, spec) {
+    const A = it.ayar || {}, root = it.kok;
+    root.position.set(0, 0, 0); root.rotation.set(0, 0, 0); root.scale.set(1, 1, 1);
+    root.updateMatrixWorld(true);
+    let b = new THREE.Box3().setFromObject(root);
+    let rotY = A.donY != null ? THREE.MathUtils.degToRad(A.donY) : b.max.x - b.min.x > b.max.z - b.min.z ? Math.PI / 2 : 0;
+    root.rotation.y = rotY;
+    root.updateMatrixWorld(true);
+    b = new THREE.Box3().setFromObject(root);
+    const s = A.olcek ?? (spec.W / Math.max(1e-3, b.max.x - b.min.x));
+    root.scale.setScalar(s);
+    root.updateMatrixWorld(true);
+    b = new THREE.Box3().setFromObject(root);
+    const k = A.kaydir || [0, 0, 0];
+    root.position.set(-(b.min.x + b.max.x) / 2 + k[0], -b.min.y + k[1], -(b.min.z + b.max.z) / 2 + k[2]);
+    const hide = (A.gizle || []).map((p) => new RegExp(p, 'i'));
+    root.traverse((o) => { if (o !== root) o.visible = !hide.some((re) => re.test(o.name)); });
+    group.add(root);
+
+    // direksiyon: düğümün kendi ekseninde geometrisinin merkezi ve en ince ekseni (direksiyon bir disktir)
+    steerNode = null;
+    if (A.direksiyon) {
+      const re = new RegExp(`^(?:${A.direksiyon})$`, 'i');
+      let node = null;
+      root.traverse((o) => { if (!node && re.test(o.name)) node = o; });
+      if (node) {
+        node.userData.m0.decompose(node.position, node.quaternion, node.scale); // önceki kurulumdan kalan dönüşü sıfırla
+        root.updateMatrixWorld(true);
+        const inv = new THREE.Matrix4().copy(node.matrixWorld).invert(), nb = new THREE.Box3(), gb = new THREE.Box3();
+        node.traverse((o) => { if (o.isMesh) { o.geometry.computeBoundingBox(); gb.copy(o.geometry.boundingBox).applyMatrix4(_m.multiplyMatrices(inv, o.matrixWorld)); nb.union(gb); } });
+        if (!nb.isEmpty()) {
+          const c = nb.getCenter(new THREE.Vector3()), e = nb.getSize(new THREE.Vector3());
+          const axis = e.x <= e.y && e.x <= e.z ? new THREE.Vector3(1, 0, 0) : e.y <= e.z ? new THREE.Vector3(0, 1, 0) : new THREE.Vector3(0, 0, 1);
+          steerNode = { node, base: node.userData.m0, c, axis, yon: A.direksiyonYon === -1 ? -1 : 1, aci: 0 };
+        }
+      }
+      if (!steerNode) it.hata = (it.hata ? it.hata + '; ' : '') + `direksiyon düğümü bulunamadı: ${A.direksiyon}`;
+    }
+  }
+
+  // kutu kokpitin ölçüleri (iç mekân modelinde de varsayılan göz noktası buradan gelir)
+  function layout(type, spec) {
+    const { L, W, H } = spec;
+    const tall = H >= 1.8;
+    const nose = NOSE[type] ?? (tall ? 1.25 : 1.35);
+    const shieldZ = L / 2 - nose;
+    const eyeY = tall ? Math.min(H - 0.42, 2.3) : H - 0.27;
+    return { tall, nose, shieldZ, eyeY, eyeZ: shieldZ - 0.95, seatX: W * 0.2 };
+  }
+
   function build(type, spec) {
     for (const c of [...group.children]) { group.remove(c); c.geometry?.dispose(); }
+    wheel = null; steerNode = null;
+    const it = INTERIOR.has(type) ? interiors.get(type) : null;
+    if (INTERIOR.has(type) && !it) loadInterior(type);
+    if (it && it.durum === 'hazir') {
+      placeInterior(it, spec);
+      const Lo = layout(type, spec), g = it.ayar?.goz;
+      if (g) eye.set(g[0], g[1], g[2]); else eye.set(Lo.seatX, Lo.eyeY, Lo.eyeZ);
+      lastDraw = -1;
+      return;
+    }
     const { L, W, H } = spec;
     const tall = H >= 1.8;
     const nose = NOSE[type] ?? (tall ? 1.25 : 1.35);
@@ -255,6 +364,24 @@ export function createCockpit(playerCar) {
     setActive(on) {
       group.visible = on;
     },
+    // geliştirme: iç mekân modelini ve ayarını diskten yeniden oku (önbelleği atlar)
+    reload() {
+      const t = playerCar.type;
+      if (!INTERIOR.has(t)) return Promise.resolve(null);
+      return loadInterior(t, `?t=${Date.now()}`).then((it) => ({ durum: it.durum, hata: it.hata }));
+    },
+    // geliştirme: ayarı dosyaya yazmadan dene (ör. { goz: [0.37, 1.18, -0.2], donY: 180 }); kalıcı olması için .json'a yazılır
+    tune(ayar) {
+      const it = interiors.get(playerCar.type);
+      if (!it || it.durum !== 'hazir') return 'iç mekân modeli yüklü değil';
+      Object.assign(it.ayar, ayar);
+      built = '';
+      return { ...it.ayar };
+    },
+    status() {
+      const it = interiors.get(playerCar.type);
+      return { tur: playerCar.type, destekli: INTERIOR.has(playerCar.type), durum: it?.durum ?? 'yok', hata: it?.hata ?? null, ayar: it ? { ...it.ayar } : null, goz: eye.toArray(), direksiyon: steerNode?.node.name ?? null };
+    },
     update(speed, steer, rpm, now) {
       const spec = playerCar.spec;
       if (!spec) return;
@@ -262,6 +389,13 @@ export function createCockpit(playerCar) {
       if (key !== built) { build(playerCar.type, spec); built = key; }
       if (playerCar.color != null) paintMat.color.setHex(playerCar.color);
       if (wheel) wheel.rotation.z += (-steer * 2.4 - wheel.rotation.z) * 0.35;
+      if (steerNode) {
+        // düğüm matrisi = taban × T(c) × R(eksen, açı) × T(−c): direksiyon kendi merkezinde döner
+        const S = steerNode;
+        S.aci += (-steer * 2.4 * S.yon - S.aci) * 0.35;
+        _m.copy(S.base).multiply(_t.makeTranslation(S.c.x, S.c.y, S.c.z)).multiply(_r.makeRotationAxis(S.axis, S.aci)).multiply(_t.makeTranslation(-S.c.x, -S.c.y, -S.c.z));
+        _m.decompose(S.node.position, S.node.quaternion, S.node.scale);
+      }
       if (lastDraw >= 0) tripMeters += Math.abs(speed) * Math.min(0.2, Math.max(0, (now - lastDraw) / 1000));
       if (now - lastDraw > 100) {
         const kmh = Math.abs(speed) * 3.6;

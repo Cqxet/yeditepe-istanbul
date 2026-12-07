@@ -15,3 +15,6 @@ yt-settings.json
 
 
 public/tiles-ghsl/
+
+# iç mekân modeli denemesi (yerel, commit edilmez)
+public/models/interior/
