@@ -7,6 +7,7 @@ import { vehicleGeometries } from './vehicles.js';
 import { createFarCity } from './farCity.js';
 import { createSquareKit, fillOpenAreas, themeAt, SQUARE_ZONES, zoneAt } from './squares.js';
 import { G, facadeMaterial, roadMaterial, lineMaterial, shoulderMaterial, signalLensMaterial, paverMaterial, terrainMaterial, roofMaterial, masonryMaterial } from './gfx/materials.js';
+import { META, isLink, roadsHash, applyNet, section, saneLanes, unpackJunc, parseTurns, T_LEFT, T_RIGHT, T_THROUGH, T_SLIGHT_L, T_SLIGHT_R, signalEntry, signalAxis, signalShift } from './roadnet.js';
 
 const TILE = 500;
 const SEG_CELL = 16;
@@ -66,17 +67,44 @@ function inPoly(x, z, p) {
 }
 
 // ---------- Geometri biriktirici ----------
-class Buf {
-  constructor(uv = true) { this.p = []; this.n = []; this.u = uv ? [] : null; this.c = []; this.i = []; this.f = null; this.fv = null; this.r = null; this.rv = null; }
-  v(x, y, z, nx, ny, nz, u, w, c) {
-    this.p.push(x, y, z);
-    this.n.push(nx, ny, nz);
-    if (this.u) this.u.push(u, w);
-    this.c.push(c.r, c.g, c.b);
-    if (this.f) this.f.push(this.fv[0], this.fv[1], this.fv[2], this.fv[3]);
-    if (this.r) this.r.push(this.rv[0], this.rv[1], this.rv[2], this.rv[3]);
-    return this.p.length / 3 - 1;
+// Büyüyen türlü dizi. Karo kurarken her köşe sıradan diziye push ediliyor, sonra Float32'ye çevriliyordu: çöp toplamanın ve
+// kurma süresinin büyük kısmıydı. Depo, ağ kurulunca havuza döner ve sonraki karoda yeniden kullanılır.
+const POOL = { f: [], i: [] };
+class Vec {
+  constructor(k) { this.k = k; this.a = POOL[k].pop() || (k === 'f' ? new Float32Array(3072) : new Uint32Array(1536)); this.length = 0; }
+  need(n) { // n eleman daha sığsın
+    const L = this.length + n;
+    if (L <= this.a.length) return;
+    const b = new this.a.constructor(Math.max(L, this.a.length * 2));
+    b.set(this.a.subarray(0, this.length));
+    this.a = b;
   }
+  push(...v) { this.need(v.length); for (const q of v) this.a[this.length++] = q; }
+  take(T = this.a.constructor) { // tam boy kopya; depo havuza döner
+    const o = T === this.a.constructor ? this.a.slice(0, this.length) : new T(this.a.subarray(0, this.length));
+    if (POOL[this.k].length < 24) POOL[this.k].push(this.a);
+    this.a = null;
+    return o;
+  }
+}
+class Buf {
+  constructor(uv = true) { this.p = new Vec('f'); this.n = new Vec('f'); this.u = uv ? new Vec('f') : null; this.c = new Vec('f'); this.i = new Vec('i'); this.f = null; this.fv = null; this.r = null; this.rv = null; }
+  extra(k) { this[k] = new Vec('f'); this[k + 'v'] = [0, 0, 0, 0]; return this; } // köşe başına 4 ek değer: f (cephe) ya da r (yol)
+  v(x, y, z, nx, ny, nz, u, w, c) {
+    const P = this.p, N = this.n, C = this.c, j = P.length;
+    if (j + 3 > P.a.length) P.need(3);
+    if (j + 3 > N.a.length) N.need(3);
+    if (j + 3 > C.a.length) C.need(3);
+    let A = P.a; A[j] = x; A[j + 1] = y; A[j + 2] = z; P.length = j + 3;
+    A = N.a; A[j] = nx; A[j + 1] = ny; A[j + 2] = nz; N.length = j + 3;
+    A = C.a; A[j] = c.r; A[j + 1] = c.g; A[j + 2] = c.b; C.length = j + 3;
+    if (this.u) { const U = this.u, k = U.length; if (k + 2 > U.a.length) U.need(2); U.a[k] = u; U.a[k + 1] = w; U.length = k + 2; }
+    if (this.f) this.four(this.f, this.fv);
+    if (this.r) this.four(this.r, this.rv);
+    return j / 3;
+  }
+  four(V, q) { const k = V.length; if (k + 4 > V.a.length) V.need(4); const A = V.a; A[k] = q[0]; A[k + 1] = q[1]; A[k + 2] = q[2]; A[k + 3] = q[3]; V.length = k + 4; }
+  idx3(a, b, c) { const I = this.i, k = I.length; if (k + 3 > I.a.length) I.need(3); I.a[k] = a; I.a[k + 1] = b; I.a[k + 2] = c; I.length = k + 3; }
   // a,b,c,d saat yönünün tersine (dışarıdan bakınca) dörtgen; düz normal
   quad(a, b, c, d, col, uv) {
     const e1x = b[0] - a[0], e1y = b[1] - a[1], e1z = b[2] - a[2], e2x = d[0] - a[0], e2y = d[1] - a[1], e2z = d[2] - a[2];
@@ -84,12 +112,11 @@ class Buf {
     const l = Math.hypot(nx, ny, nz) || 1;
     nx /= l; ny /= l; nz /= l;
     const i = this.p.length / 3;
-    const U = uv || [a[0] / 4, a[2] / 4, b[0] / 4, b[2] / 4, c[0] / 4, c[2] / 4, d[0] / 4, d[2] / 4];
-    this.v(a[0], a[1], a[2], nx, ny, nz, U[0], U[1], col);
-    this.v(b[0], b[1], b[2], nx, ny, nz, U[2], U[3], col);
-    this.v(c[0], c[1], c[2], nx, ny, nz, U[4], U[5], col);
-    this.v(d[0], d[1], d[2], nx, ny, nz, U[6], U[7], col);
-    this.i.push(i, i + 1, i + 2, i, i + 2, i + 3);
+    this.v(a[0], a[1], a[2], nx, ny, nz, uv ? uv[0] : a[0] / 4, uv ? uv[1] : a[2] / 4, col);
+    this.v(b[0], b[1], b[2], nx, ny, nz, uv ? uv[2] : b[0] / 4, uv ? uv[3] : b[2] / 4, col);
+    this.v(c[0], c[1], c[2], nx, ny, nz, uv ? uv[4] : c[0] / 4, uv ? uv[5] : c[2] / 4, col);
+    this.v(d[0], d[1], d[2], nx, ny, nz, uv ? uv[6] : d[0] / 4, uv ? uv[7] : d[2] / 4, col);
+    this.idx3(i, i + 1, i + 2); this.idx3(i, i + 2, i + 3);
   }
   tri(a, b, c, col, uv) {
     const e1x = b[0] - a[0], e1y = b[1] - a[1], e1z = b[2] - a[2], e2x = c[0] - a[0], e2y = c[1] - a[1], e2z = c[2] - a[2];
@@ -97,11 +124,10 @@ class Buf {
     const l = Math.hypot(nx, ny, nz) || 1;
     nx /= l; ny /= l; nz /= l;
     const i = this.p.length / 3;
-    const U = uv || [a[0] / 4, a[2] / 4, b[0] / 4, b[2] / 4, c[0] / 4, c[2] / 4];
-    this.v(a[0], a[1], a[2], nx, ny, nz, U[0], U[1], col);
-    this.v(b[0], b[1], b[2], nx, ny, nz, U[2], U[3], col);
-    this.v(c[0], c[1], c[2], nx, ny, nz, U[4], U[5], col);
-    this.i.push(i, i + 1, i + 2);
+    this.v(a[0], a[1], a[2], nx, ny, nz, uv ? uv[0] : a[0] / 4, uv ? uv[1] : a[2] / 4, col);
+    this.v(b[0], b[1], b[2], nx, ny, nz, uv ? uv[2] : b[0] / 4, uv ? uv[3] : b[2] / 4, col);
+    this.v(c[0], c[1], c[2], nx, ny, nz, uv ? uv[4] : c[0] / 4, uv ? uv[5] : c[2] / 4, col);
+    this.idx3(i, i + 1, i + 2);
   }
   // eksen hizalı olmayan kutu: merkez (x,z), yarı boy hu/hv, yön (ux,uz)
   box(x, z, ux, uz, hu, hv, y0, y1, col, top = col) {
@@ -115,14 +141,14 @@ class Buf {
   }
   mesh(mat, cast = false, receive = true) {
     if (!this.i.length) return null;
-    const g = new THREE.BufferGeometry();
-    g.setAttribute('position', new THREE.Float32BufferAttribute(this.p, 3));
-    g.setAttribute('normal', new THREE.Float32BufferAttribute(this.n, 3));
-    if (this.u) g.setAttribute(this.f ? 'fuv' : 'uv', new THREE.Float32BufferAttribute(this.u, 2));
-    if (this.f) g.setAttribute('aF', new THREE.Float32BufferAttribute(this.f, 4));
-    if (this.r) g.setAttribute('aRd', new THREE.Float32BufferAttribute(this.r, 4));
-    g.setAttribute('color', new THREE.Float32BufferAttribute(this.c, 3));
-    g.setIndex(this.p.length / 3 > 65535 ? new THREE.Uint32BufferAttribute(this.i, 1) : new THREE.Uint16BufferAttribute(this.i, 1));
+    const g = new THREE.BufferGeometry(), big = this.p.length / 3 > 65535, A = (v, k) => new THREE.BufferAttribute(v.take(), k);
+    g.setAttribute('position', A(this.p, 3));
+    g.setAttribute('normal', A(this.n, 3));
+    if (this.u) g.setAttribute(this.f ? 'fuv' : 'uv', A(this.u, 2));
+    if (this.f) g.setAttribute('aF', A(this.f, 4));
+    if (this.r) g.setAttribute('aRd', A(this.r, 4));
+    g.setAttribute('color', A(this.c, 3));
+    g.setIndex(new THREE.BufferAttribute(this.i.take(big ? Uint32Array : Uint16Array), 1));
     const m = new THREE.Mesh(g, mat);
     m.castShadow = cast;
     m.userData.cast = cast;
@@ -159,6 +185,9 @@ function buildPropGeometries() {
 // Karo klasörü. Geliştirme modunda ?tiles=<klasör> ile başka bir karo seti denenebilir (ör. tiles-ghsl).
 const TILE_DIR = (import.meta.env.DEV && /^[a-z0-9-]+$/i.test(new URLSearchParams(location.search).get('tiles') || '') && new URLSearchParams(location.search).get('tiles')) || 'tiles';
 const TILE_BASE = `${import.meta.env.BASE_URL}${TILE_DIR}/`;
+// Yol ağı v2 (public/tiles/net, src/roadnet.js). false: oyun yalnız eski yol verisini okur. Geliştirmede ?net=0 aynı işi yapar.
+const KEEP_ARRAYS = import.meta.env.DEV && new URLSearchParams(location.search).get('dizi') === '1'; // test: çizilen geometriyi okuyan testler (mapTest.walls)
+const NET_V2 = !(import.meta.env.DEV && new URLSearchParams(location.search).get('net') === '0');
 
 // ---- GHSL yükseklik düzeltmesi (0.9d) ----
 // Binaların ~%93'ünün yüksekliği tahmin. scripts/ghsl-factors.py her 100 m kare için bir oran üretir (ghsl.bin):
@@ -202,6 +231,10 @@ export function createWorld(scene, textures, waterMat, treeKit) {
   const over = () => performance.now() > sliceEnd;
   let warmR = null, warmCam = null, asyncWarm = false; // açılışta (yükleme ekranı arkasında) beklemeden derlenir // yeni karonun gölgelendiricilerini göstermeden önce derlemek için (main.js setWarmup)
   const segHash = new Map();
+  const netTiles = new Set(); // v2 kaydı olan karolar
+  const sigs = new Map(); // ışıklı kavşak kimliği → [program, eksen°]
+  const juncs = new Map(), juncHash = new Map(), juncSegs = new Map(); // v2 kavşak poligonları: kimlik → kavşak; hücre → [kavşak]; kimlik → içindeki yol parçaları
+  let roadVer = 0; // yol parçası eklendi / silindi
   const polyHash = new Map();
   const navNodes = new Map();
   const takenParked = new Set();
@@ -423,7 +456,7 @@ export function createWorld(scene, textures, waterMat, treeKit) {
 
   // ---------- Yollar ----------
   function addSegHash(seg) {
-    const pad = seg.hw + SIDEWALK_W + 0.4;
+    const pad = Math.max(seg.l0, seg.l1, seg.r0, seg.r1) + SIDEWALK_W + 0.4;
     const x0 = Math.floor((Math.min(seg.ax, seg.bx) - pad) / SEG_CELL), x1 = Math.floor((Math.max(seg.ax, seg.bx) + pad) / SEG_CELL);
     const z0 = Math.floor((Math.min(seg.az, seg.bz) - pad) / SEG_CELL), z1 = Math.floor((Math.max(seg.az, seg.bz) + pad) / SEG_CELL);
     for (let i = x0; i <= x1; i++) for (let j = z0; j <= z1; j++) {
@@ -434,7 +467,7 @@ export function createWorld(scene, textures, waterMat, treeKit) {
       seg.tile.cells.push(k);
     }
   }
-  const navKey = (x, z, y) => `${Math.round(x * 10)}_${Math.round(z * 10)}_${Math.round(y / 2)}`;
+  const navKey = (x, z, y) => ((Math.round(x * 10) + 1048576) * 2097152 + Math.round(z * 10) + 1048576) * 1024 + Math.round(y / 2) + 64; // 2^53'e sığar (±104 km, −128..1900 m)
   function navNode(x, y, z) {
     // y yuvarlama sınırına takılmasın diye komşu kovaya da bak
     for (const dy of [0, 1.2, -1.2]) { const n = navNodes.get(navKey(x, z, y + dy)); if (n && Math.abs(n.y - y) < 1) return n; }
@@ -445,26 +478,36 @@ export function createWorld(scene, textures, waterMat, treeKit) {
 
   function prepareRoads(d) {
     d.roads = [];
+    const net = d.net || null, nR = (d.r || []).length;
+    // v2'de eski kavşak diski kalkan düğümlerde yanal eğim de kalkar (poligon ve gore kotu eksene göre)
+    const keepJ = net && net.g ? new Set() : null;
+    if (keepJ) { const jd = new Set(net.jd || []); for (let q = 0; q < (d.j || []).length; q += 7) if (!jd.has(q / 7)) keepJ.add(`${d.j[q]}_${d.j[q + 2]}`); }
+    let ri = -1;
     for (const r of [...(d.r || []), ...tubeRoads(d)]) {
+      ri++;
       let n = r.p.length / 3;
       if (n < 2) continue;
       let P = new Float32Array(n * 3);
       for (let i = 0; i < n; i++) { P[i * 3] = d.ox + r.p[i * 3] / 10; P[i * 3 + 1] = r.p[i * 3 + 1] / 10; P[i * 3 + 2] = d.oz + r.p[i * 3 + 2] / 10; }
       let f = new Uint8Array(n - 1);
       for (let i = 0; i < n - 1; i++) f[i] = parseInt(r.f[i], 16) || 0;
+      // v2: istasyonlar, değişken kenarlar, kavşak/gizli parçalar (kayıt yoksa yol v1 ile aynı)
+      const M = net && ri < nR ? net.m.slice(ri * META, ri * META + META) : null;
+      const V = M && net.g && net.g[ri] ? applyNet(P, f, r.w, net.g[ri], d.ox, d.oz) : null;
+      if (V) { ({ P, f } = V); n = P.length / 3; netFlags(V, f); }
       // tünel rampası: yolu sık böl, ağza doğru alçalt (kenar duvarları ve fizik bu kotu kullanır)
       let dep = null, gmap = null;
       let lift = deckLift(r, P);
       if (ramps.length && !r.br && !r.tn && r.k <= 4) {
         const lo = lowerRamp(P, f);
-        if (lo) { ({ P, f, dep, map: gmap } = lo); n = P.length / 3; lift = null; }
+        if (lo) { ({ P, f, dep, map: gmap } = lo); n = P.length / 3; lift = null; if (V) netRemap(V, gmap, n); }
       }
       // sol-normal + gönye
       const L = new Float32Array(n * 2);
       for (let i = 0; i < n; i++) {
         let px = 0, pz = 0, qx = 0, qz = 0;
-        if (i > 0) { px = P[i * 3] - P[i * 3 - 3]; pz = P[i * 3 + 2] - P[i * 3 - 1]; } else if (r.a) { px = P[0] - (d.ox + r.a[0] / 10); pz = P[2] - (d.oz + r.a[1] / 10); }
-        if (i < n - 1) { qx = P[i * 3 + 3] - P[i * 3]; qz = P[i * 3 + 5] - P[i * 3 + 2]; } else if (r.z) { qx = d.ox + r.z[0] / 10 - P[i * 3]; qz = d.oz + r.z[1] / 10 - P[i * 3 + 2]; }
+        if (i > 0) { px = P[i * 3] - P[i * 3 - 3]; pz = P[i * 3 + 2] - P[i * 3 - 1]; } else if (V && V.a) { px = P[0] - V.a[0]; pz = P[2] - V.a[1]; } else if (r.a) { px = P[0] - (d.ox + r.a[0] / 10); pz = P[2] - (d.oz + r.a[1] / 10); }
+        if (i < n - 1) { qx = P[i * 3 + 3] - P[i * 3]; qz = P[i * 3 + 5] - P[i * 3 + 2]; } else if (V && V.z) { qx = V.z[0] - P[i * 3]; qz = V.z[1] - P[i * 3 + 2]; } else if (r.z) { qx = d.ox + r.z[0] / 10 - P[i * 3]; qz = d.oz + r.z[1] / 10 - P[i * 3 + 2]; }
         const pl = Math.hypot(px, pz), ql = Math.hypot(qx, qz);
         if (pl > 0.01) { px /= pl; pz /= pl; } else { px = qx / (ql || 1); pz = qz / (ql || 1); }
         if (ql > 0.01) { qx /= ql; qz /= ql; } else { qx = px; qz = pz; }
@@ -476,25 +519,121 @@ export function createWorld(scene, textures, waterMat, treeKit) {
       }
       // kavşak eğimi (yanal)
       const gr = new Float32Array(n * 2);
-      if (r.g) for (let q = 0; q < r.g.length; q += 3) { const gi = gmap ? gmap[r.g[q]] : r.g[q]; gr[gi * 2] = r.g[q + 1] / 1000; gr[gi * 2 + 1] = r.g[q + 2] / 1000; }
-      const road = { w: r.w, k: r.k, br: r.br || 0, ow: r.ow || 0, n: r.n || '', P, f, L, gr, dep, lift, tn: r.tn || 0 };
+      if (r.g) for (let q = 0; q < r.g.length; q += 3) { const o = r.g[q], gv = V && V.map ? V.map[o] : o, gi = gmap ? gmap[gv] : gv; if (keepJ && ri < nR && !keepJ.has(`${r.p[o * 3]}_${r.p[o * 3 + 2]}`)) continue; gr[gi * 2] = r.g[q + 1] / 1000; gr[gi * 2 + 1] = r.g[q + 2] / 1000; }
+      const road = { w: r.w, k: r.k, br: r.br || 0, ow: r.ow || 0, n: r.n || '', P, f, L, gr, dep, lift, tn: r.tn || 0, net: !!M, hl: null, hr: null, jn: null, hid: null, sh: null, gore: null, wide: null };
+      if (M) { // kimlik, katman, şerit: fizik, trafik ve çizim aynı kaydı kullanır
+        road.way = M[0]; road.cls = M[1]; road.link = isLink(M[1]); road.layer = M[2];
+        [road.nF, road.nB] = saneLanes(r.w, road.ow, r.k, M[3], M[4], road.link);
+        road.tF = M[5] ? parseTurns(net.t[M[5] - 1], road.nF) : null; road.tB = M[6] ? parseTurns(net.t[M[6] - 1], road.nB) : null;
+      }
+      if (V) for (const q of ['hl', 'hr', 'jn', 'hid', 'sh', 'gore', 'wide']) road[q] = V[q];
       d.roads.push(road);
     }
     weldRoadEnds(d.roads);
     for (const road of d.roads) {
       const { P, f } = road, n = P.length / 3, r = road;
+      // katılma / ayrılma: kolun kaplaması ana yola karışarak 2,6 m'nin altına iniyorsa bütün daralma "tap"tır (trafik incelen şeridi değil, katılma çizgisini izler)
+      let tap = null;
+      if (road.hl && r.w >= 4) {
+        const W = (i) => road.hl[i] + road.hr[i];
+        for (let i = 0; i < n; i++) if (W(i) < 2.6) {
+          tap ||= new Uint8Array(n - 1);
+          for (let q = i - 1; q >= 0 && (tap[q] = 1) && W(q) < r.w - 0.3; q--);
+          for (let q = i; q < n - 1 && (tap[q] = 1) && W(q + 1) < r.w - 0.3; q++);
+        }
+      }
       for (let i = 0; i < n - 1; i++) {
         const ax = P[i * 3], ay = P[i * 3 + 1], az = P[i * 3 + 2], bx = P[i * 3 + 3], by = P[i * 3 + 4], bz = P[i * 3 + 5];
         const len = Math.hypot(bx - ax, bz - az);
         if (len < 0.05) continue;
-        const seg = { ax, ay, az, bx, by, bz, len, dx: (bx - ax) / len, dz: (bz - az) / len, hw: r.w / 2, w: r.w, k: r.k, f: f[i], br: road.br, tn: road.tn, ow: road.ow, name: road.n, tile: d, a: null, b: null };
-        d.segs.push(seg);
-        addSegHash(seg);
+        const seg = { ax, ay, az, bx, by, bz, len, dx: (bx - ax) / len, dz: (bz - az) / len, hw: r.w / 2, w: r.w, k: r.k, f: f[i], br: road.br, tn: road.tn, ow: road.ow, name: road.n, tile: d, a: null, b: null,
+          l0: r.w / 2, l1: r.w / 2, r0: r.w / 2, r1: r.w / 2, rd: road, i, j: 0, hid: 0, tap: 0, ma: 0, mb: 0 }; // l/r: sol / sağ kenar uzaklığı (a ve b ucunda); j: kavşak poligonu, hid: ana yolun içinde kalan bağlantı parçası, tap: sıfıra inen daralma
+        if (road.hl) {
+          seg.l0 = road.hl[i]; seg.l1 = road.hl[i + 1]; seg.r0 = road.hr[i]; seg.r1 = road.hr[i + 1]; seg.hw = Math.max(0, (seg.l0 + seg.l1 + seg.r0 + seg.r1) / 4);
+          seg.j = road.jn ? road.jn[i] : 0; seg.hid = road.hid ? road.hid[i] : 0; seg.tap = tap ? tap[i] : 0;
+        }
+        if (road.net) { // uçlardaki gönye: yanal 1 m için kesit çizgisinin yol boyunca kayması. Fizik, çizilen gönyeli parçayla aynı kotu versin
+          const N = road.L, g = (q) => { const x = N[q * 2], z = N[q * 2 + 1], c = x * seg.dz - z * seg.dx; return c > 0.3 ? (x * seg.dx + z * seg.dz) / c : 0; };
+          seg.ma = g(i); seg.mb = g(i + 1);
+        }
+        seg.wm = Math.max(seg.l0, seg.l1, seg.r0, seg.r1); seg.nr = 0;
         const na = navNode(ax, ay, az), nb = navNode(bx, by, bz);
+        if (road.hl && na === nb) continue;
+        d.segs.push(seg);
+        if (!seg.hid) addSegHash(seg);
+        if (seg.j) (juncSegs.get(seg.j) || juncSegs.set(seg.j, []).get(seg.j)).push(seg);
         seg.a = na; seg.b = nb;
         na.nb.push(seg); nb.nb.push(seg);
       }
     }
+    roadVer++;
+    if (net && net.S) for (let q = 0; q < net.S.length; q += 3) sigs.set(net.S[q], [net.S[q + 1], net.S[q + 2]]);
+    if (net && net.J) for (const J0 of net.J) { const J = unpackJunc(J0); // kavşak poligonları: çizim ve fizik aynı üçgenleri kullanır
+      const n = J.p.length / 3, p = new Float32Array(n * 3);
+      let x0 = 1e9, x1 = -1e9, z0 = 1e9, z1 = -1e9;
+      for (let i = 0; i < n; i++) { const x = p[i * 3] = d.ox + J.p[i * 3] / 100, z = p[i * 3 + 2] = d.oz + J.p[i * 3 + 2] / 100; p[i * 3 + 1] = J.p[i * 3 + 1] / 100; x0 = Math.min(x0, x); x1 = Math.max(x1, x); z0 = Math.min(z0, z); z1 = Math.max(z1, z); }
+      const j = { id: J.i, k: J.k, p, t: Uint16Array.from(J.t), b: J.b, x0, x1, z0, z1, tile: d };
+      d.junc.push(j); juncs.set(j.id, j);
+      for (let a = Math.floor(x0 / SEG_CELL); a <= Math.floor(x1 / SEG_CELL); a++) for (let b = Math.floor(z0 / SEG_CELL); b <= Math.floor(z1 / SEG_CELL); b++) { const k = hkey(a, b); (juncHash.get(k) || juncHash.set(k, []).get(k)).push(j); d.jcells.push(k); }
+    }
+  }
+  // v2 parça bayrakları: kavşak içi (8) artık poligonun içidir; dışında kalan parçalar normal yoldur (çizgi açık).
+  // Poligon ve gizli parçalarda kaldırım/çizgi yok; komşu kaplamayla ortak kenarda kaldırım yok.
+  function netFlags(V, f) {
+    const n = f.length, jn = V.jn;
+    if (jn) for (let i = 0; i < n;) {
+      if (!(f[i] & 8) && !jn[i]) { i++; continue; }
+      let e = i, any = false;
+      for (; e < n && (f[e] & 8 || jn[e]); e++) if (jn[e]) any = true;
+      if (any) for (let q = i; q < e; q++) f[q] = jn[q] ? 8 : f[q] & ~8;
+      i = e;
+    }
+    for (let i = 0; i < n; i++) {
+      if (V.hid && V.hid[i]) { f[i] = 0; continue; }
+      if (!(jn && jn[i])) f[i] |= 4;
+      if (V.sh && V.sh[i]) f[i] &= ~V.sh[i];
+    }
+  }
+  // lowerRamp yolu sıklaştırdıysa v2 dizilerini yeni köşelere taşı (map: eski köşe → yeni köşe)
+  function netRemap(V, map, n) {
+    const m = map.length;
+    const vert = (a) => { const o = new Float32Array(n); for (let i = 0; i < m; i++) { const s0 = map[i], e = i + 1 < m ? map[i + 1] : s0; o[s0] = a[i]; for (let q = s0 + 1; q < e; q++) o[q] = a[i] + ((a[i + 1] - a[i]) * (q - s0)) / (e - s0); } return o; };
+    const part = (a) => { const o = new a.constructor(n - 1); for (let i = 0; i + 1 < m; i++) o.fill(a[i], map[i], map[i + 1]); return o; };
+    V.hl = vert(V.hl); V.hr = vert(V.hr);
+    for (const q of ['jn', 'hid', 'sh', 'gore', 'wide']) if (V[q]) V[q] = part(V[q]);
+  }
+  // nokta poligonun içindeyse yüzey kotu, değilse NaN. Üçgenler 3 m'lik ızgaraya dağıtılır (ilk sorguda): her sorguda hepsini taramak pahalıydı.
+  const JG = 3;
+  function juncGrid(j) {
+    const p = j.p, t = j.t, gw = Math.floor((j.x1 - j.x0) / JG) + 1, gh = Math.floor((j.z1 - j.z0) / JG) + 1, c = Array(gw * gh);
+    for (let i = 0; i < t.length; i += 3) {
+      const a = t[i] * 3, b = t[i + 1] * 3, e = t[i + 2] * 3, pad = 0.03;
+      const i0 = Math.max(0, Math.floor((Math.min(p[a], p[b], p[e]) - pad - j.x0) / JG)), i1 = Math.min(gw - 1, Math.floor((Math.max(p[a], p[b], p[e]) + pad - j.x0) / JG));
+      const k0 = Math.max(0, Math.floor((Math.min(p[a + 2], p[b + 2], p[e + 2]) - pad - j.z0) / JG)), k1 = Math.min(gh - 1, Math.floor((Math.max(p[a + 2], p[b + 2], p[e + 2]) + pad - j.z0) / JG));
+      for (let k = k0; k <= k1; k++) for (let q = i0; q <= i1; q++) (c[k * gw + q] ||= []).push(i);
+    }
+    j.gw = gw; j.gc = c;
+  }
+  function juncY(j, x, z) {
+    if (x < j.x0 || x > j.x1 || z < j.z0 || z > j.z1) return NaN;
+    if (!j.gc) juncGrid(j);
+    const L = j.gc[Math.floor((z - j.z0) / JG) * j.gw + Math.floor((x - j.x0) / JG)];
+    if (!L) return NaN;
+    const p = j.p, t = j.t;
+    for (let q = 0; q < L.length; q++) {
+      const i = L[q], a = t[i] * 3, b = t[i + 1] * 3, c = t[i + 2] * 3, ax = p[a], az = p[a + 2], e1 = p[b] - ax, f1 = p[b + 2] - az, e2 = p[c] - ax, f2 = p[c + 2] - az, det = e1 * f2 - f1 * e2;
+      const u = ((x - ax) * f2 - (z - az) * e2) / det, v = (e1 * (z - az) - f1 * (x - ax)) / det;
+      if (u >= -1e-4 && v >= -1e-4 && u + v <= 1.0002) return p[a + 1] + (p[b + 1] - p[a + 1]) * u + (p[c + 1] - p[a + 1]) * v;
+    }
+    return NaN;
+  }
+  function juncSegAt(id, x, z) { // poligon içinde: ekseni en yakın yol parçası
+    let best = null, bd = 1e18;
+    for (const s of juncSegs.get(id) || []) {
+      const t = clamp((x - s.ax) * s.dx + (z - s.az) * s.dz, 0, s.len), ex = x - s.ax - s.dx * t, ez = z - s.az - s.dz * t, dd = ex * ex + ez * ez;
+      if (dd < bd) { bd = dd; best = s; }
+    }
+    return best;
   }
 
   // Asma köprü tabliyesi: OSM kotu kule dibinde çöküyordu, model kirişi yolun üstüne çıkıyordu.
@@ -560,7 +699,7 @@ export function createWorld(scene, textures, waterMat, treeKit) {
   // yolda havada duran bir levha gibi görünür. Yatayda 0,6 m içindeki uçlar ortak kota çekilir, fark 20 m'ye yayılır.
   function weldRoadEnds(roads) {
     const ends = [];
-    for (const r of roads) { const n = r.P.length / 3; if (r.k <= 2) ends.push([r, 0], [r, n - 1]); }
+    for (const r of roads) { const n = r.P.length / 3; if (r.k <= 2) for (const e of [0, n - 1]) { const q = e ? n - 2 : 0; if (!((r.jn && r.jn[q]) || (r.hid && r.hid[q]))) ends.push([r, e]); } }
     const shift = new Map();
     for (const e of ends) {
       const [r, ie] = e, x = r.P[ie * 3], y = r.P[ie * 3 + 1], z = r.P[ie * 3 + 2];
@@ -590,11 +729,45 @@ export function createWorld(scene, textures, waterMat, treeKit) {
 
   function* buildRoads(d) {
     const asp = new Buf(), cob = new Buf(), side = d.sideB, line = new Buf(false), str = d.strB;
-    d.shB = new Buf(false); d.shB.r = []; d.shB.rv = [0, 0, 0, 0];
+    d.shB = new Buf(false).extra('r');
     // asfalt köşe verisi aRd: (yol boyunca m, yanal m (+ sol), yarı genişlik, şerit sayısı + 0,5 tek yön); kavşak dolgusu 0
-    asp.r = []; asp.rv = [0, 0, 0, 0];
+    asp.extra('r');
     const white = C(0xe9e6dc), yellow = C(0xd8b24a);
     const sk = (x, z) => localH(d, x, z);
+    // tramvay hattı (karo ve 40 m çevresi; bütün ağdan, karo sınırında kesilmesin): korkuluk ve kaldırım tramvayın geçtiği yere çizilmez
+    const tramSegs = [];
+    for (const q of lines.lines) if (q.kind === 7) for (let k = 3; k < q.p.length; k += 3) {
+      const ax = q.p[k - 3] / 10, az = q.p[k - 1] / 10, bx = q.p[k] / 10, bz = q.p[k + 2] / 10;
+      if (Math.max(ax, bx) < d.ox - 40 || Math.min(ax, bx) > d.ox + TILE + 40 || Math.max(az, bz) < d.oz - 40 || Math.min(az, bz) > d.oz + TILE + 40) continue;
+      tramSegs.push([ax, q.p[k - 2] / 10, az, bx, q.p[k + 1] / 10, bz]);
+    }
+    // noktanın en yakın tramvay eksenine uzaklığı (yön gözetmeksizin)
+    const tramDist = (x, z, y) => {
+      let best = Infinity;
+      for (const [ax, ay, az, bx, by, bz] of tramSegs) {
+        const dx = bx - ax, dz = bz - az, t = clamp(((x - ax) * dx + (z - az) * dz) / (dx * dx + dz * dz || 1), 0, 1);
+        if (Math.abs(ay + (by - ay) * t - y) < 4) best = Math.min(best, Math.hypot(x - ax - dx * t, z - az - dz * t));
+      }
+      return best;
+    };
+    const nearTram = (x, z, y, R) => tramSegs.some(([ax, ay, az, bx, by, bz]) => {
+      const dx = bx - ax, dz = bz - az, t = clamp(((x - ax) * dx + (z - az) * dz) / (dx * dx + dz * dz || 1), 0, 1);
+      return Math.hypot(x - ax - dx * t, z - az - dz * t) < R && Math.abs(ay + (by - ay) * t - y) < 4;
+    });
+    // (x, z) noktasından n yönünde (yola dik, dışa), yola paralel giden tramvay hattının eksenine uzaklık; yoksa Infinity
+    const tramGap = (x, z, y, nx, nz) => {
+      let best = Infinity;
+      for (const [ax, ay, az, bx, by, bz] of tramSegs) {
+        const dx = bx - ax, dz = bz - az, L = Math.hypot(dx, dz) || 1;
+        if (Math.abs((dx * nx + dz * nz) / L) > 0.4) continue; // hat yolu kesiyor (hemzemin geçit): paralel değil
+        const t = clamp(((x - ax) * dx + (z - az) * dz) / (L * L), 0, 1), px = ax + dx * t - x, pz = az + dz * t - z;
+        if (Math.abs(ay + (by - ay) * t - y) > 4) continue;
+        const along = px * nx + pz * nz; // dışa doğru uzaklık
+        if (along > -0.5 && Math.hypot(px, pz) < along + 1.5) best = Math.min(best, along);
+      }
+      return best;
+    };
+    const cRail = C(0x9aa1a8);
     const ap = { p: [], n: [], c: [], u: [], a: [], i: [] }; // rampa duvarı arkasındaki arazi şeridi
 
     // nokta, kotu yakın başka bir alçaltılmış yolun (kaldırımı dahil) içinde mi
@@ -614,6 +787,8 @@ export function createWorld(scene, textures, waterMat, treeKit) {
     for (const r of d.roads) {
       if ((++rc & 3) === 0 && over()) yield;
       const { P, L, f, gr } = r, n = P.length / 3, hw = r.w / 2;
+      const HL = r.hl, HR = r.hr, jn = r.jn, hid = r.hid, gone = (i) => (jn && jn[i]) || (hid && hid[i]); // gone: yüzeyi başka bir kaplama çizer
+      const eo = (i, sg) => (HL ? (sg > 0 ? HL[i] : -HR[i]) : sg * hw); // kenar uzaklığı (+ sol)
       const cobble = r.k >= 3;
       const buf = cobble ? cob : asp, S = cobble ? 5 : 7;
       const col = ROAD_TINT[r.k].clone();
@@ -638,13 +813,13 @@ export function createWorld(scene, textures, waterMat, treeKit) {
       for (let i = 0; i < n; i++) {
         if (i) along += Math.hypot(P[i * 3] - P[i * 3 - 3], P[i * 3 + 2] - P[i * 3 - 1]);
         AL[i] = along;
-        const l = at(i, hw, lift), q = at(i, -hw, lift);
+        const l = at(i, eo(i, 1), lift), q = at(i, eo(i, -1), lift), vh = HL ? Math.max(0, (HL[i] + HR[i]) / 2) : hw;
         col.copy(baseCol).multiplyScalar(0.9 + 0.16 * sRand(Math.round(P[i * 3] / 9), Math.round(P[i * 3 + 2] / 9)));
-        buf.rv = [along, hw, hw, lanesR];
+        buf.rv = [along, vh, vh, lanesR];
         buf.v(l[0], l[1], l[2], 0, 1, 0, l[0] / S, l[2] / S, col);
-        buf.rv = [along, -hw, hw, lanesR];
+        buf.rv = [along, -vh, vh, lanesR];
         buf.v(q[0], q[1], q[2], 0, 1, 0, q[0] / S, q[2] / S, col);
-        if (i) { const a = base + (i - 1) * 2; buf.i.push(a, a + 1, a + 3, a, a + 3, a + 2); }
+        if (i && !gone(i - 1)) { const a = base + (i - 1) * 2; buf.i.push(a, a + 1, a + 3, a, a + 3, a + 2); }
       }
 
       const lanesTot = Math.max(1, Math.round((r.w - 0.8) / 3.3));
@@ -653,38 +828,72 @@ export function createWorld(scene, textures, waterMat, treeKit) {
         const fl = f[i];
         const segL = Math.hypot(P[i * 3 + 3] - P[i * 3], P[i * 3 + 5] - P[i * 3 + 2]);
         run += segL;
+        if (gone(i)) continue;
         // ---- kaldırım / etek / korkuluk ---- (tünel tüpünün yolunda kenarı tüp gövdesi çizer)
         if (!r.tn) for (const [bit, sg] of [[1, 1], [2, -1]]) {
+          if (r.sh && r.sh[i] & bit) continue; // komşu kaplamayla ortak kenar
           const on = fl & bit;
-          const walk = on && r.k >= 1 && r.k <= 2;
-          let edge = hw;
+          const E0 = eo(i, sg) * sg, E1 = eo(i + 1, sg) * sg; // sg yanındaki kenar uzaklığı
+          // yola paralel tramvay hattı kenara yakınsa (Galata Köprüsü'nün ortası gibi): kaldırım çizilmez (ray üstünden geçerdi),
+          // yerine araçların hatta girmesini önleyen bordür + korkuluk konur
+          let tGap = Infinity, tM = null, tN = null;
+          let tG0 = Infinity, tG1 = Infinity;
+          if (on && r.k <= 2 && tramSegs.length) {
+            const m0 = at(i, sg * E0), m1 = at(i + 1, sg * E1), q0 = at(i, sg * (E0 + 1)), q1 = at(i + 1, sg * (E1 + 1));
+            tM = mix(m0, m1, 0.5);
+            const nx = (q0[0] - m0[0] + q1[0] - m1[0]) / 2, nz = (q0[2] - m0[2] + q1[2] - m1[2]) / 2, nl = Math.hypot(nx, nz) || 1;
+            tN = [nx / nl, nz / nl];
+            tGap = tramGap(tM[0], tM[2], tM[1], tN[0], tN[1]);
+            if (tGap < Infinity) { tG0 = tramGap(m0[0], m0[2], m0[1], tN[0], tN[1]); tG1 = tramGap(m1[0], m1[2], m1[1], tN[0], tN[1]); }
+          }
+          const tramBar = tGap < SIDEWALK_W + 1.45 + 0.6;
+          const walk = on && r.k >= 1 && r.k <= 2 && !tramBar;
+          // korkuluk tramvayın gövdesine (yarı en 1,25 m) değmesin: iki uçta ayrı ölçülür; hat kaplamanın içindeyse (karışık trafik) konmaz
+          const bo0 = Math.min(0.25, Math.min(tG0, tGap + 1) - 1.65), bo1 = Math.min(0.25, Math.min(tG1, tGap + 1) - 1.65);
+          const b0 = tramBar ? at(i, sg * (E0 + bo0)) : null, b1 = tramBar ? at(i + 1, sg * (E1 + bo1)) : null;
+          const barOk = tramBar && segL > 0.3 && bo0 > -0.6 && bo1 > -0.6 && [0, 0.25, 0.5, 0.75, 1].every((u) => { const q = mix(b0, b1, u); return tramDist(q[0], q[2], q[1]) > 1.5; });
+          if (barOk) {
+            const bm = mix(b0, b1, 0.5);
+            const ux = (b1[0] - b0[0]) / segL, uz = (b1[2] - b0[2]) / segL, hu = segL / 2 + 0.02, y = Math.min(b0[1], b1[1]);
+            str.box(bm[0], bm[2], ux, uz, hu, 0.14, y - 0.05, y + 0.28, cConc); // bordür
+            for (const [y0, y1] of [[0.82, 0.92], [0.5, 0.57]]) str.box(bm[0], bm[2], ux, uz, hu, 0.03, y + y0, y + y1, cRail); // lata
+            const steps = Math.max(1, Math.round(segL / 2.5));
+            for (let q = 0; q < steps; q++) { const pm = mix(b0, b1, q / steps); str.box(pm[0], pm[2], ux, uz, 0.04, 0.04, pm[1] + 0.2, pm[1] + 0.92, cRail); } // dikme
+            const vx = -uz * 0.2, vz = ux * 0.2;
+            const poly = addPoly(d, new Float32Array([b0[0] - vx, b0[2] - vz, b1[0] - vx, b1[2] - vz, b1[0] + vx, b1[2] + vz, b0[0] + vx, b0[2] + vz]), y + 1.2);
+            poly.prop = true; // araç fiziği engel sayar (yola taşan bina istisnası buna uygulanmaz)
+            (d.tbar || (d.tbar = [])).push([b0[0], b0[2], b1[0], b1[2], y]); // denetim için (src/dev)
+          }
+          let edge0 = E0, edge1 = E1;
           let h0 = 0, h1 = 0;
           if (walk) {
             // uçlarda yola doğru alçalan rampa (basamak/çıkıntı kalmasın)
             h0 = i > 0 && f[i - 1] & bit ? SIDEWALK_H : 0.025;
             h1 = i < n - 2 && f[i + 1] & bit ? SIDEWALK_H : 0.025;
             if (h0 < 0.1 && h1 < 0.1) { if (segL < 5) h0 = h1 = 0.03; else h0 = h1 = 0.06; }
-            const a0 = at(i, sg * hw, lift - 0.02), a1 = at(i + 1, sg * hw, lift - 0.02);
-            const b0 = at(i, sg * hw, h0), b1 = at(i + 1, sg * hw, h1);
-            const c0 = at(i, sg * (hw + SIDEWALK_W), h0), c1 = at(i + 1, sg * (hw + SIDEWALK_W), h1);
+            const a0 = at(i, sg * E0, lift - 0.02), a1 = at(i + 1, sg * E1, lift - 0.02);
+            const c0 = at(i, sg * (E0 + SIDEWALK_W), h0), c1 = at(i + 1, sg * (E1 + SIDEWALK_W), h1);
             const uv = (p, q, r2, t) => [p[0] / 3, p[2] / 3, q[0] / 3, q[2] / 3, r2[0] / 3, r2[2] / 3, t[0] / 3, t[2] / 3];
             // bordür taşı (16 cm, pahlı üst kenar) ayrı beton parça; kaldırım taşı bordürün arkasından başlar
             const CW = 0.16, cc = h0 > 0.1 || h1 > 0.1 ? cCurbS : cCurb;
-            const bp0 = at(i, sg * (hw + 0.025), h0), bp1 = at(i + 1, sg * (hw + 0.025), h1);
-            const bf0 = at(i, sg * hw, h0 - 0.022), bf1 = at(i + 1, sg * hw, h1 - 0.022);
-            const k0 = at(i, sg * (hw + CW), h0), k1 = at(i + 1, sg * (hw + CW), h1);
+            const bp0 = at(i, sg * (E0 + 0.025), h0), bp1 = at(i + 1, sg * (E1 + 0.025), h1);
+            const bf0 = at(i, sg * E0, h0 - 0.022), bf1 = at(i + 1, sg * E1, h1 - 0.022);
+            const k0 = at(i, sg * (E0 + CW), h0), k1 = at(i + 1, sg * (E1 + CW), h1);
             const sv = side.p.length / 3, LW = SIDEWALK_W - CW, kc = r.k;
             if (sg > 0) { str.quad(a0, a1, bf1, bf0, cc); str.quad(bf0, bf1, bp1, bp0, cc); str.quad(k0, bp0, bp1, k1, cc); side.quad(c0, k0, k1, c1, cCurb, uv(c0, k0, k1, c1)); } else { str.quad(a1, a0, bf0, bf1, cc); str.quad(bf1, bf0, bp0, bp1, cc); str.quad(bp0, k0, k1, bp1, cc); side.quad(k0, c0, c1, k1, cCurb, uv(k0, c0, c1, k1)); }
             // kaldırım köşe verisi: yol boyunca konum ve bordürden uzaklık (taş deseni yola hizalı olsun)
             const rvs = sg > 0 ? [[AL[i], LW], [AL[i], 0], [AL[i + 1], 0], [AL[i + 1], LW]] : [[AL[i], 0], [AL[i], LW], [AL[i + 1], LW], [AL[i + 1], 0]];
-            for (let q = 0; q < 4; q++) side.r.splice((sv + q) * 4, 4, rvs[q][0], rvs[q][1], 1, kc);
-            edge = hw + SIDEWALK_W;
+            for (let q = 0; q < 4; q++) side.r.a.set([rvs[q][0], rvs[q][1], 1, kc], (sv + q) * 4);
+            edge0 = E0 + SIDEWALK_W; edge1 = E1 + SIDEWALK_W;
           }
-          const e0 = at(i, sg * edge, walk ? h0 : 0), e1 = at(i + 1, sg * edge, walk ? h1 : 0);
+          const e0 = at(i, sg * edge0, walk ? h0 : 0), e1 = at(i + 1, sg * edge1, walk ? h1 : 0);
           if (r.br) {
             // tabliye yanağı + korkuluk
             const d0 = [e0[0], e0[1] - 1.15, e0[2]], d1 = [e1[0], e1[1] - 1.15, e1[2]];
-            if (on || r.k >= 3) {
+            // kenarın dışı başka bir taşıt yolunun şeridiyse (köprüde yan yana iki kaplama) korkuluk ve yanak çizilmez: yolun içinde kalırdı
+            const o0 = at(i, sg * (edge0 + 0.6), 0), o1 = at(i + 1, sg * (edge1 + 0.6), 0), om = mix(o0, o1, 0.5);
+            const shared = [o0, om, o1].filter((p) => onCarriageway(p[0], p[2], p[1], null, 0.1)).length >= 2 || tramBar || [e0, mix(e0, e1, 0.5), e1].some((p) => nearTram(p[0], p[2], p[1], 2.2));
+            if ((on || r.k >= 3) && !shared) {
               str.quad(d0, d1, e1, e0, cConc);
               const ry = r.k <= 1 ? 0.95 : 1.05;
               if (r.k === 0) str.quad(e0, e1, [e1[0], e1[1] + ry, e1[2]], [e0[0], e0[1] + ry, e0[2]], cConcD);
@@ -699,7 +908,7 @@ export function createWorld(scene, textures, waterMat, treeKit) {
             // tünel rampası yarması: istinat duvarı (başlıklı) + üstünde arazi renginde şerit; kesilen arazi parçalarının kenarını örter
             if (r.dep && (r.dep[i] > 0.02 || r.dep[i + 1] > 0.02) && (t0 - e0[1] > 0.12 || t1 - e1[1] > 0.12)) {
               const w0 = Math.max(t0 + 0.35, e0[1] + 0.5), w1 = Math.max(t1 + 0.35, e1[1] + 0.5);
-              const o0 = at(i, sg * (edge + 0.35)), o1 = at(i + 1, sg * (edge + 0.35));
+              const o0 = at(i, sg * (edge0 + 0.35)), o1 = at(i + 1, sg * (edge1 + 0.35));
               const b0 = [e0[0], e0[1] - 0.3, e0[2]], b1 = [e1[0], e1[1] - 0.3, e1[2]], c0 = [e0[0], w0, e0[2]], c1 = [e1[0], w1, e1[2]], g0 = [o0[0], w0, o0[2]], g1 = [o1[0], w1, o1[2]];
               const s0 = [o0[0], sk(o0[0], o0[2]) - 0.2, o0[2]], s1 = [o1[0], sk(o1[0], o1[2]) - 0.2, o1[2]];
               // çatal: aynı ağza inen öteki kolun şeridine giren duvar parçası çizilmez
@@ -713,13 +922,13 @@ export function createWorld(scene, textures, waterMat, treeKit) {
                 qd(b0, b1, c1, c0, cConc); qd(c0, c1, g1, g0, cConcD); qd(g0, g1, s1, s0, cConcD);
                 q = z;
               }
-              if (open.includes(true)) apronStrip(d, ap, at(i, sg * (edge + 0.3)), at(i + 1, sg * (edge + 0.3)), at(i + 1, sg * (edge + 4.8)), at(i, sg * (edge + 4.8)), rampAt(P[i * 3], P[i * 3 + 2], 3)?.r);
+              if (open.includes(true)) apronStrip(d, ap, at(i, sg * (edge0 + 0.3)), at(i + 1, sg * (edge1 + 0.3)), at(i + 1, sg * (edge1 + 4.8)), at(i, sg * (edge0 + 4.8)), rampAt(P[i * 3], P[i * 3 + 2], 3)?.r);
               continue;
             }
             // banket: kaldırımsız asfalt yolun kenarında araziye yayılan toprak/çakıl şeridi (dış kenarı düzensiz)
             if (!walk && r.k <= 2 && !(fl & 8) && segL > 1 && e0[1] - t0 > -0.4 && e0[1] - t0 < 0.7 && e1[1] - t1 > -0.4 && e1[1] - t1 < 0.7) {
               const SW = r.k <= 1 ? 1.5 : 1.0;
-              const o0 = at(i, sg * (hw + SW), 0), o1 = at(i + 1, sg * (hw + SW), 0);
+              const o0 = at(i, sg * (E0 + SW), 0), o1 = at(i + 1, sg * (E1 + SW), 0);
               if (!onCarriageway(o0[0], o0[2], e0[1], null, -0.2) && !onCarriageway(o1[0], o1[2], e1[1], null, -0.2)) {
                 const g0 = [o0[0], sk(o0[0], o0[2]) + 0.04, o0[2]], g1 = [o1[0], sk(o1[0], o1[2]) + 0.04, o1[2]];
                 const i0 = [e0[0], e0[1] - 0.006, e0[2]], i1 = [e1[0], e1[1] - 0.006, e1[2]];
@@ -738,11 +947,12 @@ export function createWorld(scene, textures, waterMat, treeKit) {
         }
         if (r.br) {
           // alt yüz
-          const l0 = at(i, hw, -1.15), q0 = at(i, -hw, -1.15), l1 = at(i + 1, hw, -1.15), q1 = at(i + 1, -hw, -1.15);
+          const l0 = at(i, eo(i, 1), -1.15), q0 = at(i, eo(i, -1), -1.15), l1 = at(i + 1, eo(i + 1, 1), -1.15), q1 = at(i + 1, eo(i + 1, -1), -1.15);
           str.quad(l1, q1, q0, l0, cConcD);
         }
         // ---- çizgiler ----
-        if (r.k <= 2 && r.w >= 5.6 && fl & 4) {
+        if (r.net && r.k <= 2 && r.w >= 5.6 && fl & 4) laneLines(r, i, segL, at, mix, line, white, yellow);
+        if (!r.net && r.k <= 2 && r.w >= 5.6 && fl & 4) {
           if (r.ow) {
             for (let q = 1; q < lanesTot; q++) { const o = -hw + (r.w * q) / lanesTot; strip(line, i, 0.2, 0.2 + Math.min(0.55, 4 / segL), o + 0.07, o - 0.07, 0.035, white); }
           } else if (r.w >= 12) {
@@ -753,7 +963,7 @@ export function createWorld(scene, textures, waterMat, treeKit) {
           if (r.k <= 1) for (const s2 of [1, -1]) { const o = s2 * (hw - 0.35); strip(line, i, 0, 1, o + 0.07, o - 0.07, 0.035, white); }
         }
         // ---- yaya geçidi ----
-        if (r.k >= 1 && r.k <= 2 && r.w >= 6 && !r.br && fl & 4 && !(fl & 8) && segL > 5) {
+        if (!r.net && r.k >= 1 && r.k <= 2 && r.w >= 6 && !r.br && fl & 4 && !(fl & 8) && segL > 5) {
           const before = i > 0 && f[i - 1] & 8, after = i < n - 2 && f[i + 1] & 8;
           if ((before || after) && sRand(P[i * 3], P[i * 3 + 2]) > (r.k === 1 ? 0.25 : 0.7)) {
             const t0 = before ? 0.4 / segL : 1 - 3.4 / segL, t1 = before ? 3.4 / segL : 1 - 0.4 / segL;
@@ -761,7 +971,7 @@ export function createWorld(scene, textures, waterMat, treeKit) {
           }
         }
         // ---- dur çizgisi + yön okları (kavşağa giren şeritlerde; sağdan trafik: a→b yönü o < 0 tarafında) ----
-        if ((r.k <= 1 || (r.k === 2 && r.w >= 8)) && r.w >= 5.6 && !r.br && fl & 4 && !(fl & 8) && segL > 7) {
+        if (!r.net && (r.k <= 1 || (r.k === 2 && r.w >= 8)) && r.w >= 5.6 && !r.br && fl & 4 && !(fl & 8) && segL > 7) {
           const before = i > 0 && f[i - 1] & 8, after = i < n - 2 && f[i + 1] & 8;
           const pt = (t, o) => mix(at(i, o, 0.04), at(i + 1, o, 0.04), t);
           const upQ = (a, b, c, d) => { const ny = (b[2] - a[2]) * (d[0] - a[0]) - (b[0] - a[0]) * (d[2] - a[2]); if (ny >= 0) line.quad(a, b, c, d, white); else line.quad(a, d, c, b, white); };
@@ -797,8 +1007,13 @@ export function createWorld(scene, textures, waterMat, treeKit) {
       }
     }
     // kavşak dolguları
-    const j = d.j || [];
+    const j = d.j || [], jd = d.net && d.net.jd ? new Set(d.net.jd) : null;
+    if (d.net) { // v2: kavşak ağzı işaretleri ve kavşak poligonları
+      for (const r of d.roads) { if (r.net && r.k <= 2) mouthMarks(r, line, white); if ((++rc & 3) === 0 && over()) yield; }
+      for (const J of d.junc) { if ((++rc & 3) === 0 && over()) yield; junctionMesh(d, J, asp, cob, str); }
+    }
     for (let q = 0; q < j.length; q += 7) {
+      if (jd && jd.has(q / 7)) continue; // düğüm v2'de poligon ya da gore ile çözüldü
       if ((++rc & 15) === 0 && over()) yield;
       const x = d.ox + j[q] / 10, z = d.oz + j[q + 2] / 10, rad = j[q + 3] / 10, k = j[q + 4], gx = j[q + 5] / 1000, gz = j[q + 6] / 1000;
       const y = j[q + 1] / 10 - (ramps.length ? rampDepthAt(x, z, j[q + 1] / 10) : 0); // rampa üstündeki kavşak yolla birlikte iner
@@ -832,6 +1047,120 @@ export function createWorld(scene, textures, waterMat, treeKit) {
       apm.receiveShadow = true;
     }
     return [asp.mesh(asphaltMat), cob.mesh(cobbleMat), lm, shm, apm];
+  }
+
+  // ---------- v2 çizgiler ----------
+  const _s0 = [0, 0, 0, 0], _s1 = [0, 0, 0, 0], SHO = [0.8, 0.4, 0.3, 0.2]; // SHO: roadnet.js SHOULDER
+  const secAt = (r, i, si, out) => section(r.hl ? r.hl[i] : r.w / 2, r.hr ? r.hr[i] : r.w / 2, r.w, r.nF, r.nB, r.k, r.wide ? r.wide[si] : 0, r.link, 0, out);
+  function laneLines(r, i, segL, at, mix, line, white, yellow) {
+    const A = secAt(r, i, i, _s0), B = secAt(r, i + 1, i, _s1);
+    if (A[0] + A[1] < 2 || B[0] + B[1] < 2) return;
+    const st = (t0, t1, oa, ob, hw, c) => { const l0 = at(i, oa + hw, 0.035), r0 = at(i, oa - hw, 0.035), l1 = at(i + 1, ob + hw, 0.035), r1 = at(i + 1, ob - hw, 0.035); line.quad(mix(l0, l1, t0), mix(r0, r1, t0), mix(r0, r1, t1), mix(l0, l1, t1), c); };
+    const n = A[2] + A[3], sh = SHO[r.k];
+    if (n === B[2] + B[3] && A[2] === B[2]) { // şerit sayısı değişen parçada kesikli çizgi yok: katılma alanı
+      const wa = (A[0] + A[1] - 2 * sh) / n, wb = (B[0] + B[1] - 2 * sh) / n, dash = 0.2 + Math.min(0.55, 4 / segL);
+      for (let q = 1; q < n; q++) {
+        const oa = A[0] - sh - q * wa, ob = B[0] - sh - q * wb;
+        if (q !== A[3]) st(0.2, dash, oa, ob, 0.07, white);
+        else if (r.w >= 12) for (const e of [0.14, -0.14]) st(0, 1, oa + e, ob + e, 0.06, yellow);
+        else st(0.15, 0.15 + Math.min(0.6, 4.5 / segL), oa, ob, 0.07, white);
+      }
+    }
+    if (r.k > 1) return;
+    for (const sg of [1, -1]) { // kenar çizgisi: bağlantının açıldığı yerde ana yolda kesikli, bağlantıda yok
+      const bit = sg > 0 ? 1 : 2, oa = sg > 0 ? A[0] - 0.35 : -A[1] + 0.35, ob = sg > 0 ? B[0] - 0.35 : -B[1] + 0.35;
+      if (r.link && r.sh && r.sh[i] & bit && !(r.gore && r.gore[i] & bit)) continue;
+      const m = sg > 0 ? (A[0] + B[0]) / 2 : -(A[1] + B[1]) / 2, mx = (r.P[i * 3] + r.P[i * 3 + 3]) / 2 + (r.L[i * 2] + r.L[i * 2 + 2]) / 2 * (m + sg * 0.7), mz = (r.P[i * 3 + 2] + r.P[i * 3 + 5]) / 2 + (r.L[i * 2 + 1] + r.L[i * 2 + 3]) / 2 * (m + sg * 0.7);
+      if (!r.link && linkAt(r, mx, mz, r.P[i * 3 + 1])) st(0.15, 0.15 + Math.min(0.5, 2 / segL), oa, ob, 0.1, white); else st(0, 1, oa, ob, 0.07, white);
+    }
+    if (r.gore && r.gore[i]) { // gore: bağlantı şeridi ile ana yol arasındaki dolu üçgen taranır
+      const sg = r.gore[i] & 1 ? 1 : -1, ea = sg > 0 ? r.hl[i] : r.hr[i], eb = sg > 0 ? r.hl[i + 1] : r.hr[i + 1], na = sg > 0 ? A[0] : A[1], nb = sg > 0 ? B[0] : B[1];
+      if (ea - na > 0.35 && eb - nb > 0.35) {
+        const p = (t, u) => mix(at(i, sg * (na + (ea - na) * u), 0.035), at(i + 1, sg * (nb + (eb - nb) * u), 0.035), t);
+        upQuad(line, p(0.1, 0), p(0.35, 0), p(0.85, 1), p(0.6, 1), white);
+      }
+    }
+  }
+  function upQuad(b, p, q, s, t, c) { const ny = (q[2] - p[2]) * (t[0] - p[0]) - (q[0] - p[0]) * (t[2] - p[2]); if (ny >= 0) b.quad(p, q, s, t, c); else b.quad(p, t, s, q, c); }
+  function upTri(b, p, q, s, c) { const ny = (q[2] - p[2]) * (s[0] - p[0]) - (q[0] - p[0]) * (s[2] - p[2]); if (ny >= 0) b.tri(p, q, s, c); else b.tri(p, s, q, c); }
+  function linkAt(r, x, z, y) { // noktada başka bir yolun bağlantı kaplaması var mı
+    for (const s of segHash.get(hkey(Math.floor(x / SEG_CELL), Math.floor(z / SEG_CELL))) || []) {
+      if (s.rd === r || !s.rd.link || s.j) continue;
+      const t = (x - s.ax) * s.dx + (z - s.az) * s.dz;
+      if (t < 0 || t > s.len) continue;
+      const u = t / s.len, o = (x - s.ax) * s.dz - (z - s.az) * s.dx;
+      if (o < s.l0 + (s.l1 - s.l0) * u && o > -s.r0 - (s.r1 - s.r0) * u && Math.abs(s.ay + (s.by - s.ay) * u - y) < 1.5) return true;
+    }
+    return false;
+  }
+  // Kavşak ağzından dışarı doğru uzaklığa göre işaretler: yaya geçidi 0,4–3,4 m, dur çizgisi 4–4,5 m, oklar 5,8–10,2 m
+  function mouthMarks(r, line, white) {
+    if (!r.jn || r.br || r.w < 5.6) return;
+    const { P, L, jn } = r, n = P.length / 3, sec = [0, 0, 0, 0];
+    for (let m = 1; m < n - 1; m++) {
+      if (!jn[m - 1] === !jn[m]) continue;
+      const d = jn[m - 1] ? 1 : -1, S = [0]; // d: ağızdan dışarı yön
+      for (let i = m + d; i >= 0 && i < n && S[S.length - 1] < 12; i += d) { const si = d > 0 ? i - 1 : i; if (jn[si] || (r.hid && r.hid[si])) break; S.push(S[S.length - 1] + Math.hypot(P[i * 3] - P[(i - d) * 3], P[i * 3 + 2] - P[(i - d) * 3 + 2])); }
+      const free = S[S.length - 1];
+      if (free < 5) continue;
+      // pt(uzaklık, fn): fn kesitten yanal konumu verir (yol yönüne göre + sol)
+      const pt = (s, fn) => {
+        let q = 1; while (q < S.length - 1 && S[q] < s) q++;
+        const t = (s - S[q - 1]) / (S[q] - S[q - 1] || 1), i0 = m + d * (q - 1), i1 = m + d * q, si = Math.min(i0, i1);
+        const a = fn(secAt(r, i0, si, sec)), b = fn(secAt(r, i1, si, sec)), x0 = P[i0 * 3] + L[i0 * 2] * a, z0 = P[i0 * 3 + 2] + L[i0 * 2 + 1] * a;
+        return [x0 + (P[i1 * 3] + L[i1 * 2] * b - x0) * t, P[i0 * 3 + 1] + (P[i1 * 3 + 1] - P[i0 * 3 + 1]) * t + 0.04, z0 + (P[i1 * 3 + 2] + L[i1 * 2 + 1] * b - z0) * t];
+      };
+      const rect = (s0, s1, f0, f1) => upQuad(line, pt(s0, f0), pt(s0, f1), pt(s1, f1), pt(s1, f0), white);
+      if (r.k >= 1 && r.w >= 6 && sRand(P[m * 3], P[m * 3 + 2]) > (r.k === 1 ? 0.25 : 0.7)) {
+        secAt(r, m, d > 0 ? m : m - 1, sec);
+        const W = sec[0] + sec[1];
+        for (let o = 0.5; o < W - 0.6; o += 1.05) rect(0.4, 3.4, (e) => -e[1] + o, (e) => -e[1] + o + 0.55);
+      }
+      // kavşağa giren yön: d −1 ise a→b (ileri şeritler), +1 ise b→a (geri şeritler)
+      const inF = d < 0;
+      if (!(inF ? r.nF : r.nB) || !(r.k <= 1 || r.w >= 8) || free < 7) continue;
+      const cntOf = (e) => (inF ? e[2] : e[3]);
+      const lo = (e, q) => { const sh = SHO[r.k], w = (e[0] + e[1] - 2 * sh) / (e[2] + e[3]); return inF ? -e[1] + sh + q * w : e[0] - sh - q * w; }; // sürüş yönünün sağ kenarından q şerit içeride
+      rect(4, 4.5, (e) => lo(e, 0), (e) => lo(e, cntOf(e)));
+      const T = inF ? r.tF : r.tB;
+      if (free < 10.5 || (r.k > 1 && !T)) continue;
+      const cnt = cntOf(secAt(r, m, d > 0 ? m : m - 1, sec)), lf = inF ? 1 : -1; // lf: sürüş yönünün solu, yol yanalında
+      for (let q = 0; q < cnt; q++) {
+        const c = (e) => lo(e, q + 0.5), mk = T && T.length === cnt ? T[cnt - 1 - q] : T_THROUGH; // T soldan sağa, q sağdan sola
+        const sides = [mk & (T_LEFT | T_SLIGHT_L) ? lf : 0, mk & (T_RIGHT | T_SLIGHT_R) ? -lf : 0].filter(Boolean), thru = mk & T_THROUGH || !sides.length;
+        rect(thru ? 7 : 7.4, 10.2, (e) => c(e) - 0.08, (e) => c(e) + 0.08);
+        if (thru) upTri(line, pt(7.05, (e) => c(e) - 0.36), pt(7.05, (e) => c(e) + 0.36), pt(5.8, c), white);
+        for (const g of sides) {
+          const b = thru ? 8.6 : 7.4;
+          rect(b, b + 0.18, c, (e) => c(e) + g * 0.5);
+          upTri(line, pt(b - 0.3, (e) => c(e) + g * 0.45), pt(b + 0.48, (e) => c(e) + g * 0.45), pt(b + 0.09, (e) => c(e) + g * 1.05), white);
+        }
+      }
+    }
+  }
+  // Kavşak poligonu: üst yüz + etek (köprüde tabliye yanağı, korkuluk ve alt yüz). Kol ağızlarında etek yok.
+  function junctionMesh(d, J, asp, cob, str) {
+    const cobble = J.k >= 3, buf = cobble ? cob : asp, S = cobble ? 5 : 7, col = ROAD_TINT[Math.min(5, J.k)], dy = cobble ? 0 : 0.02, p = J.p, base = buf.p.length / 3;
+    if (buf.r) buf.rv = [0, 0, 0, 0];
+    for (let i = 0; i < p.length; i += 3) buf.v(p[i], p[i + 1] + dy, p[i + 2], 0, 1, 0, p[i] / S, p[i + 2] / S, col);
+    for (let i = 0; i < J.t.length; i++) buf.i.push(base + J.t[i]);
+    const br = (juncSegs.get(J.id) || []).some((s) => s.br), v = (i, o = 0) => [p[i * 3], p[i * 3 + 1] + o, p[i * 3 + 2]];
+    if (br) for (let i = 0; i < J.t.length; i += 3) str.tri(v(J.t[i], -1.15), v(J.t[i + 2], -1.15), v(J.t[i + 1], -1.15), cConcD);
+    for (const ring of J.b) for (let i = 0; i < ring.length; i++) {
+      if (ring[i] & 1) continue;
+      let e0 = v(ring[i] >> 1), e1 = v(ring[(i + 1) % ring.length] >> 1);
+      const l = Math.hypot(e1[0] - e0[0], e1[2] - e0[2]);
+      if (l < 0.02) continue;
+      const mx = (e0[0] + e1[0]) / 2, mz = (e0[2] + e1[2]) / 2;
+      let nx = (e1[2] - e0[2]) / l, nz = -(e1[0] - e0[0]) / l; // dış yön
+      const inn = juncY(J, mx + nx * 0.06, mz + nz * 0.06);
+      if (inn === inn) { [e0, e1] = [e1, e0]; nx = -nx; nz = -nz; }
+      const t0 = localH(d, e0[0], e0[2]), t1 = localH(d, e1[0], e1[2]);
+      if (br && e0[1] - t0 > 1.2) {
+        str.quad([e1[0], e1[1] - 1.15, e1[2]], [e0[0], e0[1] - 1.15, e0[2]], e0, e1, cConc);
+        if (!onCarriageway(mx + nx * 0.6, mz + nz * 0.6, e0[1], null, 0)) str.quad(e1, e0, [e0[0], e0[1] + 0.95, e0[2]], [e1[0], e1[1] + 0.95, e1[2]], cConcD);
+      } else str.quad([e1[0], Math.min(e1[1] - 0.35, t1 - 0.3), e1[2]], [e0[0], Math.min(e0[1] - 0.35, t0 - 0.3), e0[2]], e0, e1, e0[1] - t0 > 0.9 ? cStone : cConcD);
+    }
   }
 
   // Arazi renk/normal verisinden çift doğrusal örnek (karo içine sıkıştırılmış)
@@ -958,7 +1287,9 @@ export function createWorld(scene, textures, waterMat, treeKit) {
 
   // Binanın altından geçen araç yolları (geçit): ekseni poligonun içine giren k<=2 parçalar
   const PASS_H = 5;
-  function passagesOf(p, n, y, top) {
+  // list: v2'de üreticinin yazdığı geçit yolları (net.G); karoların yüklenme sırasına bağlı değildir
+  function passagesOf(p, n, y, top, list0 = null) {
+    if (list0) return passSpans(list0, p);
     let x0 = 1e9, x1 = -1e9, z0 = 1e9, z1 = -1e9;
     for (let i = 0; i < n; i++) { x0 = Math.min(x0, p[i * 2]); x1 = Math.max(x1, p[i * 2]); z0 = Math.min(z0, p[i * 2 + 1]); z1 = Math.max(z1, p[i * 2 + 1]); }
     let list = null;
@@ -969,13 +1300,19 @@ export function createWorld(scene, textures, waterMat, treeKit) {
         seen.add(s);
         const ry = (s.ay + s.by) / 2;
         if (ry < y - 4 || ry > top - 1.5) continue;
-        let t0 = 2, t1 = -1;
-        for (let q = 0; q <= 8; q++) { const t = q / 8; if (inPoly(s.ax + (s.bx - s.ax) * t, s.az + (s.bz - s.az) * t, p)) { t0 = Math.min(t0, t); t1 = Math.max(t1, t); } }
-        if (t1 < 0) continue;
-        (list ||= []).push({ s, t0: Math.max(0, t0 - 0.125), t1: Math.min(1, t1 + 0.125) });
+        (list ||= []).push(s);
       }
     }
-    return list;
+    return list && passSpans(list, p);
+  }
+  function passSpans(list, p) {
+    let out = null;
+    for (const s of list) {
+      let t0 = 2, t1 = -1;
+      for (let q = 0; q <= 8; q++) { const t = q / 8; if (inPoly(s.ax + (s.bx - s.ax) * t, s.az + (s.bz - s.az) * t, p)) { t0 = Math.min(t0, t); t1 = Math.max(t1, t); } }
+      if (t1 >= 0) (out ||= []).push({ s, t0: Math.max(0, t0 - 0.125), t1: Math.min(1, t1 + 0.125) });
+    }
+    return out;
   }
 
   // Duvarın tüpün üstüne gelen kısmı: [başlangıç, bitiş, üst kot, alt kot] açıklıkları (yoksa null). Bina eteği
@@ -997,31 +1334,48 @@ export function createWorld(scene, textures, waterMat, treeKit) {
 
   function* buildBuildings(d, out) {
     const wb = new Buf(), pas = new Buf(false);
-    wb.f = [];
+    wb.extra('f');
     d.balc = [];
     const tileR = new Buf(), flatR = new Buf(), rd = new Buf(false);
     const fd = new Buf(false), sg = new Buf(); // pilot: 3D cephe detayları ve tabelalar
     d.bl = [];
     let cnt = 0;
     const tbs = tubes.filter((t) => tubeNear(t, d, t.Wmax + 1));
+    // yol – kaldırım – bina kuralı (scripts/net/bina.mjs): kaplamaya taşan taban kırpılmış hâliyle, geçitler hazır listeyle gelir
+    const net = d.net && d.net.nb === (d.b || []).length ? d.net : null, cut = new Map(net?.B || []), gec = net ? new Map() : null;
+    for (const q of net?.G || []) {
+      const ax = d.ox + q[1] / 100, ay = q[2] / 100, az = d.oz + q[3] / 100, bx = d.ox + q[4] / 100, by = q[5] / 100, bz = d.oz + q[6] / 100, len = Math.hypot(bx - ax, bz - az) || 1;
+      (gec.get(q[0]) || gec.set(q[0], []).get(q[0])).push({ ax, ay, az, bx, by, bz, len, dx: (bx - ax) / len, dz: (bz - az) / len, hw: Math.max(q[7], q[8]) / 100 });
+    }
     for (const b of d.b || []) {
       if ((++cnt & 3) === 0 && over()) yield;
       let p = new Float32Array(b.p.length);
       for (let i = 0; i < p.length; i += 2) { p[i] = d.ox + b.p[i] / 10; p[i + 1] = d.oz + b.p[i + 1] / 10; }
-      const n = p.length / 2;
+      let n = p.length / 2;
       if (n < 3) continue;
       let mx = 0, mz = 0, ar = 0;
       for (let i = 0, j = n - 1; i < n; j = i++) { mx += p[i * 2]; mz += p[i * 2 + 1]; ar += p[j * 2] * p[i * 2 + 1] - p[i * 2] * p[j * 2 + 1]; }
       mx /= n; mz /= n;
       if (inClear(mx, mz)) continue;
+      if (cut.get(cnt - 1)?.length === 0) continue; // üretici boş taban yazdı: otoyol şeridindeki taşıt izi (bina değil)
       if (ar < 0) { // dış yüz sola baksın
         const q = new Float32Array(p.length);
         for (let i = 0; i < n; i++) { q[i * 2] = p[(n - 1 - i) * 2]; q[i * 2 + 1] = p[(n - 1 - i) * 2 + 1]; }
         p = q;
       }
+      const rev = ar < 0;
       ar = Math.abs(ar) / 2;
       const y = b.y / 10, h = ghslHeight(b.s, b.h / 10, mx, mz), top = y + h;
       const r = sRand(p[0], p[1]), r2 = sRand(p[1], p[0] + 3.3), r3 = sRand(mx, mz);
+      // biçim, renk ve stil özgün tabandan; duvar, çatı ve çarpışma kırpılmış tabandan
+      let arN = ar;
+      const ct = cut.get(cnt - 1);
+      if (ct) {
+        n = ct.length / 2; p = new Float32Array(ct.length); arN = 0;
+        for (let i = 0; i < n; i++) { const q = rev ? n - 1 - i : i; p[i * 2] = d.ox + ct[q * 2] / 100; p[i * 2 + 1] = d.oz + ct[q * 2 + 1] / 100; }
+        for (let i = 0, j = n - 1; i < n; j = i++) arN += p[j * 2] * p[i * 2 + 1] - p[i * 2] * p[j * 2 + 1];
+        arN = Math.abs(arN) / 2;
+      }
       // Karo stilini (0..4) yükseklik, taban alanı ve konuma göre 9 İstanbul mimari stiline (0..8) dağıt
       let st = b.s;
       if (st === 0) {
@@ -1047,7 +1401,7 @@ export function createWorld(scene, textures, waterMat, treeKit) {
       const colOff = Math.floor(r2 * 8);
       const seed = (Math.floor(r * 251) + 0.5) / 256;
       const balcK = Math.floor(seed * 4);
-      const pass = passagesOf(p, n, y, top);
+      const pass = passagesOf(p, n, y, top, gec ? gec.get(cnt - 1) || [] : null);
       if (pass) for (const { s: g, t0, t1 } of pass) { // geçidin yan duvarları ve tavanı
         const A = [g.ax + (g.bx - g.ax) * t0, g.ay + (g.by - g.ay) * t0, g.az + (g.bz - g.az) * t0], B = [g.ax + (g.bx - g.ax) * t1, g.ay + (g.by - g.ay) * t1, g.az + (g.bz - g.az) * t1], o = g.hw + 1.2;
         const P = (e, sd, h) => [e[0] + g.dz * o * sd, e[1] + h, e[2] - g.dx * o * sd];
@@ -1126,7 +1480,7 @@ export function createWorld(scene, textures, waterMat, treeKit) {
       const pitched = h < 30 && st !== 2 && !holes.length && r3 < pitchProb;
       const roofC = TILES_RED[Math.floor(r * TILES_RED.length)].clone().multiplyScalar(0.88 + 0.22 * r3);
       const rr = (k) => sRand(mx + k * 1.37, mz - k * 2.11); // bina başına sabit rastgele
-      const hip = pitched && hipRoof(tileR, p, n, ar, top, roofC);
+      const hip = pitched && hipRoof(tileR, p, n, arN, top, roofC);
       if (hip) pitchedRoofDetails(rd, hip, rr);
       else {
         const contour = [];
@@ -1147,7 +1501,8 @@ export function createWorld(scene, textures, waterMat, treeKit) {
         }
         if (!holes.length && n <= 40) flatRoofDetails(rd, p, n, mx, mz, ar, h, st, top, wallC, rr);
       }
-      addPoly(d, p, top);
+      const poly = addPoly(d, p, top);
+      if (pass) poly.pass = pass;
       d.bl.push(p);
     }
     if (over()) yield;
@@ -1506,20 +1861,31 @@ export function createWorld(scene, textures, waterMat, treeKit) {
   }
 
   // ---------- Sokak eşyaları ----------
+  // En yakın yol kenarına uzaklık (en çok max). Hücreler içten dışa halka halka gezilir; kalan halkalar eldekinden uzaksa biter.
+  let nrStamp = 0;
   function nearestRoadDist(x, z, max = 20) {
     let best = max;
-    const R = Math.ceil(max / SEG_CELL), cx = Math.floor(x / SEG_CELL), cz = Math.floor(z / SEG_CELL);
-    for (let a = -R; a <= R; a++) for (let b = -R; b <= R; b++) {
-      const arr = segHash.get(hkey(cx + a, cz + b));
-      if (!arr) continue;
-      for (const s of arr) {
-        const t = clamp((x - s.ax) * s.dx + (z - s.az) * s.dz, 0, s.len);
-        const dd = Math.hypot(x - s.ax - s.dx * t, z - s.az - s.dz * t) - s.hw;
-        if (dd < best) best = dd;
+    const R = Math.ceil(max / SEG_CELL), cx = Math.floor(x / SEG_CELL), cz = Math.floor(z / SEG_CELL), st = ++nrStamp;
+    const fx = x - cx * SEG_CELL, fz = z - cz * SEG_CELL, edge = Math.min(fx, fz, SEG_CELL - fx, SEG_CELL - fz);
+    for (let q = 0; q <= R; q++) {
+      if (q && (q - 1) * SEG_CELL + edge >= best) break;
+      for (let a = -q; a <= q; a++) for (let b = -q; b <= q; b += a === -q || a === q ? 1 : 2 * q || 1) {
+        const arr = segHash.get(hkey(cx + a, cz + b));
+        if (!arr) continue;
+        for (let i = 0; i < arr.length; i++) {
+          const s = arr[i];
+          if (s.nr === st) continue;
+          s.nr = st;
+          const t = clamp((x - s.ax) * s.dx + (z - s.az) * s.dz, 0, s.len), ex = x - s.ax - s.dx * t, ez = z - s.az - s.dz * t, lim = best + s.wm;
+          if (lim <= 0 || ex * ex + ez * ez >= lim * lim) continue;
+          const dd = Math.hypot(ex, ez) - s.wm;
+          if (dd < best) best = dd;
+        }
       }
     }
     return best;
   }
+  const sigShiftOf = (c, e) => { c.r = e[6] || 0; c.g = c.b = 0; }; // lamba camının çevrim kayması (signalLensMaterial)
   function instanced(geo, mat, list, colorFn, cast = true) {
     const m = new THREE.InstancedMesh(geo, mat, list.length);
     const M = new THREE.Matrix4(), q = new THREE.Quaternion(), p = new THREE.Vector3(), s = new THREE.Vector3(), up = new THREE.Vector3(0, 1, 0), c = new THREE.Color();
@@ -1543,6 +1909,18 @@ export function createWorld(scene, textures, waterMat, treeKit) {
     d.parked = [];
     const grid = new Set();
     const place = (x, z, cell) => { const k = `${cell}:${Math.floor(x / cell)}_${Math.floor(z / cell)}`; if (grid.has(k)) return false; grid.add(k); return true; };
+    // nokta, aynı yükseklikteki bir yolun ya da kavşağın kaplaması içinde mi
+    const onRoad = (x, y, z) => {
+      for (const q of segHash.get(hkey(Math.floor(x / SEG_CELL), Math.floor(z / SEG_CELL))) || []) {
+        if (q.k > 3 || q.w < 3) continue;
+        const t = (x - q.ax) * q.dx + (z - q.az) * q.dz;
+        if (t < 0 || t > q.len) continue;
+        const f = t / q.len, o = (x - q.ax) * q.dz - (z - q.az) * q.dx, yy = q.ay + (q.by - q.ay) * f;
+        if (Math.abs(yy - y) < 2 && o < q.l0 + (q.l1 - q.l0) * f + 0.15 && -o < q.r0 + (q.r1 - q.r0) * f + 0.15) return true;
+      }
+      for (const j of juncHash.get(hkey(Math.floor(x / SEG_CELL), Math.floor(z / SEG_CELL))) || []) if (Math.abs(juncY(j, x, z) - y) < 2) return true; // dışarıdaysa NaN
+      return false;
+    };
     const free = (x, z, r = 0.6) => !hitsBuilding(x, z, -99) && !hitsBuilding(x + r, z, -99) && !hitsBuilding(x - r, z, -99) && !hitsBuilding(x, z + r, -99) && !hitsBuilding(x, z - r, -99);
 
     // noktayı kapsayan tek şey aynı caddenin devamı mı (hafif kırıklıkta komşu parça)?
@@ -1575,7 +1953,7 @@ export function createWorld(scene, textures, waterMat, treeKit) {
     stage = 'donati-yol';
     for (const s of d.segs) {
       if ((++cnt & 31) === 0 && over()) yield;
-      if (s.k > 4 || s.len < 3) continue;
+      if (s.k > 4 || s.len < 3 || s.j || s.hid) continue;
       const mx = (s.ax + s.bx) / 2, mz = (s.az + s.bz) / 2, my = (s.ay + s.by) / 2;
       const rr = sRand(mx, mz);
       const prefer = rr > 0.5 ? 1 : -1;
@@ -1584,14 +1962,14 @@ export function createWorld(scene, textures, waterMat, treeKit) {
         if (!(s.f & bit)) continue;
         const walk = s.k >= 1 && s.k <= 2;
         const y = walk ? my + SIDEWALK_H : my;
-        const lx = s.dz * sg, lz = -s.dx * sg;
-        const px = mx + lx * (s.hw + (walk ? 0.42 : 0.55)), pz = mz + lz * (s.hw + (walk ? 0.42 : 0.55));
+        const lx = s.dz * sg, lz = -s.dx * sg, eh = sg > 0 ? (s.l0 + s.l1) / 2 : (s.r0 + s.r1) / 2; // bu yandaki kenar
+        const px = mx + lx * (eh + (walk ? 0.42 : 0.55)), pz = mz + lz * (eh + (walk ? 0.42 : 0.55));
         if (sg === prefer && place(px, pz, s.k <= 1 ? 30 : 26) && free(px, pz, 0.3)) lamps.push([px, y, pz, Math.atan2(-lx, -lz)]);
         else if (walk && !s.br && s.k >= 1 && s.w >= 8 && place(px, pz, 15) && sRand(mz, mx) > 0.45 && free(px + lx * 0.8, pz + lz * 0.8, 1.6)) trees.push([px + lx * 0.5, y - 0.1, pz + lz * 0.5, rr * 6.28, 0.62 + sRand(px, pz) * 0.35]);
         // park etmiş araçlar
         if (s.k === 2 && !s.br && s.len > 6.5 && s.f & 4 && !(s.f & 8) && s.w >= (s.ow ? 5.6 : 8) && sg === prefer && sRand(mx * 1.3, mz * 0.7) > 0.5) {
-          if ([-3, -1.5, 0, 1.5, 3].some((e) => [0.2, 1.8].some((q) => onCarriageway(mx + s.dx * e + lx * (s.hw - q), mz + s.dz * e + lz * (s.hw - q), my, s, -0.3) && !sameWay(s, mx + s.dx * e + lx * (s.hw - q), mz + s.dz * e + lz * (s.hw - q), my)))) continue;
-          const o = s.hw - 0.8; // kaldırıma yaslı; şerit payı entities.js laneOffset ile aynı (1.7 m)
+          if ([-3, -1.5, 0, 1.5, 3].some((e) => [0.2, 1.8].some((q) => onCarriageway(mx + s.dx * e + lx * (eh - q), mz + s.dz * e + lz * (eh - q), my, s, -0.3) && !sameWay(s, mx + s.dx * e + lx * (eh - q), mz + s.dz * e + lz * (eh - q), my)))) continue;
+          const o = eh - 0.8; // kaldırıma yaslı; şerit payı entities.js laneOffset ile aynı (1.7 m)
           park(mx + lx * o, my + 0.02, mz + lz * o, Math.atan2(s.dx, s.dz) + (s.ow ? 0 : sg > 0 ? Math.PI : 0), sRand(mz * 3.1, mx));
         }
       }
@@ -1625,38 +2003,71 @@ export function createWorld(scene, textures, waterMat, treeKit) {
     stage = 'donati-meydan';
     const sq = yield* fillOpenAreas(d, TILE, { over, classAt, localH, free, nearestRoadDist, inClear, place, sRand, addPoly, trees, lamps, park });
     stage = 'donati-sokak';
+    // ---- trafik ışığı (v2): yalnız programı olan kavşağın giriş kollarında. Lamba ile araç aynı kaydı (sigs) ve aynı saati (signalClock) okur ----
+    const nearAny = (list, x, z, r) => list.some((q) => (q[0] - x) ** 2 + (q[2] - z) ** 2 < r * r);
+    const sigNear = [];
+    d.sigArm = 0; d.sigMiss = [];
+    if (NET_V2 && sigs.size) for (let i = 0; i < d.segs.length; i++) {
+      if ((++cnt & 63) === 0 && over()) yield;
+      const s = d.segs[i];
+      for (const end of [1, -1]) {
+        if (!signalEntry(s, end)) continue;
+        const q = (end > 0 ? s.b : s.a).nb.find((o) => o !== s && o.j && sigs.has(o.j));
+        if (!q) continue;
+        const sg = sigs.get(q.j), sh = signalShift(sg[0], signalAxis(sg, s.dx, s.dz));
+        d.sigArm++;
+        // ağızdan geriye doğru t metredeki yol parçası ve o noktada (yan, kaldırım yüksekliği) direk yeri
+        const at = (t, right) => {
+          let p = s, j = i, l = t;
+          while (l > p.len && d.segs[j - end] && d.segs[j - end].rd === s.rd && !d.segs[j - end].j) { l -= p.len; j -= end; p = d.segs[j]; }
+          l = Math.min(l, p.len - 0.05);
+          const u = end > 0 ? p.len - l : l, f = u / p.len, sd = right ? -end : end, lx = p.dz * sd, lz = -p.dx * sd; // sd 1: a→b yönünün solu
+          const walk = p.f & (sd > 0 ? 1 : 2), eh = sd > 0 ? p.l0 + (p.l1 - p.l0) * f : p.r0 + (p.r1 - p.r0) * f, o = eh + (walk ? 0.35 : 0.5);
+          return [p.ax + p.dx * u + lx * o, p.ay + (p.by - p.ay) * f + (walk ? SIDEWALK_H : 0), p.az + p.dz * u + lz * o, Math.atan2(-p.dx * end, -p.dz * end), p];
+        };
+        let best = null;
+        for (const right of [true, false]) for (const t of [4.9, 3.6, 6.4, 2.2, 8.5, 0.9, 11]) {
+          if (best) break;
+          const c = at(t, right);
+          if (free(c[0], c[2], 0.3) && !nearAny(lamps, c[0], c[2], 1.2) && !nearAny(sigNear, c[0], c[2], 0.7) && !onRoad(c[0], c[1], c[2])) best = [...c.slice(0, 4), right];
+        }
+        if (!best) { d.sigMiss.push([+s.bx.toFixed(1), +s.bz.toFixed(1), s.k]); continue; }
+        sigNear.push(best);
+        const big = best[4] && s.w >= 9 ? 'sigL' : 'sigS';
+        for (const k of [big, big + '_R', big + '_A', big + '_G']) (sq[k] ||= []).push([best[0], best[1], best[2], best[3], 1, 1, sh]);
+      }
+    }
     // ---- sokak eşyası: kavşak dubaları, trafik ışığı, otobüs durağı, çöp kutusu (kaldırımlı caddeler) ----
     {
       const add2 = (k, e) => (sq[k] ||= []).push(e);
-      const nearAny = (list, x, z, r) => list.some((q) => (q[0] - x) ** 2 + (q[2] - z) ** 2 < r * r);
       for (const s of d.segs) {
         if ((++cnt & 31) === 0 && over()) yield;
-        if (s.k < 1 || s.k > 2 || s.br || s.len < 3 || s.f & 8) continue;
+        if (s.k < 1 || s.k > 2 || s.br || s.len < 3 || s.f & 8 || s.hid) continue;
         const juncA = s.a.nb.some((q) => q !== s && q.f & 8), juncB = s.b.nb.some((q) => q !== s && q.f & 8);
         for (const [bit, sg] of [[1, 1], [2, -1]]) {
           if (!(s.f & bit)) continue;
-          const lx = s.dz * sg, lz = -s.dx * sg;
+          const lx = s.dz * sg, lz = -s.dx * sg, eh = sg > 0 ? (s.l0 + s.l1) / 2 : (s.r0 + s.r1) / 2;
           const P = (t, o) => [s.ax + s.dx * t + lx * o, s.ay + ((s.by - s.ay) * t) / s.len + SIDEWALK_H, s.az + s.dz * t + lz * o];
           // dubalar: kavşağa bakan uçta, bordürden 0,3 m içeride, 1,5 m arayla (ana caddede ve geniş sokakta)
           if (s.k === 1 || s.w >= 7) for (const [jn, fromB] of [[juncA, false], [juncB, true]]) {
             if (!jn) continue;
             for (let m = 1.4; m < Math.min(s.len - 0.3, 9.5); m += 1.5) {
-              const p = P(fromB ? s.len - m : m, s.hw + 0.3);
+              const p = P(fromB ? s.len - m : m, eh + 0.3);
               if (free(p[0], p[2], 0.15) && !nearAny(lamps, p[0], p[2], 0.6)) add2('bollard', [p[0], p[1], p[2], 0, 1]);
             }
           }
-          // trafik ışığı: giriş yönünün sağındaki kaldırımda, dur çizgisinin hemen gerisinde
-          if (s.k === 1 && s.f & 4 && s.w >= 5.6 && s.len > 5.5) {
+          // trafik ışığı (eski ağ, yalnız görüntü): giriş yönünün sağındaki kaldırımda, dur çizgisinin hemen gerisinde
+          if (!NET_V2 && s.k === 1 && s.f & 4 && s.w >= 5.6 && s.len > 5.5) {
             const inB = juncB && sg < 0, inA = juncA && sg > 0 && !s.ow;
             if (inB || inA) {
-              const p = P(inB ? Math.max(0.5, s.len - 4.9) : Math.min(s.len - 0.5, 4.9), s.hw + 0.35);
+              const p = P(inB ? Math.max(0.5, s.len - 4.9) : Math.min(s.len - 0.5, 4.9), eh + 0.35);
               const h = inB ? Math.atan2(-s.dx, -s.dz) : Math.atan2(s.dx, s.dz), big = s.w >= 9 ? 'sigL' : 'sigS';
-              if (free(p[0], p[2], 0.3) && !nearAny(lamps, p[0], p[2], 1.2)) for (const k of [big, big + '_R', big + '_A', big + '_G']) add2(k, [p[0], p[1], p[2], h, 1]);
+              if (free(p[0], p[2], 0.3) && !nearAny(lamps, p[0], p[2], 1.2)) for (const k of [big, big + '_R', big + '_A', big + '_G']) add2(k, [p[0], p[1], p[2], h, 1, 1, (sRand(Math.floor(p[0] / 40), Math.floor(p[2] / 40)) + (Math.abs(s.dz) < 0.7071 ? 0.5 : 0)) % 1]);
             }
           }
           // otobüs durağı: ana caddede ~300 m'de bir, kavşaktan uzakta, arkası binalara
           if (s.k === 1 && s.len >= 7 && !juncA && !juncB) {
-            const p = P(s.len / 2, s.hw + 0.95);
+            const p = P(s.len / 2, eh + 0.95);
             if (place(p[0], p[2], 300) && free(p[0], p[2], 2.0) && !nearAny(trees, p[0], p[2], 2.4) && !nearAny(lamps, p[0], p[2], 2.2)) {
               const h = Math.atan2(-lx, -lz);
               add2('busStop', [p[0], p[1], p[2], h, 1]);
@@ -1666,7 +2077,7 @@ export function createWorld(scene, textures, waterMat, treeKit) {
           }
           // çöp kutusu
           if (s.len > 4) {
-            const p = P(s.len * (0.3 + 0.4 * sRand(s.ax, s.az)), s.hw + 0.45);
+            const p = P(s.len * (0.3 + 0.4 * sRand(s.ax, s.az)), eh + 0.45);
             if (place(p[0], p[2], s.k === 1 ? 45 : 70) && free(p[0], p[2], 0.4) && !nearAny(lamps, p[0], p[2], 1) && !nearAny(trees, p[0], p[2], 1)) add2('bin', [p[0], p[1], p[2], sRand(p[2], p[0]) * 6.28, 1]);
           }
         }
@@ -1724,7 +2135,7 @@ export function createWorld(scene, textures, waterMat, treeKit) {
     if (over()) yield;
     stage = 'donati-meydanmesh';
     const sqg = new THREE.Group();
-    for (const [k, list] of Object.entries(sq)) { const glass = k === 'lampOldGlass', lens = sigLens[k.slice(-1)] && k.startsWith('sig') && k.includes('_') ? sigLens[k.slice(-1)] : null; const m = instanced(sqKit.geo[k], glass ? lampBulbMat : lens || sqKit.mat, list, null, !glass && !lens); m.name = "sq:" + k; sqg.add(m); }
+    for (const [k, list] of Object.entries(sq)) { const glass = k === 'lampOldGlass', lens = sigLens[k.slice(-1)] && k.startsWith('sig') && k.includes('_') ? sigLens[k.slice(-1)] : null; const m = instanced(sqKit.geo[k], glass ? lampBulbMat : lens || sqKit.mat, list, lens ? sigShiftOf : null, !glass && !lens); m.name = "sq:" + k; sqg.add(m); }
     for (const o of sqg.children) { o.matrixAutoUpdate = false; o.updateMatrix(); }
     d.sqProps = sqg;
     g.add(sqg);
@@ -1834,7 +2245,7 @@ export function createWorld(scene, textures, waterMat, treeKit) {
         const lx = (bz - az) / len, lz = -(bx - ax) / len;
         const lifted = r.lift && (r.lift[i] > 0.3 || r.lift[i + 1] > 0.3);
         const sw = r.k >= 1 && r.k <= 2;
-        const eL = hw + (sw && f[i] & 1 ? SIDEWALK_W : 0.3), eR = hw + (sw && f[i] & 2 ? SIDEWALK_W : 0.3);
+        const eL = (r.hl ? Math.max(0, r.hl[i], r.hl[i + 1]) : hw) + (sw && f[i] & 1 ? SIDEWALK_W : 0.3), eR = (r.hr ? Math.max(0, r.hr[i], r.hr[i + 1]) : hw) + (sw && f[i] & 2 ? SIDEWALK_W : 0.3);
         const steps = Math.max(1, Math.ceil(len / 2.5)), oc = Math.max(2, Math.ceil((eL + eR) / 1.6));
         for (let q = 0; q <= steps; q++) {
           const t = q / steps, cx = ax + (bx - ax) * t, cy = ay + (by - ay) * t, cz = az + (bz - az) * t;
@@ -1863,6 +2274,29 @@ export function createWorld(scene, textures, waterMat, treeKit) {
         }
       }
     }
+    // v2 kavşak poligonları: köşe yuvarlamaları yolların şeridinin dışına taşar. Yüzey kotu bir kez örneklenir (S: u, v, kot), iki geçiş de onu kullanır.
+    const S = [], E4 = [[0.7, 0], [-0.7, 0], [0, 0.7], [0, -0.7]];
+    for (const J of d.junc) {
+      if ((++rc & 7) === 0 && over()) yield;
+      if ((juncSegs.get(J.id) || []).some((s) => s.br || s.tn)) continue;
+      for (let x = J.x0; x <= J.x1 + 1.5; x += 1.5) for (let z = J.z0; z <= J.z1 + 1.5; z += 1.5) {
+        const u = (x - d.ox) / CELL, v = (z - d.oz) / CELL;
+        if (u < 0 || v < 0 || u >= CELLS || v >= CELLS) continue;
+        let cy = juncY(J, x, z);
+        for (let q = 0; q < 4 && cy !== cy; q++) cy = juncY(J, x + E4[q][0], z + E4[q][1]);
+        if (cy === cy) S.push(u, v, cy);
+      }
+    }
+    for (let pass = 0; pass < 2; pass++) for (let q = 0; q < S.length; q += 3) {
+      const u = S[q], v = S[q + 1], cy = S[q + 2], e = triH(h, u, v) - (cy - 0.12);
+      if (e <= 0 || e > 2.5) continue;
+      const i0 = u | 0, j0 = v | 0, k = j0 * N + i0, fu = u - i0, fv = v - j0;
+      for (const kk of fu + fv <= 1 ? [k, k + 1, k + N] : [k + N + 1, k + 1, k + N]) {
+        const ii = kk % N, jj = (kk / N) | 0;
+        if (ii === 0 || jj === 0 || ii === N - 1 || jj === N - 1 || h[kk] <= 0) continue;
+        h[kk] = Math.max(h[kk] - e, Math.min(h[kk], cy - 0.6));
+      }
+    }
   }
 
   // ---------- Karo yaşam döngüsü ----------
@@ -1879,8 +2313,8 @@ export function createWorld(scene, textures, waterMat, treeKit) {
     }
     flattenPads(d);
     d.strB = new Buf(false); d.sideB = new Buf();
-    d.sideB.r = []; d.sideB.rv = [0, 0, 0, 0]; // kaldırım: (yol boyunca m, bordürden uzaklık m, 1, yol sınıfı); diğer yüzeyler 0
-    d.segs = []; d.cells = []; d.pcells = []; d.decks = []; d.trams = []; d.bl = []; d.roads = [];
+    d.sideB.extra('r'); // kaldırım: (yol boyunca m, bordürden uzaklık m, 1, yol sınıfı); diğer yüzeyler 0
+    d.segs = []; d.cells = []; d.pcells = []; d.decks = []; d.trams = []; d.tbar = []; d.bl = []; d.roads = []; d.junc = []; d.jcells = [];
     const group = new THREE.Group();
     group.matrixAutoUpdate = false;
     d.group = group;
@@ -1917,7 +2351,7 @@ export function createWorld(scene, textures, waterMat, treeKit) {
     yield;
     stage = 'cami-simge';
     if (d.m) {
-      const { mesh, feet } = buildMosques(d.m, d.ox, d.oz, inClear);
+      const cm = new Map((d.net?.M || []).map((q) => [q[0], q])), { mesh, feet } = buildMosques(cm.size ? d.m.map((r, i) => { const q = cm.get(i); return q ? [q[1], q[2], r[2], r[3], q[3], q[4], ...r.slice(6)] : r; }) : d.m, d.ox, d.oz, inClear);
       add([mesh]);
       for (const f of feet) addPoly(d, new Float32Array(f.p), f.top);
     }
@@ -1941,11 +2375,35 @@ export function createWorld(scene, textures, waterMat, treeKit) {
     for (const o of d.props.children) { o.matrixAutoUpdate = false; o.updateMatrix(); }
     group.add(d.props);
     guard(d.props);
-    d.b = d.r = d.j = d.rl = d.cl = d.wl = d.wa = d.pi = null; // ham veriyi bırak
+    d.b = d.r = d.j = d.net = d.rl = d.cl = d.wl = d.wa = d.pi = null; // ham veriyi bırak
+    releaseArrays(group);
     if (far) far.setTileLoaded(d.tx, d.tz, true);
     d.done = true;
     applyLOD(d);
   }
+
+  // Karo geometrisi yüklendikten sonra işlemcide okunmaz: kopyası ekran kartına gider gitmez bırakılır (kesişim küresi önceden hesaplanır).
+  // Bağlam kaybında üç boyutlu kütüphane kopyadan yeniden yükleyemez; o durumda karolar baştan kurulur (contextRestored).
+  function sphereOf(p) { // BufferGeometry.computeBoundingSphere ile aynı sonuç (kutu ortası + en uzak köşe), dizi üstünde doğrudan
+    let x0 = Infinity, y0 = Infinity, z0 = Infinity, x1 = -Infinity, y1 = -Infinity, z1 = -Infinity, r = 0;
+    for (let i = 0; i < p.length; i += 3) { const x = p[i], y = p[i + 1], z = p[i + 2]; if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; if (z < z0) z0 = z; if (z > z1) z1 = z; }
+    const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2, cz = (z0 + z1) / 2;
+    for (let i = 0; i < p.length; i += 3) { const a = p[i] - cx, b = p[i + 1] - cy, c = p[i + 2] - cz, q = a * a + b * b + c * c; if (q > r) r = q; }
+    return new THREE.Sphere(new THREE.Vector3(cx, cy, cz), Math.sqrt(r));
+  }
+  function dropArray() { this.array = new this.array.constructor(0); }
+  function releaseArrays(group) {
+    if (KEEP_ARRAYS) return;
+    group.traverse((o) => {
+      const g = o.geometry;
+      if (!g || sharedGeos.has(g) || o.userData.shared || o.isInstancedMesh || g.userData.freed) return;
+      g.userData.freed = true;
+      if (!g.boundingSphere && g.attributes.position) g.boundingSphere = sphereOf(g.attributes.position.array);
+      for (const k in g.attributes) if (g.attributes[k].isBufferAttribute) g.attributes[k].onUpload(dropArray);
+      if (g.index) g.index.onUpload(dropArray);
+    });
+  }
+  function contextRestored() { for (const k of [...loaded.keys()]) if (loaded.get(k).done) removeTile(k); }
 
   // Henüz derlenmemiş malzemeli nesne ilk çizildiği karede gölgelendirici derlemesiyle takılma yapıyordu.
   // Böyle nesneler derleme bitene kadar çizilmez (katman 1; ana ve gölge geçişleri yalnız katman 0'ı çizer),
@@ -1999,6 +2457,10 @@ export function createWorld(scene, textures, waterMat, treeKit) {
     });
     dropFrom(segHash, t.cells, t);
     dropFrom(polyHash, t.pcells, t);
+    dropFrom(juncHash, t.jcells, t);
+    for (const j of t.junc) if (juncs.get(j.id) === j) juncs.delete(j.id);
+    for (const id of new Set(t.segs.map((s) => s.j))) if (id) { const a = (juncSegs.get(id) || []).filter((s) => s.tile !== t); if (a.length) juncSegs.set(id, a); else juncSegs.delete(id); }
+    roadVer++;
     for (const s of t.segs) for (const n of [s.a, s.b]) {
       const i = n.nb.indexOf(s);
       if (i >= 0) n.nb.splice(i, 1);
@@ -2013,7 +2475,12 @@ export function createWorld(scene, textures, waterMat, treeKit) {
     try {
       const res = await fetch(`${TILE_BASE}${key}.json`);
       if (!res.ok) throw new Error(res.status);
-      queue.push(await res.json());
+      // v2 kaydı karoya ait değilse (karolar yeniden üretilmiş) ya da okunamazsa karo v1 ile kurulur
+      const nr = netTiles.has(key) ? fetch(`${TILE_BASE}net/${key}.json`).then((q) => (q.ok ? q.json() : null)).catch(() => null) : null;
+      const d = await res.json(), net = await nr;
+      if (net && net.v === 2 && net.n === (d.r || []).length && net.h === roadsHash(d.r || [])) d.net = net;
+      else if (nr) console.warn('Yol ağı v2 kaydı kullanılamadı, karo eski modelle kuruluyor:', key);
+      queue.push(d);
     } catch (e) {
       console.warn('Karo yüklenemedi:', key, e);
       loading.delete(key);
@@ -2106,39 +2573,104 @@ export function createWorld(scene, textures, waterMat, treeKit) {
   }
 
   // ---------- Sorgular ----------
-  const probe = { y: 0, road: false, water: false, seg: null, walk: false };
+  const probe = { y: 0, road: false, water: false, seg: null, walk: false, foreign: false };
   // İç (parçanın üstünde) adaylar, uç kapaklarından önce gelir: dik yolda kapak sahte basamak yaratmasın
   const cIn = { y: 0, s: null, w: false }, cCap = { y: 0, s: null, w: false }, cHigh = { y: 0, s: null, w: false };
   function offer(c, y, s, walk) {
-    // önce araç yolu, sonra kaldırım; farklı kotlarda en yükseği
-    if (!c.s || y > c.y + 0.35 || (c.w && !walk && y > c.y - 0.35)) { c.y = y; c.s = s; c.w = walk; }
+    // önce araç yolu, sonra kaldırım ve yaya yolu (k ≥ 4); farklı kotlarda en yükseği. Yaya yolunun ucu araç kaplamasının içine
+    // kendi kotuyla girebilir (15 Temmuz, 1106158076: 0,3 m yukarıda): aynı kottaysa araç yolu seçilir
+    const lo = walk || s.k >= 4, cLo = c.s && (c.w || c.s.k >= 4);
+    if (!c.s || y > c.y + 0.35 || (cLo && !lo && y > c.y - 0.35)) { c.y = y; c.s = s; c.w = walk; }
   }
   // prefer: aracın bir önceki adımda üstünde olduğu segment (yalnız oyuncu aracı verir). Üst üste binen iki yol
   // (ayrılan rampa, bitişik paralel yol) farklı kottaysa eski kural en yükseğini seçiyordu: araç kendi yolundan
   // komşu yola tırmanıyor ya da ona düşüyordu (tüp 9/10, Topkapı). Süreklilik: aynı segment ya da ona düğümden
   // bağlı bir segmentin şeridi içindeysek ve kotu araca yakınsa o seçilir; birden çoksa ekseni en yakın olan.
   const cPref = { y: 0, s: null, d: 0 };
+  // Tercih adayları döngü sonunda seçilir: nokta bir yolun parçasının boyu içindeyken kaplamasının yanında kalıyorsa (gore'da daralan bağlantı),
+  // aynı yolun uç kapakları o noktada tercih edilemez; yoksa araç biten kaplamanın uç kotunda asılı kalır.
+  const prefC = [], latOut = new Set();
+  let prefN = 0;
+  // v2: aracın yolundan bağlantılarla 45 m içinde varılabilen parçalar. Bunların dışındaki, farklı kottaki yol "yabancı"dır:
+  // başka aday varken seçilmez; tek adaysa foreign işaretlenir (main.js o kenarı bariyer sayar).
+  const cFor = { y: 0, s: null, w: false };
+  let rSeg = null, rVer = -1;
+  const rSet = new Set(), REACH = 45;
+  function reachOf(s) {
+    if (rSeg === s && rVer === roadVer) return rSet;
+    rSeg = s; rVer = roadVer; rSet.clear(); rSet.add(s);
+    const D = new Map([[s.a, 0], [s.b, 0]]), Q = [s.a, s.b];
+    for (let i = 0; i < Q.length; i++) {
+      const n = Q[i], l = D.get(n);
+      for (const e of n.nb) { rSet.add(e); const m = e.a === n ? e.b : e.a, q = l + e.len; if (q < REACH && !(D.get(m) <= q)) { D.set(m, q); Q.push(m); } }
+    }
+    return rSet;
+  }
+  // Oyuncu aracının yönü (main.js her adımda yazar): düz giderken yanından ayrılan yokuş yola, dönerken de geride kalan yola takılmasın
+  const carDir = { x: 0, z: 0 };
+  const EDGE_TOL = 0.1;
   function roadProbe(x, z, curY, out, prefer = null) {
     const arr = segHash.get(hkey(Math.floor(x / SEG_CELL), Math.floor(z / SEG_CELL)));
-    cIn.s = cCap.s = cHigh.s = cPref.s = null;
+    cIn.s = cCap.s = cHigh.s = cPref.s = cFor.s = null; prefN = 0; latOut.clear();
     const pa = prefer && prefer.a, pb = prefer && prefer.b;
+    const RS = prefer && prefer.rd.net ? reachOf(prefer) : null;
     if (arr) for (const s of arr) {
+      if (s.j && juncs.has(s.j)) continue; // yüzeyi kavşak poligonu verir
       const t = (x - s.ax) * s.dx + (z - s.az) * s.dz;
-      const tc = t < 0 ? 0 : t > s.len ? s.len : t;
+      let tc = t < 0 ? 0 : t > s.len ? s.len : t, u = tc / s.len, over = Math.abs(t - tc);
       const ex = x - s.ax - s.dx * tc, ez = z - s.az - s.dz * tc;
-      const dd = Math.sqrt(ex * ex + ez * ez);
-      let y = s.ay + ((s.by - s.ay) * tc) / s.len, walk = false;
-      if (dd > s.hw) {
-        if (dd > s.hw + SIDEWALK_W || s.k < 1 || s.k > 2) continue;
-        const left = ex * s.dz - ez * s.dx > 0;
-        if (!(s.f & (left ? 1 : 2))) continue;
+      let dd = Math.sqrt(ex * ex + ez * ez);
+      if (s.ma || s.mb) { // virajda parça dikdörtgen değil, iki gönye çizgisi arasındaki yamuktur: kot da o çizgiler arasında değişir
+        const lat = (x - s.ax) * s.dz - (z - s.az) * s.dx, m0 = lat * s.ma, m1 = s.len + lat * s.mb, W = m1 - m0;
+        if (W > 0.05) {
+          if (t >= m0 && t <= m1) { u = (t - m0) / W; over = 0; dd = Math.abs(lat); } else { u = t < m0 ? 0 : 1; over = Math.max(over, t < m0 ? m0 - t : t - m1); }
+        } else over = Math.max(over, 0.1); // dönemecin iç ucunda bu parçaya yer kalmıyor
+      }
+      let y = s.ay + (s.by - s.ay) * u, walk = false;
+      const left = ex * s.dz - ez * s.dx > 0, L = s.l0 + (s.l1 - s.l0) * u, R = s.r0 + (s.r1 - s.r0) * u, lim = left ? L : R;
+      if (dd < (left ? -R : -L)) { if (over < 0.05) latOut.add(s.rd); continue; } // kaplama eksenin öbür yanında başlıyor (gore'da kırpılmış bağlantı)
+      // EDGE_TOL: kenar payı (yalnız sorgu, çizim değil). Yan yana iki kaplama aradaki çizgide buluşurken köşeleri farklı yerde olduğundan arada
+      // 2–5 cm'lik yarık kalabiliyor; araç 7 m/sn'de karede 12 cm ilerlerken yarığa denk gelip alttaki araziye (0,4 m) düşüyordu (Mahmutbey, −12262; −5634)
+      if (dd > lim + EDGE_TOL) {
+        if (dd > lim + SIDEWALK_W || s.k < 1 || s.k > 2 || !(s.f & (left ? 1 : 2))) { if (over < 0.05) latOut.add(s.rd); continue; }
         y += SIDEWALK_H; walk = true;
       }
       if (y > curY + 1.7) continue;
-      offer(y > curY + 1 ? cHigh : t < -0.05 || t > s.len + 0.05 ? cCap : cIn, y, s, walk);
+      if (RS && Math.abs(y - curY) > 0.35 && !RS.has(s)) { offer(cFor, y, s, walk); continue; }
+      offer(y > curY + 1 ? cHigh : over > 0.05 ? cCap : cIn, y, s, walk);
       // uç kapakları da aday: virajın dışında iki parça arasında kalan noktada tercih kopmasın
-      if (prefer && !walk && Math.abs(y - curY) < 1 && (!cPref.s || dd < cPref.d) &&
-        (s === prefer || s.a === pa || s.a === pb || s.b === pa || s.b === pb)) { cPref.s = s; cPref.y = y; cPref.d = dd; }
+      // kot farkı da uzaklık sayılır (10 cm = 60 cm): yokuş yan yol ana kaplamanın içinden çıkarken ekseni daha yakın diye ona atlanmaz.
+      // Ucunu geçmiş parça ayrıca pahalı: dik yokuşta bir sonraki parça alçak diye öncekinin ucunda asılı kalınmaz
+      // araç yolundaki araç için yaya yolu (k ≥ 4) süreklilik adayı değildir: ekseni yakın diye geniş caddeden yaya yolunun kaplamaya giren ucuna
+      // geçilmez (15 Temmuz, 1106158076: 0,4 m yukarıda). Tek yüzey oysa aşağıdaki genel seçim onu yine verir.
+      if (prefer && !walk && Math.abs(y - curY) < 1 && !(s.k >= 4 && prefer.k < 4) && (s === prefer || s.a === pa || s.a === pb || s.b === pa || s.b === pb || (s.rd === prefer.rd && Math.abs(s.i - prefer.i) < 4))) {
+        const c = dd + 6 * Math.max(0, Math.abs(y - curY) - 0.1) + 3 * over + (s.k > prefer.k ? 0.5 : 0) + 2.5 * Math.abs(s.dx * carDir.z - s.dz * carDir.x);
+        const e = prefC[prefN] || (prefC[prefN] = { s: null, y: 0, c: 0, o: 0 }); prefN++; e.s = s; e.y = y; e.c = c; e.o = over;
+      }
+    }
+    // Araç kendi yolunun kaplaması içindeyse, ondan alt sınıf başka bir yolun bu kaplamanın 25 cm'den çok altında kalan yüzeyi seçilmez: görünmez
+    // (üstünü ana yol örter). Ekseni yakın diye seçiliyordu: 15 Temmuz, Muallim Naci Caddesi'nin sağ şeridinde ağzı v1'de kalan Sahil Çıkmazı
+    // Sokağı 0,6 m aşağıdaydı. Yukarıda kalan (görünen) yüzey ve aynı sınıf kollar (ayrılan rampa, Y ayrımı) eski kuralla seçilir.
+    let ownY = NaN, ownC = 1e9;
+    if (prefer) for (let k = 0; k < prefN; k++) { const e = prefC[k]; if (e.s.rd === prefer.rd && e.o <= 0.05 && e.c < ownC) { ownC = e.c; ownY = e.y; } }
+    for (let k = 0; k < prefN; k++) {
+      const e = prefC[k];
+      if (e.o > 0.05 && latOut.has(e.s.rd)) continue;
+      if (e.y < ownY - 0.25 && e.s.rd !== prefer.rd && e.s.k > prefer.k) continue;
+      if (!cPref.s || e.c < cPref.d) { cPref.s = e.s; cPref.y = e.y; cPref.d = e.c; }
+    }
+    const ja = juncHash.size ? juncHash.get(hkey(Math.floor(x / SEG_CELL), Math.floor(z / SEG_CELL))) : null;
+    if (ja) for (const j of ja) {
+      const y = juncY(j, x, z);
+      if (y !== y || y > curY + 1.7) continue;
+      const s = juncSegAt(j.id, x, z);
+      if (!s) continue;
+      if (RS && Math.abs(y - curY) > 0.35 && !juncSegs.get(j.id).some((q) => RS.has(q))) { offer(cFor, y, s, false); continue; }
+      offer(y > curY + 1 ? cHigh : cIn, y, s, false);
+      if (RS && Math.abs(y - curY) < 1 && (prefer.j === j.id || RS.has(s))) { // kavşak yüzeyi önce gelir; ama araç kendi yolunda, kavşak 10 cm'den fazla başka kottaysa yolunda kalır
+        const c = 6 * Math.max(0, Math.abs(y - curY) - 0.1);
+        if (!cPref.s || c < 0.01 || c < cPref.d) { cPref.s = s; cPref.y = y; cPref.d = c; }
+      }
     }
     const near = (c) => c.s && c.y > curY - 1.5;
     let c = near(cIn) ? cIn : near(cCap) ? cCap : cIn.s && cCap.s ? (cIn.y >= cCap.y ? cIn : cCap) : cIn.s ? cIn : cCap.s ? cCap : null;
@@ -2146,7 +2678,9 @@ export function createWorld(scene, textures, waterMat, treeKit) {
     if (cHigh.s && (!c || c.y < curY - 1.5)) c = cHigh;
     // küçük farkta da: kollar ayrılırken aradaki fark önce birkaç cm'dir, o sırada öteki kola geçilirse kenarından düşülür
     if (cPref.s && c && c.s !== cPref.s) { cIn.s = cPref.s; cIn.y = cPref.y; cIn.w = false; c = cIn; }
-    if (out) { out.seg = c ? c.s : null; out.walk = c ? c.w : false; }
+    let foreign = false;
+    if (!c && cFor.s) { c = cFor; foreign = true; }
+    if (out) { out.seg = c ? c.s : null; out.walk = c ? c.w : false; out.foreign = foreign; }
     return c ? c.y : null;
   }
   // Nokta, ortası binasız bir araç yolunun şeridi içinde mi? (yola taşan bina köşeleri aracı durdurmasın)
@@ -2155,16 +2689,22 @@ export function createWorld(scene, textures, waterMat, treeKit) {
     if (arr) for (const q of arr) if (q.prop && !q.dead && x >= q.x0 && x <= q.x1 && z >= q.z0 && z <= q.z1 && y <= q.top && inPoly(x, z, q.p)) return true;
     return false;
   }
-  function onCarriageway(x, z, y, skip = null, inset = 0.25) {
+  function onCarriageway(x, z, y, skip = null, inset = 0.25, wMin = 4) {
     const arr = segHash.get(hkey(Math.floor(x / SEG_CELL), Math.floor(z / SEG_CELL)));
     if (arr) for (const s of arr) {
-      if (s.k > 3 || s.w < 4 || s === skip) continue;
+      if (s.k > 3 || s.w < wMin || s === skip) continue;
       const t = (x - s.ax) * s.dx + (z - s.az) * s.dz;
       if (t < 0 || t > s.len) continue;
       const ex = x - s.ax - s.dx * t, ez = z - s.az - s.dz * t;
-      if (ex * ex + ez * ez > (s.hw - inset) ** 2 || Math.abs(s.ay + ((s.by - s.ay) * t) / s.len - y) > 2) continue;
+      if (s.rd.hl) { // v2: iki yanda ayrı kenar; kavşak içindeki parçalar aşağıda poligonla
+        if (s.j && juncs.has(s.j)) continue;
+        const o = ex * s.dz - ez * s.dx, u = t / s.len;
+        if (o > s.l0 + (s.l1 - s.l0) * u - inset || o < -s.r0 - (s.r1 - s.r0) * u + inset || Math.abs(s.ay + ((s.by - s.ay) * t) / s.len - y) > 2) continue;
+      } else if (ex * ex + ez * ez > (s.hw - inset) ** 2 || Math.abs(s.ay + ((s.by - s.ay) * t) / s.len - y) > 2) continue;
       if (skip || s.k <= 2 || !hitsBuilding(s.ax + s.dx * t, s.az + s.dz * t, y + 1, true)) return true;
     }
+    const ja = juncHash.size ? juncHash.get(hkey(Math.floor(x / SEG_CELL), Math.floor(z / SEG_CELL))) : null;
+    if (ja) for (const j of ja) { if (skip && skip.j === j.id) continue; const q = juncY(j, x, z); if (Math.abs(q - y) <= 2) return true; }
     return false;
   }
   const roadAt = (x, z, curY) => roadProbe(x, z, curY, null);
@@ -2175,7 +2715,7 @@ export function createWorld(scene, textures, waterMat, treeKit) {
     const h = terrainHeightAt(x, z);
     if (r !== null) {
       // yol araziye gömülüyse yol, köprü altındaysa arazi/yol en yükseği
-      if (h === null || h - r < 1.2 || inTrench(x, z, 0.3) || ((probe.seg.tn || (tubes.length && tubeAt(x, z, 0, 8))) && curY < h - 0.8)) return { y: r, road: true, water: false, walk: probe.walk, br: probe.seg.br, seg: probe.seg }; // yarmada yol, üstteki arazi değil
+      if (h === null || h - r < 1.2 || inTrench(x, z, 0.3) || ((probe.seg.tn || (tubes.length && tubeAt(x, z, 0, 8))) && curY < h - 0.8)) return { y: r, road: true, water: false, walk: probe.walk, br: probe.seg.br, seg: probe.seg, foreign: probe.foreign }; // yarmada yol, üstteki arazi değil
       return { y: h, road: false, water: false };
     }
     if (h === null) return null;
@@ -2214,6 +2754,16 @@ export function createWorld(scene, textures, waterMat, treeKit) {
     for (const q of arr) {
       if (q.dead || x < q.x0 || x > q.x1 || z < q.z0 || z > q.z1 || y > q.top || (ignoreProps && q.prop)) continue;
       if (inPoly(x, z, q.p)) return !(tubes.length && tubeAt(x, z, 0.5) && y < TI.y + PT.Hc + 1);
+    }
+    return false;
+  }
+
+  // Binanın altındaki geçidin içinde mi (çizilen açıklıkla aynı ölçü)
+  function inPassage(x, z, y) {
+    const arr = polyHash.get(hkey(Math.floor(x / POLY_CELL), Math.floor(z / POLY_CELL)));
+    if (arr) for (const q of arr) if (q.pass && !q.dead) for (const { s } of q.pass) {
+      const t = clamp((x - s.ax) * s.dx + (z - s.az) * s.dz, 0, s.len), g = s.ay + ((s.by - s.ay) * t) / s.len;
+      if (Math.hypot(x - s.ax - s.dx * t, z - s.az - s.dz * t) < s.hw + 1.1 && y > g - 1 && y < g + PASS_H) return true;
     }
     return false;
   }
@@ -2708,7 +3258,7 @@ export function createWorld(scene, textures, waterMat, treeKit) {
         for (let v = vf; v < vf + depth - 1e-3; v += 3) {
           const v2 = Math.min(v + 3, vf + depth), k1 = Math.max(0.04, Math.exp(-(v - vf) / 7)), k2 = Math.max(0.04, Math.exp(-(v2 - vf) / 7));
           const L0 = tint(cTunWall, k1), L1 = tint(cTunWall, k2);
-          const seg = (a, b, c, e, c1, c2) => { const i = str.p.length / 3; str.quad(a, b, c, e, c1); str.c.splice(i * 3 + 3, 6, c2.r, c2.g, c2.b, c2.r, c2.g, c2.b); };
+          const seg = (a, b, c, e, c1, c2) => { const i = str.p.length / 3; str.quad(a, b, c, e, c1); str.c.a.set([c2.r, c2.g, c2.b, c2.r, c2.g, c2.b], i * 3 + 3); };
           seg(P(o.u0, v, y0), P(o.u0, v2, y0), P(o.u0, v2, y1), P(o.u0, v, y1), L0, L1);
           seg(P(o.u1, v2, y0), P(o.u1, v, y0), P(o.u1, v, y1), P(o.u1, v2, y1), L1, L0);
           seg(P(o.u0, v, y1), P(o.u0, v2, y1), P(o.u1, v2, y1), P(o.u1, v, y1), tint(cTunCeil, k1), tint(cTunCeil, k2));
@@ -2741,6 +3291,7 @@ export function createWorld(scene, textures, waterMat, treeKit) {
   async function init(x, z, onProgress) {
     const base = TILE_BASE;
     const idx = await (await fetch(`${base}index.json`)).json();
+    if (NET_V2) await fetch(`${base}net/index.json`).then((r) => (r.ok ? r.json() : null)).then((q) => { if (q && q.v === 2) q.tiles.forEach((k) => netTiles.add(k)); }).catch(() => {});
     await loadGhsl(base);
     range = idx.range;
     idx.tiles.forEach((k) => available.add(k));
@@ -2784,7 +3335,8 @@ export function createWorld(scene, textures, waterMat, treeKit) {
   return {
     init, updateTiles, terrainHeightAt, roadAt, segAt, groundAt, streetNameAt, hitsBuilding, findNearestRoad, findSpawnRoad, collectSegments, isReadyAt, nearestRoadDist,
     updateGrass, getLampVersion: () => lampVersion,
-    addLoosePoly, removePoly, portals, tubes, onCarriageway, hitsProp,
+    addLoosePoly, removePoly, portals, tubes, onCarriageway, inPassage, carDir, netV2: NET_V2, hitsProp,
+    juncs, juncSegs, sigs, juncY, netTiles, reachOf, // v2 yol ağı (salt okunur)
     ramps, getDecks: () => decks, // salt okunur: src/dev/maptest.js (harita doğrulama testleri)
     takeParked(rec) { rec.gone = true; takenParked.add(rec.key); if (rec.poly) removePoly(rec.poly); },
     getLines: () => lines,
@@ -2795,6 +3347,7 @@ export function createWorld(scene, textures, waterMat, treeKit) {
     getLoadedTiles: () => loaded,
     setWarmup(r, cam) { warmR = r; warmCam = cam; },
     stepLog,
+    contextRestored, keepsArrays: KEEP_ARRAYS,
     isPending: () => Boolean(building || queue.length || loading.size),
     setQuality(q) {
       quality = Q_WORLD[q] ? q : 'high';

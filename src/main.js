@@ -14,6 +14,7 @@ import { createPeople } from './people.js';
 import { loadVehicles, specOf, typeOf, CATALOG } from './vehicleModels.js';
 import { createAudioSystem } from './audio.js';
 import { createUI } from './ui.js';
+import { createCrash } from './carpisma.js';
 
 // ---------- Ayarlar & Sahne ----------
 const settings = loadSettings();
@@ -70,10 +71,12 @@ const lampMap = createLampMap(renderer);
 world = createWorld(scene, textures, env.waterMat, createTrees());
 world.setQuality(settings.quality);
 world.setWarmup(renderer, camera);
+canvas.addEventListener('webglcontextrestored', () => world.contextRestored()); // karo geometrisinin işlemci kopyası tutulmuyor
 const playerCar = createPlayerCar(scene, settings.vehicleStyle);
 const cockpit = createCockpit(playerCar);
 const playerChar = createPlayerCharacter(scene);
 const traffic = createTrafficSystem(scene, world);
+const crash = createCrash(world, traffic);
 const trams = createTramSystem(scene, world);
 const people = createPeople(scene, renderer);
 const cityLife = createCityLife(scene, world, people, playerChar);
@@ -117,7 +120,7 @@ let activeTram = null;
 let toolMode = 1; // 1 = normal, 2 = fotoğraf modu, 3 = Boğaz dürbünü
 let binoZoom = 4;
 
-const carState = { x: 0, y: 0, z: 0, heading: 0, speed: 0, vy: 0, steer: 0, lat: 0, yaw: 0, gear: 1, rpm: 0, pitch: 0 };
+const carState = { x: 0, y: 0, z: 0, heading: 0, speed: 0, vy: 0, steer: 0, lat: 0, yaw: 0, gear: 1, rpm: 0, pitch: 0, grounded: true };
 const footState = { x: 0, y: 0, z: 0, heading: 0, speed: 0, vy: 0, grounded: true };
 const freeCam = { x: 0, y: 60, z: 0, yaw: 0, pitch: -0.2 };
 let spawn = { x: 0, z: 0, heading: 0 };
@@ -544,6 +547,17 @@ const GEARS = [0, 3.6, 2.1, 1.45, 1.08, 0.86, 0.7];
 
 let groundStuck = 0;
 let carSeg = null, carSegX = 0, carSegZ = 0; // aracın üstündeki yol parçası (süreklilik için, world.roadProbe prefer) ve atandığı konum
+// Süspansiyon (gövde kütlesi başına): ~1,4 Hz, sönüm oranı ~0,6; tampon 8 cm (lastik + yay sonu); teker 12 cm sarkınca yükü kalkar
+const GRAV = 9.81, SUSP_K = 78, SUSP_C = 10.5, SUSP_STOP = 0.08, SUSP_DROOP = 0.12;
+const susp = { ok: false, ref: 0, x: 0, z: 0, slope: 0 };
+// Ağırlık merkezinin altındaki zemin: ön ve arka aksın zemin kotu arasında (dingil mesafesi boyunca yumuşar); aks zemini çok farklıysa merkez
+function axleGround(g) {
+  const wz = (playerCar.spec || specOf('taxi')).wz || [1.4, -1.38], fx = Math.sin(carState.heading), fz = Math.cos(carState.heading);
+  const at = (a) => { const q = world.groundAt(carState.x + fx * a, carState.z + fz * a, carState.y, carSeg); return q && Math.abs(q.y - g.y) < 0.6 ? q.y : g.y; };
+  const yf = at(wz[0]), yr = at(wz[1]);
+  susp.slope = (yf - yr) / (wz[0] - wz[1]); // dingil mesafesi boyunca eğim (gidiş yönünde)
+  return yr + ((yf - yr) * -wz[1]) / (wz[0] - wz[1]);
+}
 function stepCar(dt) {
   const spec = playerCar.spec || specOf('taxi');
   const locked = Boolean(boarding);
@@ -560,9 +574,11 @@ function stepCar(dt) {
   const aMax = Math.min(9.81 * spec.grip * (spec.rwd ? 0.6 : 0.55), P / Math.max(av, 4.2));
   const dragK = (P / Math.pow(spec.vmax / 3.6, 3)) * 0.96;
   let ax = 0;
-  if (up) ax += v >= -0.5 ? aMax : 9.5;
-  if (down) ax -= v > 0.4 ? 8.6 * Math.min(1, spec.grip) : Math.min(3.2, P / Math.max(av, 4)) * (av > 9 ? 0 : 1);
-  if (handbrake) ax -= Math.sign(v) * 5.2;
+  // tekerin yola bastırdığı kuvvet: yokuşta cos(eğim) kadar azalır, teker havadaysa çekiş ve fren yok
+  const tr = c.grounded === false ? 0 : Math.cos(c.pitch);
+  if (up) ax += (v >= -0.5 ? aMax : 9.5) * tr;
+  if (down) ax -= (v > 0.4 ? 8.6 * Math.min(1, spec.grip) : Math.min(3.2, P / Math.max(av, 4)) * (av > 9 ? 0 : 1)) * tr;
+  if (handbrake) ax -= Math.sign(v) * 5.2 * tr;
   ax -= v * av * dragK + Math.sign(v) * Math.min(av * 4, up ? 0.12 : 0.55);
   ax -= 9.81 * Math.sin(c.pitch) * (av < 0.4 && !up && !down ? 0 : 1);
   const nv = v + ax * dt;
@@ -616,14 +632,17 @@ function stepCar(dt) {
   const hitsAt = (x, z) => CORNERS.some(([a, b]) => {
     const px = x + fx * a + rx * b, pz = z + fz * a + rz * b;
     if (!world.hitsBuilding(px, pz, carState.y + 0.9)) return false;
+    if (crash.carAt(px, pz, carState.y) && !world.hitsBuilding(px, pz, carState.y + 0.9, true)) return false; // itilebilir araç: carpisma.js çözer
     // yola taşan bina köşesi engel sayılmaz; eşya ve park etmiş araç sayılır
-    return !(onRoad && !world.hitsProp(px, pz, carState.y + 0.9) && world.onCarriageway(px, pz, carState.y));
+    return !(onRoad && !world.hitsProp(px, pz, carState.y + 0.9) && (world.onCarriageway(px, pz, carState.y, null, 0.25, world.netV2 ? 2.6 : 4) || world.inPassage(px, pz, carState.y + 0.9)));
   });
   // ışınlanma, yeniden doğma, araç değişimi: konum adım dışında değiştiyse eski yol parçası geçersiz
   if (Math.hypot(carState.x - carSegX, carState.z - carSegZ) > 3) carSeg = null;
+  world.carDir.x = fx * (carState.speed < 0 ? -1 : 1); world.carDir.z = fz * (carState.speed < 0 ? -1 : 1);
   const canStand = (x, z) => {
     const g = world.groundAt(x, z, carState.y, carSeg);
     if (!g || (g.water && carState.y < 2.2)) return null;
+    if (g.foreign && onRoad && groundStuck <= 0.5) return null; // bağlantısız, farklı kottaki komşu yol: kenar bariyer gibi tutar
     // köprü/istinat kenarı: korkuluk aracı tutar
     if (carState.y - g.y > 1.6 && Math.abs(carState.vy) < 0.5 && onRoad && !(g.road && groundStuck > 0.5)) return null;
     // dik set / yüksek duvar
@@ -661,15 +680,9 @@ function stepCar(dt) {
   carState.x = nx; carState.z = nz;
   carSeg = g && g.road ? g.seg : null; carSegX = nx; carSegZ = nz;
 
-  // Trafikle çarpışma
-  const hit = traffic.collide(carState.x, carState.z, carState.y, carState.heading, spec.L / 2, spec.W / 2);
-  if (hit) {
-    const px = carState.x + hit.nx * hit.pen, pz = carState.z + hit.nz * hit.pen;
-    if (!hitsAt(px, pz)) { carState.x = px; carState.z = pz; }
-    const along = fx * hit.nx + fz * hit.nz;
-    if (along * carState.speed < 0) carState.speed *= Math.abs(along) > 0.6 ? -0.15 : 0.85;
-    carState.lat *= 0.5;
-  }
+  // Araçlarla çarpışma: trafik, park etmiş ve bırakılmış araçlar (kütleli darbe, carpisma.js)
+  crash.player(carState, spec, (x, z) => hitsAt(x, z));
+  crash.step(dt);
   trams.nearCars(carState.x, carState.z, 24, (p, h, len) => {
     const dx = carState.x - p.x, dz = carState.z - p.z, sx = Math.sin(h), sz = Math.cos(h);
     const f = dx * sx + dz * sz, l = dx * sz - dz * sx;
@@ -681,19 +694,27 @@ function stepCar(dt) {
   });
 
   if (g) {
-    const targetY = g.y;
-    if (targetY >= carState.y - 0.02) {
-      carState.y += (targetY - carState.y) * Math.min(1, dt * 18);
-      carState.vy = 0;
-    } else {
-      carState.vy -= 26 * dt;
-      const step = Math.max(targetY, carState.y + carState.vy * dt);
-      // küçük inişlerde tekerlek yere yapışık kalsın
-      carState.y = carState.y - targetY < 0.6 ? carState.y + (targetY - carState.y) * Math.min(1, dt * 18) : step;
-      if (carState.y - targetY < 0.03) carState.vy = 0;
-    }
+    // Düşey: gövde iki aksın altındaki zemine (ağırlık merkezinin izdüşümünde) yay–sönümleyiciyle bağlı. Yay yalnız iter: yol gövdenin
+    // düşebileceğinden hızlı alçalırsa (tepede v²·eğrilik > g) teker yükü kalkar, gövde serbest düşer. Sabit yokuşta gövde yolu
+    // gecikmesiz izler (Aşama 4'e dek kot saniyede 18 kat yaklaşan bir süzgeçti: %27 yokuşta 20 m/sn'de 0,3 m geri kalıyordu; düşüş 26 m/sn²).
+    const ref = axleGround(g);
+    // zeminin düşey hızı = ileri hız × dingil mesafesi boyunca eğim. Kare farkı (dRef/dt) kullanılmaz: kavşak kenarındaki birkaç cm'lik
+    // basamak bir karede 0,1 m ise 6 m/sn düşey hız sayılır ve gövdeyi fırlatır. Basamağı lastik ve yay karşılar; %45'ten dik eğim yol sayılmaz.
+    const vRef = susp.ok && Math.abs(susp.slope) <= 0.45 ? carState.speed * susp.slope : 0;
+    const e = ref - carState.y, eDot = vRef - carState.vy;
+    // yayın ittiği ivme (çekemez). Teker sarkma sınırının (12 cm) ötesinde yerden kesilmiştir: yay da sönümleyici de itmez.
+    // (Aşama 6'ya dek sönümleyici havada da itiyordu: 1 m'den düşen gövde yere 4,1 yerine 2,3 m/sn ile değiyor, tepede havada süzülüyordu.)
+    const lift = e < -SUSP_DROOP ? 0 : Math.max(0, GRAV + SUSP_K * Math.min(e, SUSP_STOP) + SUSP_C * eDot);
+    carState.vy += (lift - GRAV) * dt;
+    carState.y += carState.vy * dt;
+    if (ref - carState.y > SUSP_STOP) { carState.y = ref - SUSP_STOP; carState.vy = Math.max(carState.vy, vRef); } // tampon: lastik ve süspansiyon sonu
+    // basamak çıkışı (kaldırım, kavşak kenarı): tampon gövdeyi kaldırır; yolun çok altında kalmaz
+    carState.grounded = carState.y - ref < SUSP_DROOP;
+    susp.ok = true; susp.ref = ref; susp.x = carState.x; susp.z = carState.z;
     if (!g.water) { lastGood.x = carState.x; lastGood.y = carState.y; lastGood.z = carState.z; }
-  }
+  } else susp.ok = false;
+
+  if (import.meta.env.DEV) window.__yt?.afterCar?.(dt); // sürüş gözcüsü (dev/surus.js)
 
   const tod = TODS[todIndex];
   const headPow = headlightOverride === true ? 1.3 : headlightOverride === false ? 0 : tod.head;
@@ -1198,10 +1219,11 @@ renderer.setAnimationLoop(frame);
 // Geliştirme sürümünde test/inceleme kancası (üretim derlemesine girmez)
 if (import.meta.env.DEV) {
   window.__yt = {
-    THREE, scene, camera, renderer, world, post, env, G, lampMap, people, traffic, trams, cityLife, carState, footState, freeCam, settings, keys, ui,
+    THREE, scene, camera, renderer, world, post, env, G, lampMap, people, traffic, crash, trams, cityLife, carState, footState, freeCam, settings, keys, ui,
     applyTOD,
     setMode: (m) => { mode = m; },
     getMode: () => mode,
+    isPlaying: () => playing,
     fly(x, y, z, yaw = 0, pitch = -0.3) {
       mode = 'freecam';
       Object.assign(freeCam, { x, y, z, yaw, pitch });
@@ -1209,7 +1231,7 @@ if (import.meta.env.DEV) {
     travel: startFastTravel,
     step: (dt) => { if (pendingTp) { const a = getActivePos(); world.updateTiles(a.x, a.z, 30); resolveFastTravel(); } else if (pendingTunnel) { world.updateTiles(carState.x, carState.z, 30); resolveTunnel(); } else if (mode === 'car') { if (boarding) stepBoarding(dt); stepCar(dt); placeCar(dt); } else if (mode === 'foot') { if (boarding) stepBoarding(dt); else stepFoot(dt); } updateCamera(dt); },
     toggleVehicleMode, stepBoarding: (dt) => boarding && stepBoarding(dt), isBoarding: () => Boolean(boarding), playerCar, nearestEnterable,
-    tunnel: () => pendingTunnel, resolveTunnel, carSeg: () => carSeg, setCarSeg: (s) => { carSeg = s; carSegX = carState.x; carSegZ = carState.z; },
+    tunnel: () => pendingTunnel, resolveTunnel, carSeg: () => carSeg, carSpec: () => playerCar.spec || specOf('taxi'), setCarSeg: (s) => { carSeg = s; carSegX = carState.x; carSegZ = carState.z; },
     isTraveling: () => Boolean(pendingTp),
     // test kareleri için: düşük FPS'te gölgelerin kendiliğinden kapanmasını engelle
     freezePerf: () => { autoDowngraded = true; },
@@ -1239,4 +1261,6 @@ if (import.meta.env.DEV) {
   };
   import('./dev/shots.js').then((m) => m.installShots(window.__yt));
   import('./dev/maptest.js').then((m) => m.installMapTest(window.__yt));
+  import('./dev/nettest.js').then((m) => m.installNetTest(window.__yt));
+  import('./dev/surus.js').then((m) => m.installSurus(window.__yt));
 }

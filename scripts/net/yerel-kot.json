@@ -1,0 +1,6 @@
+{
+  "aciklama": "Elle onaylanan yerel kot düzeltmeleri (build-net.mjs bölüm 4bb). x, z: düğüm (3 m içinde en yakını); y: düğüm kotu (±1,5 m, üst üste katları ayırır); dy: kot değişimi (m); r: sönme uzaklığı (yol boyunca, m).",
+  "duzeltmeler": [
+    { "ad": "15 Temmuz, Muallim Naci Caddesi yan yolu 229744147: 14 m'lik bağlantının üst kavşağı", "x": 4646.0, "z": -4988.0, "y": 21.3, "dy": -1.3, "r": 30, "neden": "Yan yol ana yoldan çıkınca 14 m'de 2,8 m tırmanıp öteki kavşağa ulaşıyor; ağız düzlenemiyor, kavşak eski sistemde kalıyordu (Aşama 4: 0,47 m basamak)" }
+  ]
+}

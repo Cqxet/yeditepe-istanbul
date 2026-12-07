@@ -12,12 +12,37 @@ npm run dev
 
 Derleme: `npm run build` (çıktı `dist/`).
 
+## Sürüş testi ve ölçümler (geliştirme sürümü)
+
+`npm run dev` ile açılan oyunda:
+
+- `?surus=mahmutbey` (`sultanahmet`, `levent`, `galata`, `15temmuz`) elle sürüş testini açar; oyun içinde I tuşu da açar. Mavi oklar görevi gösterir. K: tamam, J: burada sorun var, I: sıradaki görev, Shift+I: sıradaki bölge, Y: başa dön, U: paneli gizle. Kayıt: `.shots/surus/`
+- `?net=0` eski yol ağıyla açar (karşılaştırma için)
+- `?dizi=1` çizilen geometrinin işlemci kopyasını tutar (geometri okuyan testler ister)
+
+Başsız testler (Chrome ya da Edge, ek paket yok; `<adres>` çalışan geliştirme sunucusu):
+
+| Komut | Ne ölçer |
+|---|---|
+| `node scripts/test/surus.mjs <adres> <etiket> oto hepsi` | Beş bölgede otomatik sürüş (`alan`: kaplama taraması, `canli`: trafikle gerçek zamanlı) |
+| `node scripts/test/trafik.mjs <adres> <etiket> mahmutbey 120 777,1,2` | Trafik davranışı, sabit tohumla |
+| `node scripts/test/fps.mjs <adres> <etiket>` | CPU ve GPU kare süresi, FPS |
+| `node scripts/test/bellek.mjs <adres> <etiket>` | Karo kurma süresi, bellek tepesi, sızıntı |
+| `node scripts/test/uzun-surus.mjs <adres> <etiket> 20` | 20 dakikalık gerçek zamanlı sürüşte kare süresi ve bellek |
+| `node src/dev/net-bosluk.mjs hepsi` | Yol yüzeyindeki boşluklar (karo dosyalarından) |
+| `node src/dev/net-kot.mjs hepsi` | Yükseklik basamakları |
+| `node src/dev/net-bina.mjs hepsi` | Yola taşan binalar (`HAM=1`: kural uygulanmadan) |
+
+Çevrimdışı denetimler bütün haritada bellek ister: `node --max-old-space-size=7000 src/dev/net-bosluk.mjs hepsi`
+
 ## Klasörler
 
 - `src/` — oyun kodu; `src/gfx/` atmosfer, bulut, su (FFT), malzeme ve son işlem
 - `public/tiles/` — üretilmiş harita karoları
 - `public/models/`, `public/people/`, `public/textures/` — araç, insan ve doku dosyaları
 - `scripts/build-tiles.mjs` — karo üretici (`npm run tiles`; `.cache/` içinde OSM PBF, DEM ve bina verisi ister)
+- `scripts/build-net-all.mjs` — yol ağı v2 üretici (`npm run net`, ~30 dk; `public/tiles/net/`). Karolara dokunmaz; `.cache/osm/Istanbul.osm.pbf` ister. Tek bölge: `node scripts/build-net.mjs --range x0,x1,z0,z1`
+- `scripts/net/` — yol ağı üreticisinin parçaları (geometri, yükseklik, şeritler, bina kuralı `bina.mjs`)
 - `scripts/build-vehicles.mjs` — araç GLB üretici (`.cache/veh/` içinde kaynak modelleri ister)
 
 Kaynak veriler (`.cache/`) depoda yoktur; oyunu çalıştırmak için gerekmez.

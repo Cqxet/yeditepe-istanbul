@@ -90,9 +90,17 @@ export function installMapTest(yt) {
     while (yt.tunnel() && performance.now() - t0 < 20000) { yt.step(dt); await yieldNow(); }
   }
 
+  // Yay takibi (pure pursuit): bakılan noktadan geçen yayın istediği direksiyon ile o anki direksiyonun farkı.
+  // Tuşlar aç/kapa olduğundan direksiyon hedefin iki yanında küçük adımlarla tutulur; tam kırıp geri toplama salınımı olmaz.
+  function steerTo(spec, c, look) {
+    const wb = spec.wz[0] - spec.wz[1], av = Math.abs(c.speed), md = Math.min(0.62, (1.2 * spec.grip * 9.81 * wb) / Math.max(1, av * av) + 0.018);
+    const ex = look[0] - c.x, ez = look[2] - c.z, D = Math.hypot(ex, ez) || 1, lat = ex * Math.cos(c.heading) - ez * Math.sin(c.heading);
+    return Math.max(-1, Math.min(1, Math.atan((wb * 2 * lat) / (D * D)) / md)) - c.steer;
+  }
+
   // ---------- sürüş ----------
   // opts: v hedef hız (m/sn), teleport: true ise uzun tünel (rotada bir yerde ışınlanma beklenir), exitR: ışınlanma sonrası rota
-  async function drive(R, { v = 15, teleport = false, exitR = null, maxSecs = null, trace = false } = {}) {
+  async function drive(R, { v = 15, teleport = false, exitR = null, maxSecs = null, trace = false, bak = 0.7, takip = false } = {}) {
     const res = { rotaUzunlugu: Math.round(R.L) };
     const tr = trace ? [] : null;
     const p0 = R.P[0], p1 = R.P[Math.min(R.P.length - 1, 3)];
@@ -129,10 +137,11 @@ export function installMapTest(yt) {
       const nr = nearest(cur, carState.x, carState.z, hint);
       hint = nr.i;
       // otomatik pilot: önden bakan nokta, açı farkına göre A/D; virajda yanal ivme ≤ 3,5 m/sn² olacak hıza iner
-      const look = pointAt(cur, Math.min(cur.L + 10, nr.s + Math.max(5, Math.abs(carState.speed) * 0.7)));
+      const look = pointAt(cur, Math.min(cur.L + 10, nr.s + Math.max(takip ? 4.2 : 5, Math.abs(carState.speed) * bak)));
       let da = Math.atan2(look[0] - carState.x, look[2] - carState.z) - carState.heading;
       da = Math.atan2(Math.sin(da), Math.cos(da));
       keys.KeyA = da > 0.02; keys.KeyD = da < -0.02;
+      if (takip) { const u = steerTo(yt.carSpec(), carState, look); keys.KeyA = u > 0.06; keys.KeyD = u < -0.06; }
       let vt = v;
       for (const s0 of [0, 10, 20, 30]) {
         const a = pointAt(cur, nr.s + s0), b = pointAt(cur, nr.s + s0 + 6), c = pointAt(cur, nr.s + s0 + 12);
@@ -140,7 +149,11 @@ export function installMapTest(yt) {
         t = Math.abs(Math.atan2(Math.sin(t), Math.cos(t)));
         if (t > 0.01) vt = Math.min(vt, Math.max(5, Math.sqrt(3.5 * (6 / t))));
       }
-      keys.KeyW = carState.speed < vt - 0.5; keys.KeyS = carState.speed > vt + 1.5;
+      if (takip) { // 45 m ileriye kadar her 3 m'de viraj hızı, oraya kadar 4 m/sn² frenle inilebilecek hız
+        vt = v;
+        for (let s = 0; s < 45; s += 3) { const a = pointAt(cur, nr.s + s - 3), b = pointAt(cur, nr.s + s), c = pointAt(cur, nr.s + s + 3); let t = Math.atan2(c[0] - b[0], c[2] - b[2]) - Math.atan2(b[0] - a[0], b[2] - a[2]); t = Math.abs(Math.atan2(Math.sin(t), Math.cos(t))); if (t > 0.01 && nr.s + s + 3 < cur.L) { const k = Math.max(4, Math.sqrt(3 * (3 / t))); vt = Math.min(vt, Math.sqrt(k * k + 8 * Math.max(0, s - 2))); } }
+      }
+      keys.KeyW = carState.speed < vt - 0.5; keys.KeyS = carState.speed > vt + (takip ? 0.6 : 1.5);
       yt.step(dt);
       if (yt.tunnel()) await finishTunnel(dt);
       const jumpD = Math.hypot(carState.x - prevX, carState.z - prevZ);
@@ -194,10 +207,11 @@ export function installMapTest(yt) {
 
   // traffic çarpışması testi bozmasın; oyun döngüsü dursun
   async function session(fn) {
-    const tc = yt.traffic.collide;
+    const tc = yt.traffic.collide, cp = yt.crash.player;
     yt.traffic.collide = () => null;
+    yt.crash.player = () => null; // araç–araç çarpışması (carpisma.js) da kapalı
     yt.pauseLoop(true);
-    try { return await fn(); } finally { yt.traffic.collide = tc; yt.pauseLoop(false); }
+    try { return await fn(); } finally { yt.traffic.collide = tc; yt.crash.player = cp; yt.pauseLoop(false); }
   }
 
   const rampD = (r, s) => { const t = Math.max(0, Math.min(1, 1 - s / r.L)); return r.D * t * t * (3 - 2 * t); }; // world.js ile aynı
@@ -562,6 +576,6 @@ export function installMapTest(yt) {
     return res;
   }
 
-  Object.assign(T, { tubes, branches, bridges, tunnels, walls, scan, scanRegion, all, drive, route, save });
+  Object.assign(T, { tubes, branches, bridges, tunnels, walls, scan, scanRegion, all, drive, route, save, session, ensureLoaded, steerTo });
   yt.mapTest = T;
 }

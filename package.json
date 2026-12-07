@@ -6,7 +6,8 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
-    "tiles": "node --max-old-space-size=7000 scripts/build-tiles.mjs"
+    "tiles": "node --max-old-space-size=7000 scripts/build-tiles.mjs",
+    "net": "node scripts/build-net-all.mjs"
   },
   "dependencies": {
     "three": "^0.187.0"

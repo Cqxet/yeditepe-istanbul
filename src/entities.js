@@ -3,6 +3,9 @@ import { createFerryKit, builder, capsule } from './ferries.js';
 import { CATALOG, streetGeo, hqStreetGeo, setHQTrafficNight, specOf, loadFull, typeOf } from './vehicleModels.js';
 import { upgradeVehicleToAAA } from './aaaVehicle.js';
 import { upgradeHQVehicle } from './hqVehicle.js';
+import { section, laneCenter, connectLanes, mergeLane, connector, signalState, signalAxis, signalEntry, signalClock, SIGNAL_T } from './roadnet.js';
+import { G as GFX } from './gfx/materials.js';
+import { railStep, wreckStep } from './carpisma.js';
 
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 const angDiff = (a, b) => Math.atan2(Math.sin(a - b), Math.cos(a - b));
@@ -284,18 +287,34 @@ export function createTrafficSystem(scene, world) {
   const endNode = (e) => (e.dir > 0 ? e.seg.b : e.seg.a);
   const dirOf = (e) => [e.seg.dx * e.dir, e.seg.dz * e.dir];
 
-  function pickNext(e, type) {
+  // Tekrarlanabilir trafik (test): tohum verilince bütün seçimler aynı sırayla yapılır; aday listeleri karo yükleme sırasından bağımsız sıralanır.
+  let rnd = Math.random, fixed = false;
+  const segOrd = (p, q) => p.ax - q.ax || p.az - q.az || p.bx - q.bx || p.bz - q.bz || p.ay - q.ay;
+  function seed(n) {
+    fixed = n != null; rnd = Math.random;
+    if (fixed) { let h = n >>> 0; rnd = () => { h = (h + 0x6d2b79f5) | 0; let t = Math.imul(h ^ (h >>> 15), 1 | h); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
+    for (const a of cars) { a.active = false; a.zone = null; a.pp = null; }
+    pool = []; poolT = 0; warm = 0; tick = 0;
+    if (fixed) signalClock.t = 0;
+  }
+
+  function pickNext(e, type, room) { // room: bulunduğu yolda şerit değiştirmek için kalan düz mesafe (m)
     const n = endNode(e);
     const [dx, dz] = dirOf(e);
     let tot = 0;
-    const opts = [];
+    const opts = [], lk = e.seg.rd.net && n.nb.length > 2 ? links(n, e.seg, e.dir) : null;
     for (const s of n.nb) {
       if (s === e.seg || !drivable(s)) continue;
       const dir = s.a === n ? 1 : -1;
       if (oneWay(s) && dir < 0) continue;
-      const al = dx * s.dx * dir + dz * s.dz * dir;
+      const lo = lk ? lk.outs.findIndex((q) => q.s === s) : -1, al = lo >= 0 ? lk.outs[lo].al : dx * s.dx * dir + dz * s.dz * dir; // v2: kısa parça yerine kolun yönü
       if (al < -0.65) continue;
       let w = 0.35 + Math.max(0, al) * 3;
+      if (lo >= 0 && !lk.con.some((c) => c.o === lo && c.i === e.lane)) { // bulunduğu şeritten gidilmiyor: önce şerit değiştirmek gerekir; yer yoksa o yola sapılmaz
+        let d = 9;
+        for (const c of lk.con) if (c.o === lo) d = Math.min(d, Math.abs(c.i - e.lane));
+        w *= d < 9 && shiftLen(d * 3.4, e.seg) <= room ? 0.4 : 1e-4;
+      }
       if (s.k === 3) w *= type === 'bus' || type === 'truck' ? 0.01 : 0.08;
       if (s.k < e.seg.k) w *= 1.6;
       if (s.k > e.seg.k) w *= 0.6;
@@ -304,7 +323,8 @@ export function createTrafficSystem(scene, world) {
       tot += w;
     }
     if (!opts.length) return null;
-    let r = Math.random() * tot;
+    if (fixed) opts.sort((p, q) => segOrd(p[0], q[0]));
+    let r = rnd() * tot;
     for (const [s, dir, w] of opts) { r -= w; if (r <= 0) return { seg: s, dir }; }
     const o = opts[opts.length - 1];
     return { seg: o[0], dir: o[1] };
@@ -313,7 +333,7 @@ export function createTrafficSystem(scene, world) {
   // karşı yönlü bitişik yolla üst üste binen sol kenar payı (bölünmüş yollar)
   function leftClip(seg) {
     if (seg.lc !== undefined) return seg.lc;
-    if (!seg.ow || !seg.tile.done) return 0;
+    if (!seg.ow || !seg.tile.done || seg.rd.net) return 0; // v2'de karşı yönle çakışan kenar kaplamada kırpılmış
     const mx = (seg.ax + seg.bx) / 2, mz = (seg.az + seg.bz) / 2, my = (seg.ay + seg.by) / 2;
     let clip = 0;
     for (const q of world.collectSegments(mx, mz, 45, (q) => q.ow && q.k <= 3 && q !== seg && q.dx * seg.dx + q.dz * seg.dz < -0.5)) {
@@ -334,20 +354,217 @@ export function createTrafficSystem(scene, world) {
     return l * (hw / n) + (pk ? 0.05 : 0);
   }
 
+  // ---------- v2 şerit ağı (karo net kaydı olan yollar) ----------
+  // Şerit numarası sürüş yönünde soldan sağa. Konum, yol parçasının iki ucundaki gerçek kesitten gelir (roadnet.js section);
+  // düğümde hangi şeridin nereye gittiğini connectLanes / mergeLane söyler. Kavşak poligonu ve ana yolun içinde kalan
+  // bağlantı parçaları "yumuşak"tır: araç orada ekseni değil, giriş şeridinden çıkış şeridine giden eğriyi (connector) izler.
+  const isSoft = (s) => Boolean(s.j || s.hid || s.tap);
+  const SC = [0, 0, 0, 0];
+  const laneN = (s, dir) => (!s.rd.net || (oneWay(s) && !s.ow) ? laneCount(s) : parkLane(s) ? Math.min(dir > 0 ? s.rd.nF : s.rd.nB, laneCount(s)) : dir > 0 ? s.rd.nF : s.rd.nB) || 1;
+  // şeridin parça ucundaki yanal konumu (sürüş yönünün sağı +); end 0: a ucu, 1: b ucu
+  function lanePos(s, dir, lane, end) {
+    if (oneWay(s) && !s.ow) return 0;
+    const r = s.rd, soft = isSoft(s), pk = parkLane(s) ? 1.7 : 0;
+    const nF = laneN(s, 1), nB = s.ow ? 0 : laneN(s, -1);
+    section(soft ? s.w / 2 : end ? s.l1 : s.l0, soft ? s.w / 2 : end ? s.r1 : s.r0, s.w, nF, nB, s.k, r.wide && !soft ? r.wide[s.i] : 0, r.link, pk, SC);
+    return -dir * laneCenter(SC[0], SC[1], SC[2], SC[3], s.k, dir, Math.min(lane, (dir > 0 ? SC[2] : SC[3]) - 1));
+  }
+  function entry(a, seg, dir, lane) {
+    if (!seg.rd.net) { const off = laneOffset(seg, a.lane); return { seg, dir, len: seg.len, lane: a.lane, off, oa: off, ob: off, cx: null, c0: 0, soft: false }; }
+    const e = { seg, dir, len: seg.len, lane, off: 0, oa: 0, ob: 0, cx: null, c0: 0, soft: isSoft(seg) };
+    setLane(e, lane);
+    return e;
+  }
+  function setLane(e, lane) { e.lane = lane; e.oa = lanePos(e.seg, e.dir, lane, e.dir > 0 ? 0 : 1); e.ob = lanePos(e.seg, e.dir, lane, e.dir > 0 ? 1 : 0); e.off = (e.oa + e.ob) / 2; }
+  // düğümden çıkan / düğüme gelen kolun 12 m'lik yönü (kısa parçaların açısı yanıltmasın)
+  function armDir(n, s) {
+    let x = n.x, z = n.z, m = n, e = s, l = 0;
+    for (let q = 0; q < 12; q++) {
+      m = e.a === m ? e.b : e.a; x = m.x; z = m.z; l += e.len;
+      if (l > 12 || m.nb.length !== 2) break;
+      e = m.nb[0] === e ? m.nb[1] : m.nb[0];
+    }
+    const d = Math.hypot(x - n.x, z - n.z) || 1;
+    return [(x - n.x) / d, (z - n.z) / d];
+  }
+  // seg'den (dir yönünde) n düğümüne gelen araç için: { outs: [{ s, dir, al }], con: [{ i, o, j }] }
+  function links(n, seg, dir) {
+    if (!n.ln || n.lv !== n.nb.length) { n.ln = new Map(); n.lv = n.nb.length; }
+    let r = n.ln.get(seg);
+    if (r && r.outs.every((q) => n.nb.includes(q.s))) return r;
+    const u = armDir(n, seg), ux = -u[0], uz = -u[1], outs = [];
+    for (const s of n.nb) {
+      if (s === seg || !drivable(s)) continue;
+      const d = s.a === n ? 1 : -1;
+      if (oneWay(s) && d < 0) continue;
+      const v = armDir(n, s), al = ux * v[0] + uz * v[1];
+      outs.push({ s, dir: d, al, ang: Math.atan2(v[0] * uz - v[1] * ux, al), n: laneN(s, d), link: s.rd.link });
+    }
+    const N = laneN(seg, dir), T = dir > 0 ? seg.rd.tF : seg.rd.tB;
+    let con;
+    const go = outs.filter((o) => o.al >= -0.65);
+    if (go.length === 1 && outs.length === 1) {
+      const o = go[0];
+      // aynı yola giren öteki kollar (katılma)
+      let before = 0, others = 0;
+      for (const s of n.nb) {
+        if (s === seg || s === o.s || !drivable(s)) continue;
+        const d = s.b === n ? 1 : -1;
+        if (oneWay(s) && d < 0) continue;
+        const v = armDir(n, s), c = -(v[0] * ux + v[1] * uz);
+        if (c < 0.3) continue;
+        others++;
+        if (v[0] * uz - v[1] * ux > 0) before += laneN(s, d); // kolun kendisi solda
+      }
+      con = others ? Array.from({ length: N }, (_, i) => ({ i, o: 0, j: mergeLane(i, before, N, o.n) })) : connectLanes({ n: N, turns: T }, outs);
+    } else con = connectLanes({ n: N, turns: n.nb.length > 2 ? T : null }, outs);
+    r = { outs, con };
+    if (seg.tile.done) n.ln.set(seg, r);
+    return r;
+  }
+  // D metre yana geçmek için gereken yol: en çok 1,7 m/sn yanal hız
+  const shiftLen = (D, seg) => Math.abs(D) * Math.max(4.5, vmax(seg) / 1.7);
+  // yanal geçiş kaydı: şerit numarasının değiştiği J'deki konum farkı D, p…q arasına yayılır (p ve q'nun J'ye göre yeri serbesttir).
+  // kind: 0 ek yeri ortalanır, 1 yol daralıyor (J'den önce biter), 2 yol açılıyor (J'den sonra başlar). lim: en geç bitiş
+  function addShift(a, J, D, lim, kind = 0) {
+    if (Math.abs(D) < 0.05) return;
+    const L = clamp(shiftLen(D, a.path[a.path.length - 1].seg), 6, 160);
+    let from = a.odo + 0.5; // kavşak çizgisi üstünde yanal geçiş uygulanmaz: geçiş ondan sonra başlar
+    for (let i = a.path.length - 1, d = endOdo(a, i); i > a.cur; i--) { if (a.path[i].soft && d <= J + 0.01) { from = Math.max(from, d); break; } d -= a.path[i].len; }
+    let q = kind === 1 ? J + 1 : kind === 2 ? J + L : J + L / 2, p = q - L;
+    if (p < from) { p = from; q = p + L; }
+    if (q > lim) { q = Math.max(lim, p + 4); p = Math.max(from, q - L); }
+    (a.sf ||= []).push({ D, J, p, q: Math.max(q, p + 4), lim });
+  }
+  // raw() için: at konumundaki toplam yanal geçiş
+  function shiftAt(a, at) {
+    let o = 0;
+    for (const f of a.sf) o += f.D * ((at <= f.p ? 0 : at >= f.q ? 1 : ss(at, f.p, f.q)) - (at >= f.J ? 1 : 0));
+    return o;
+  }
+  const endOdo = (a, k) => { let d = a.odo - a.s; for (let i = a.cur; i <= k; i++) d += a.path[i].len; for (let i = k + 1; i < a.cur; i++) d -= a.path[i].len; return d; }; // path[k] sonunun odo karşılığı
+  // path sonuna yeni parça ekle: şerit bağlantısı, gerekiyorsa kavşaktan önce şerit değiştirme, kavşak eğrisi
+  function append(a, nx) {
+    const last = a.path[a.path.length - 1], n = endNode(last), S = last.seg, net = S.rd.net || nx.seg.rd.net;
+    if (!net) { a.path.push(entry(a, nx.seg, nx.dir, a.lane)); return; }
+    let lane = last.lane;
+    if (!(S.rd === nx.seg.rd && n.nb.length === 2)) {
+      const { outs, con } = links(n, S, last.dir), o = outs.findIndex((q) => q.s === nx.seg), L = con.filter((c) => c.o === o);
+      if (L.length) {
+        let c = L.filter((q) => q.i === last.lane);
+        c = c.length ? c[Math.floor(rnd() * c.length)] : L.reduce((p, q) => (Math.abs(q.i - last.lane) < Math.abs(p.i - last.lane) ? q : p));
+        if (c.i !== last.lane && !moveTo(a, c.i)) { a.wrong = (a.wrong || 0) + 1; }
+        lane = c.j;
+      } else lane = Math.min(lane, laneN(nx.seg, nx.dir) - 1);
+    }
+    const e = entry(a, nx.seg, nx.dir, lane);
+    const J = endOdo(a, a.path.length - 1);
+    a.path.push(e);
+    const prev = a.path[a.path.length - 2];
+    if (!e.soft && !prev.soft) { const n0 = laneN(prev.seg, prev.dir), n1 = laneN(e.seg, e.dir), kind = n1 < n0 ? 1 : n1 > n0 ? 2 : 0; addShift(a, J, e.oa - prev.ob, kind === 1 ? J + 1.5 : Infinity, kind); }
+    else if (!e.soft) curve(a, a.path.length - 1);
+  }
+  // güzergâhın sonundan geriye, şerit değiştirmeye uygun kesintisiz kısım: [ilk parça, uzunluk]. İlk parçanın önü de normal olmalı (kavşak eğrisinin ucu değişmesin)
+  function runBack(a) {
+    const k = a.path.length - 1, zx = a.zone && a.zone.granted ? a.zone.x : -1e9; // hakkı alınmış kavşak bölgesinin içinde çizgi değişmez: ötekiler bu çizgiye göre geçiş aldı
+    let i = k + 1, l = 0, d = endOdo(a, k);
+    while (i - 1 > a.cur && !a.path[i - 1].soft && !a.path[i - 2].soft && a.path[i - 1].seg.rd === a.path[k].seg.rd && l < 320 && (d -= a.path[i - 1].len) >= zx) { i--; l += a.path[i].len; }
+    return [i, l];
+  }
+  // kavşağa bağlı olmayan şeritteyse: son düz kısımda gereken şeride geç (yol yetmiyorsa geçme)
+  function moveTo(a, lane) {
+    const k = a.path.length - 1, [i0, room] = runBack(a), D0 = Math.abs(lane - a.path[k].lane) * 3.4, need = shiftLen(D0, a.path[k].seg);
+    if (i0 > k || room < Math.min(need * 0.7, need - 3)) return false;
+    let i = k, l = a.path[k].len;
+    while (i > i0 && l < need * 1.5 + 12) { i--; l += a.path[i].len; }
+    for (let q = i; q <= k; q++) setLane(a.path[q], Math.min(lane, laneN(a.path[q].seg, a.path[q].dir) - 1));
+    const J = endOdo(a, i - 1), end = endOdo(a, k);
+    if (a.sf) a.sf = a.sf.filter((f) => f.J < J - 0.01 || f.J > end + 0.01); // bu aralıktaki eski geçişler yeniden kurulur
+    for (let q = i; q <= k; q++) addShift(a, endOdo(a, q - 1), a.path[q].oa - a.path[q - 1].ob, end - 2, q === i ? 2 : 0);
+    if (a.zone) a.zone.old = true; // ayırtılan bölgenin noktaları yeni şeritle yeniden alınır
+    return true;
+  }
+  // k: yumuşak diziden sonraki ilk normal parça. Diziyi giriş ve çıkış şeridi arasındaki tek çizgiye bağla (c.pl: x, z, kat edilen yol).
+  // Adaylar sırayla: Bezier (connector), sonra köşeleri gittikçe az yuvarlanmış yol ekseni + şerit payı. Kaplamada kalan ilk aday kullanılır.
+  // Parçaların sürülen uzunluğu (e.len) çizgiye göre ölçeklenir: hız, takip mesafesi ve durma noktası gerçek metreyle hesaplanır.
+  function curve(a, k) {
+    let i = k - 1;
+    while (i >= 0 && a.path[i].soft) i--;
+    if (i < 0) return;
+    const A = a.path[i], B = a.path[k], P = a.path, pt = (e, end) => { const g = e.seg, t = (e.dir > 0) === end ? 1 : 0, o = end ? e.ob : e.oa; return [g.ax + (g.bx - g.ax) * t - g.dz * e.dir * o, 0, g.az + (g.bz - g.az) * t + g.dx * e.dir * o]; };
+    let L = 0, hasJ = false;
+    const c = { a: pt(A, true), ta: dirOf(A), b: pt(B, false), tb: dirOf(B), L: 0, len: 0, pl: null, ax: false };
+    for (let q = i + 1; q < k; q++) { P[q].cx = c; P[q].c0 = L; L += P[q].seg.len; if (P[q].seg.j) hasJ = true; }
+    c.L = L || 1;
+    const on = (x, z) => {
+      for (let q = i; q <= k; q++) {
+        const g = P[q].seg, J = g.j && world.juncs.get(g.j), t = clamp((x - g.ax) * g.dx + (z - g.az) * g.dz, 0, g.len);
+        if (Math.hypot(x - g.ax - g.dx * t, z - g.az - g.dz * t) < g.hw - 0.9) return true;
+        if (g.tap && world.onCarriageway(x, z, g.ay, null, 0.9)) return true;
+        if (J && [-0.9, 0.9].every((o) => { const y = world.juncY(J, x + o, z), w = world.juncY(J, x, z + o); return y === y && w === w; })) return true;
+      }
+      return false;
+    };
+    const take = (N, f) => { const pl = new Float32Array((N + 1) * 3); let s = 0, off = 0; for (let q = 0; q <= N; q++) { const [x, z] = f(q / N); if (q) s += Math.hypot(x - pl[q * 3 - 3], z - pl[q * 3 - 2]); pl[q * 3] = x; pl[q * 3 + 1] = z; pl[q * 3 + 2] = s; if (hasJ && q && q < N && !on(x, z)) off++; } return { pl, off, len: s }; };
+    const N = clamp(Math.ceil(c.L / 1.2), 8, 64);
+    let best = take(N, (u) => { connector(c.a, c.ta, c.b, c.tb, u, cv); return [cv[0], cv[2]]; });
+    if (best.off || best.len < c.L * 0.6) { // ikinci koşul: uzak düğümden U dönüşü, eğri refüjün üstünden geçerdi
+      if (best.len < c.L * 0.6) best.off += N;
+      const M = Math.max(4, Math.ceil(c.L)), X = new Float64Array(M + 1), Z = new Float64Array(M + 1);
+      const axis = (d) => { // eksen üstünde d; uçların dışında giriş / çıkış doğrusu
+        if (d <= 0) { const g = P[i + 1]; const s = g.dir > 0 ? [g.seg.ax, g.seg.az] : [g.seg.bx, g.seg.bz]; return [s[0] + c.ta[0] * d, s[1] + c.ta[1] * d]; }
+        for (let q = i + 1; q < k; q++) { const e = P[q], g = e.seg; if (d <= g.len || q === k - 1) { const m = Math.min(d, g.len), t = e.dir > 0 ? m : g.len - m; return [g.ax + g.dx * t + c.tb[0] * (d - m), g.az + g.dz * t + c.tb[1] * (d - m)]; } d -= g.len; }
+      };
+      for (const R of [8, 5, 3, 1.5]) {
+        for (let m = 0; m <= M; m++) { let x = 0, z = 0; for (let h = -4; h <= 4; h++) { const q = axis((m / M) * c.L + (h / 4) * R); x += q[0]; z += q[1]; } X[m] = x / 9; Z[m] = z / 9; }
+        const t = take(M, (u) => {
+          const m = Math.round(u * M), m0 = Math.max(0, m - 1), m1 = Math.min(M, m + 1), d = Math.hypot(X[m1] - X[m0], Z[m1] - Z[m0]) || 1, o = A.ob + (B.oa - A.ob) * ss(u, 0, 1);
+          const tx = m === 0 ? c.ta[0] : m === M ? c.tb[0] : (X[m1] - X[m0]) / d, tz = m === 0 ? c.ta[1] : m === M ? c.tb[1] : (Z[m1] - Z[m0]) / d;
+          let x = X[m] - tz * o, z = Z[m] + tx * o;
+          const u0 = 1 - Math.min(1, (u * c.L) / R), u1 = 1 - Math.min(1, ((1 - u) * c.L) / R); // uçlarda giriş ve çıkış şeridine tam otursun
+          if (u0 > 0 || u1 > 0) { const pa = axis(0), pb = axis(c.L), ea = [pa[0] - c.ta[1] * A.ob, pa[1] + c.ta[0] * A.ob], eb = [pb[0] - c.tb[1] * B.oa, pb[1] + c.tb[0] * B.oa]; const sa = [X[0] - c.ta[1] * A.ob, Z[0] + c.ta[0] * A.ob], sb = [X[M] - c.tb[1] * B.oa, Z[M] + c.tb[0] * B.oa]; x += (ea[0] - sa[0]) * u0 + (eb[0] - sb[0]) * u1; z += (ea[1] - sa[1]) * u0 + (eb[1] - sb[1]) * u1; }
+          return [x, z];
+        });
+        if (t.off < best.off) { best = t; c.ax = true; }
+        if (!t.off) break;
+      }
+    }
+    c.pl = best.pl; c.len = Math.max(0.5, best.len); c.off = best.off;
+    const f = c.len / c.L;
+    for (let q = i + 1; q < k; q++) { P[q].len = P[q].seg.len * f; P[q].c0 *= f; }
+    const s0 = endOdo(a, i);
+    if (a.sf) for (const g of a.sf) if (g.J <= s0 + 0.01) { g.lim = Math.min(g.lim, s0); if (g.q > s0) { const w = g.q - g.p; g.q = Math.max(s0, a.odo + 1); g.p = Math.max(a.odo + 0.1, Math.min(g.p, g.q - w)); if (g.p > g.q - 1) g.p = g.q - 1; } } // şerit geçişi kavşağa girmeden biter
+  }
+  // c.pl üstünde s metre: konum cv[0], cv[2]; yön cv[3], cv[4]
+  function along(c, s) {
+    const p = c.pl, n = p.length / 3;
+    let a = 0, b = n - 1;
+    while (b - a > 1) { const m = (a + b) >> 1; if (p[m * 3 + 2] <= s) a = m; else b = m; }
+    const d = p[b * 3 + 2] - p[a * 3 + 2] || 1, t = clamp((s - p[a * 3 + 2]) / d, 0, 1), ex = p[b * 3] - p[a * 3], ez = p[b * 3 + 1] - p[a * 3 + 1];
+    cv[0] = p[a * 3] + ex * t; cv[2] = p[a * 3 + 1] + ez * t; cv[3] = ex / d; cv[4] = ez / d;
+  }
+
   // Yol üzerinde s konumundaki ham şerit noktası (path[cur] başına göre)
-  const out = [0, 0, 0];
+  const out = [0, 0, 0], cv = [0, 0, 0, 0, 0];
   const ss = (x, p, q) => { const t = clamp((x - p) / (q - p), 0, 1); return t * t * (3 - 2 * t); };
   function raw(a, s) {
     let i = a.cur;
     const at = a.odo + s - a.s;
-    while (s < 0 && i > 0) { i--; s += a.path[i].seg.len; }
-    while (i < a.path.length - 1 && s > a.path[i].seg.len) { s -= a.path[i].seg.len; i++; }
-    const e = a.path[i], g = e.seg, t = e.dir > 0 ? s : g.len - s;
+    while (s < 0 && i > 0) { i--; s += a.path[i].len; }
+    while (i < a.path.length - 1 && s > a.path[i].len) { s -= a.path[i].len; i++; }
+    const e = a.path[i], g = e.seg, sg = e.len === g.len ? s : (s * g.len) / e.len, t = e.dir > 0 ? sg : g.len - sg;
     // şerit konumu segmentler arasında yumuşak geçer
-    let off = e.off;
+    const pv = i > 0 ? a.path[i - 1] : null, nw = i < a.path.length - 1 ? a.path[i + 1] : null;
+    if (e.cx) { // kavşak çizgisi (kot yolun ekseninden: poligon da ekseni izler)
+      along(e.cx, e.c0 + s);
+      const o = a.dg ? a.dg.D * (ss(at, a.dg.p, a.dg.q) - ss(at, a.dg.r, a.dg.t)) : 0;
+      out[0] = cv[0] - cv[4] * o; out[1] = g.ay + ((g.by - g.ay) * clamp(t, 0, g.len)) / g.len; out[2] = cv[2] + cv[3] * o;
+      return out;
+    }
+    let off = e.oa + (e.ob - e.oa) * clamp(s / g.len, 0, 1);
     const B = Math.min(11, g.len / 2);
-    if (s < B && i > 0) off += (a.path[i - 1].off - off) * 0.5 * (1 - Math.max(0, s) / B);
-    else if (s > g.len - B && i < a.path.length - 1) off += (a.path[i + 1].off - off) * 0.5 * Math.min(1, (s - g.len + B) / B);
+    if (g.rd.net) { if (a.sf) off += shiftAt(a, at); } else if (s < B && pv) off += (pv.off - off) * 0.5 * (1 - Math.max(0, s) / B);
+    else if (s > g.len - B && nw) off += (nw.off - off) * 0.5 * Math.min(1, (s - g.len + B) / B);
     if (a.dg) off += a.dg.D * (ss(at, a.dg.p, a.dg.q) - ss(at, a.dg.r, a.dg.t)); // duran engelin yanından geçiş
     const ox = -g.dz * e.dir * off, oz = g.dx * e.dir * off; // sağ
     out[0] = g.ax + g.dx * t + ox;
@@ -361,22 +578,31 @@ export function createTrafficSystem(scene, world) {
     for (const k of [-1, -0.5, 0, 0.5, 1]) { const p = raw(a, s + k * r); acc[0] += p[0]; acc[1] += p[1]; acc[2] += p[2]; }
     return [acc[0] / 5, acc[1] / 5, acc[2] / 5];
   }
+  // kavşak poligonunun üstünde: eksen kotu yerine çizilen yüzeyin kotu (kollar farklı kottan gelince ikisi ayrışır)
+  function softY(a, q) {
+    for (const k of [a.cur, a.cur + 1, a.cur - 1]) { const e = a.path[k], J = e && e.seg.j && world.juncs.get(e.seg.j); if (J) { const y = world.juncY(J, q[0], q[2]); if (y === y && Math.abs(y - q[1]) < 1.5) return y; } }
+    return NaN;
+  }
   function extend(a, need) {
     let have = -a.s;
-    for (let i = a.cur; i < a.path.length; i++) have += a.path[i].seg.len;
-    while (have < need) {
-      const nx = pickNext(a.path[a.path.length - 1], a.type);
-      if (!nx) return false;
-      nx.off = laneOffset(nx.seg, a.lane);
-      a.path.push(nx);
-      have += nx.seg.len;
+    for (let i = a.cur; i < a.path.length; i++) have += a.path[i].len;
+    for (let g = 0; have < need || (a.path[a.path.length - 1].soft && g < 40); g++) { // kavşağın içinde durma: çıkış parçası da eklensin
+      const nx = pickNext(a.path[a.path.length - 1], a.type, runBack(a)[1]);
+      if (!nx) return have >= need;
+      append(a, nx);
+      have += a.path[a.path.length - 1].len;
     }
+    if (a.sf && a.sf.length && a.sf[0].q < a.odo - 30 && a.sf[0].J < a.odo - 30) a.sf.shift();
     return true;
   }
-  function trim(a) { while (a.cur > 3) { a.path.shift(); a.cur--; } }
+  function trim(a) { // aracın arkasında en az 3 parça ve 14 m kalsın (v2'de parçalar kısa olabilir)
+    let b = 0;
+    for (let i = 0; i < a.cur; i++) b += a.path[i].len;
+    while (a.cur > 3 && b - a.path[0].len > 14) { b -= a.path[0].len; a.path.shift(); a.cur--; }
+  }
 
   // ---- Kavşak bölgeleri ve güzergâh taraması ----
-  const STEP = 1.5, SN = 28;
+  const STEP = 1.5, SN = 28, FN = 10;
   function junction(n) {
     if (n.jn !== n.nb.length) {
       n.jn = n.nb.length;
@@ -397,6 +623,24 @@ export function createTrafficSystem(scene, world) {
     a.sAt = a.odo;
     const r = Math.min(5, 2 + a.L * 0.4);
     for (let k = 0; k < SN; k++) { const p = smooth(a, a.s + k * STEP, r); a.pp[k * 3] = p[0]; a.pp[k * 3 + 1] = p[1]; a.pp[k * 3 + 2] = p[2]; }
+    if (!a.path[a.cur].seg.rd.net) return;
+    // v2: çizginin gerçek eğriliğinden hız (yanal ivme 3 m/sn²). Yakın: 1,5 m aralıklı örnekler; hızlı araçta 36–90 m arası 6 m aralıkla
+    a.vk ||= new Float32Array(SN + FN);
+    const K = (P, k, w) => { const ax = P[k * 3] - P[(k - w) * 3], az = P[k * 3 + 2] - P[(k - w) * 3 + 2], bx = P[(k + w) * 3] - P[k * 3], bz = P[(k + w) * 3 + 2] - P[k * 3 + 2], la = Math.hypot(ax, az), lb = Math.hypot(bx, bz), c = (ax * bx + az * bz) / (la * lb || 1); return c > 0.9998 ? 99 : Math.max(2.2, Math.sqrt((3 * (la + lb)) / 2 / Math.acos(clamp(c, -1, 1)))); };
+    a.vk.fill(99);
+    for (let k = 2; k < SN - 2; k++) a.vk[k] = K(a.pp, k, 2);
+    if (a.speed > 10) {
+      a.fp ||= new Float32Array((FN + 2) * 3);
+      for (let k = 0; k < FN + 2; k++) { const p = smooth(a, a.s + 30 + k * 6, r); a.fp[k * 3] = p[0]; a.fp[k * 3 + 1] = p[1]; a.fp[k * 3 + 2] = p[2]; }
+      for (let k = 1; k <= FN; k++) a.vk[SN + k - 1] = K(a.fp, k, 1);
+    }
+  }
+  // sampleAhead'in eğrilik hızlarından şu an izin verilen hız
+  function curveSpeed(a) {
+    const run = a.odo - a.sAt;
+    let v = 99;
+    for (let k = 0; k < SN + FN; k++) { const q = a.vk[k]; if (q < 99) { const d = (k < SN ? k * STEP : 30 + (k - SN + 1) * 6) - run - 1; if (d > -3) v = Math.min(v, Math.sqrt(q * q + 4.8 * Math.max(0, d))); } }
+    return v;
   }
   // gövde (kapsül) a'nın güzergâhına hangi mesafede değiyor? yoksa Infinity
   function contact(a, bx, by, bz, bh, bL, bW, margin) {
@@ -414,6 +658,21 @@ export function createTrafficSystem(scene, world) {
     }
     return Infinity;
   }
+  // iki aracın güzergâhı nerede birleşiyor? [a'nın, b'nin birleşme noktasına uzaklığı] ya da null (aynı yöne giden, katılan çizgiler)
+  const MJ = [0, 0];
+  function joinAt(a, b) {
+    const need = (a.W + b.W) / 2 + 0.15, n2 = need * need, ra = a.odo - a.sAt, rb = b.odo - b.sAt;
+    for (let k = 0; k < SN; k += 2) {
+      const da = k * STEP - ra;
+      if (da < 0) continue;
+      const x = a.pp[k * 3], z = a.pp[k * 3 + 2];
+      for (let m = 0; m < SN; m += 2) {
+        const db = m * STEP - rb, ex = b.pp[m * 3] - x, ez = b.pp[m * 3 + 2] - z;
+        if (db >= 0 && ex * ex + ez * ez < n2) { MJ[0] = da; MJ[1] = db; return MJ; }
+      }
+    }
+    return null;
+  }
   // dar açıyla birleşen/ayrılan kol: yolların üst üste bindiği uzunluk
   function merge(n, seg) {
     const dir = seg.a === n ? 1 : -1, ux = seg.dx * dir, uz = seg.dz * dir;
@@ -425,38 +684,74 @@ export function createTrafficSystem(scene, world) {
     }
     return ext;
   }
-  // güzergâhtaki ilk kavşak (yakın kavşaklar tek bölgeye birleşir)
-  function nextZone(a, look) {
+  // v2: path[k] sonundaki düğüm poligonun içindeyse ağızlara uzaklık [geri, ileri], değilse null
+  function mouth(a, k) {
+    const p = a.path, nx = p[k + 1];
+    if (!p[k].seg.j && !(nx && nx.seg.j)) return null;
+    let b = 0, f = 0, i = k, q = k + 1;
+    for (; i >= 0 && p[i].seg.j; i--) b += p[i].len;
+    for (; q < p.length && p[q].seg.j; q++) f += p[q].len;
+    const s = i >= 0 ? p[i].seg : null;
+    return [b + (s && (s.k <= 1 || s.w >= 8) && s.k <= 2 && s.len + (i > 0 ? p[i - 1].seg.len : 0) > 7 ? 3.6 : 0.6), f + 0.8]; // dur çizgisi ağızdan 4 m geride
+  }
+  function zonePts(a, e, end) {
+    const pts = [];
+    for (let d = e; d < end + a.L * 0.5 + 1; d += 1.5) { const p = smooth(a, a.s + d, Math.min(5, 2 + a.L * 0.4)); p.push(a.odo + d); pts.push(p); }
+    return pts;
+  }
+  // path[k] sonunda ışıklı kavşağa giriliyorsa [program, eksen], değilse null (lamba da aynı kayıttan yakılır: world.js)
+  function lightAt(a, k) {
+    const e = a.path[k], nx = a.path[k + 1], sg = nx && nx.seg.j && !e.seg.j && world.sigs.get(nx.seg.j);
+    return sg && signalEntry(e.seg, e.dir) ? [sg[0], signalAxis(sg, e.seg.dx, e.seg.dz)] : null;
+  }
+  // ışık bu aracı çizgide durduruyor mu? de: çizgiye kalan yol. Sarıda rahat durabilen durur, duramayan geçer; çizgiyi geçmiş araç kavşağı boşaltır
+  function lightStops(a, lt, de) {
+    if (!lt || de < -1.2) return false;
+    const st = signalState(lt[0], lt[1], signalClock.t);
+    return st === 'R' || (st === 'A' && de > (a.speed * a.speed) / 6);
+  }
+  // güzergâhtaki ilk kavşak (yakın kavşaklar tek bölgeye birleşir; başka programın ışığı bölgeyi böler: z.cut)
+  function nextZone(a, look, from) {
     let dn = -a.s;
     for (let i = a.cur; i < a.path.length; i++) {
-      dn += a.path[i].seg.len;
+      dn += a.path[i].len;
       if (dn > look) return null;
-      const n = endNode(a.path[i]);
-      if (dn < -1 || !junction(n)) continue;
-      const e = dn - Math.max(n.jR, merge(n, a.path[i].seg));
-      extend(a, dn + n.jR + a.L + 50);
-      const outR = (j, m) => Math.max(m.jR, a.path[j + 1] ? merge(m, a.path[j + 1].seg) : 0);
-      let end = dn + outR(i, n), d2 = dn;
+      const n = endNode(a.path[i]), lt = lightAt(a, i);
+      if (dn < -1 || !(lt || junction(n)) || (from !== undefined && a.odo + dn < from)) continue;
+      const net = a.path[i].seg.rd.net, cap = net ? 140 : 95;
+      extend(a, dn + n.jR + a.L + (net ? 100 : 50)); // v2: uzun katılma bölgeleri baştan görülsün, araç içindeyken hak istemesin
+      const inR = (j, m) => { const q = mouth(a, j); return q ? q[0] : Math.max(m.jR, merge(m, a.path[j].seg)); }, outR = (j, m) => { const q = mouth(a, j); return q ? q[1] : Math.max(m.jR, a.path[j + 1] ? merge(m, a.path[j + 1].seg) : 0); };
+      const e = dn - inR(i, n);
+      let end = dn + outR(i, n), d2 = dn, cut = false;
       for (let j = i + 1; j < a.path.length; j++) {
-        d2 += a.path[j].seg.len;
-        const m = endNode(a.path[j]);
-        if (junction(m) && d2 - Math.max(m.jR, merge(m, a.path[j].seg)) < end + a.L + 2 && d2 - e < 95) end = Math.max(end, d2 + outR(j, m));
-        else if (d2 > end + a.L + 2) break;
+        d2 += a.path[j].len;
+        const m = endNode(a.path[j]), l2 = lightAt(a, j);
+        if (l2 && !(lt && lt[0] === l2[0]) && d2 - inR(j, m) < end + a.L + 2) { end = d2 - inR(j, m); cut = true; break; }
+        if ((l2 || junction(m)) && d2 - inR(j, m) < end + a.L + 2 && d2 - e < cap) end = Math.max(end, d2 + outR(j, m));
+        else if (d2 > end + a.L + 2) { if (l2) cut = true; if (l2 || junction(m) || d2 > end + a.L + 45) break; } // az ötedeki ışık, araç bu kavşaktan çıkmadan görülsün
       }
-      const pts = [];
-      for (let d = e; d < end + a.L * 0.5 + 1; d += 1.5) { const p = smooth(a, a.s + d, Math.min(5, 2 + a.L * 0.4)); p.push(a.odo + d); pts.push(p); }
-      return { e: a.odo + e, x: a.odo + end, pts, seg0: a.path[i].seg, dir0: a.path[i].dir, granted: false, t: 0 };
+      return { e: a.odo + e, x: a.odo + end, pts: zonePts(a, e, end), seg0: a.path[i].seg, dir0: a.path[i].dir, lane0: a.path[i].lane, granted: false, t: 0, light: lt, cut };
     }
     return null;
   }
   function zoneClash(a, za, b, zb) {
-    if (za.seg0 === zb.seg0 && za.dir0 === zb.dir0 && a.lane === b.lane) return false; // aynı şeritten art arda
+    if (za.seg0 === zb.seg0 && za.dir0 === zb.dir0 && za.lane0 === zb.lane0) return false; // aynı şeritten art arda
     const p0 = za.pts[0], q0 = zb.pts[0];
     if (!p0 || !q0 || Math.abs(p0[0] - q0[0]) > 150 || Math.abs(p0[2] - q0[2]) > 150) return false;
     const r = (a.W + b.W) / 2 + 0.65, r2 = r * r, rear = b.odo - b.L / 2;
-    for (const q of zb.pts) {
+    const net = za.seg0.rd.net && zb.seg0.rd.net;
+    for (let j = 0; j < zb.pts.length; j++) {
+      const q = zb.pts[j];
       if (q[3] < rear - 1) continue;
-      for (const p of za.pts) { const dx = p[0] - q[0], dz = p[2] - q[2]; if (dx * dx + dz * dz < r2 && Math.abs(p[1] - q[1]) < 2.6) return true; }
+      for (let i = 0; i < za.pts.length; i++) {
+        const p = za.pts[i], dx = p[0] - q[0], dz = p[2] - q[2];
+        if (dx * dx + dz * dz >= r2 || Math.abs(p[1] - q[1]) >= 2.6) continue;
+        if (!net) return true;
+        // v2: yan yana aynı yöne akan çizgiler (katılma) bekletilmez, sırayı fermuar kurar (joinAt); açıyla kesişenler bekler
+        const p1 = za.pts[Math.min(i + 1, za.pts.length - 1)], p0 = za.pts[Math.max(0, i - 1)], q1 = zb.pts[Math.min(j + 1, zb.pts.length - 1)], q0 = zb.pts[Math.max(0, j - 1)];
+        const ux = p1[0] - p0[0], uz = p1[2] - p0[2], vx = q1[0] - q0[0], vz = q1[2] - q0[2];
+        if (ux * vx + uz * vz < 0.8 * Math.hypot(ux, uz) * Math.hypot(vx, vz)) return true;
+      }
     }
     return false;
   }
@@ -489,7 +784,7 @@ export function createTrafficSystem(scene, world) {
   function trySpawn(a, px, pz, cam, first, player) {
     if (!pool.length) return false;
     for (let t = 0; t < 10; t++) {
-      const s = pool[Math.floor(Math.random() * pool.length)];
+      const s = pool[Math.floor(rnd() * pool.length)];
       const mx = (s.ax + s.bx) / 2, mz = (s.az + s.bz) / 2, d = Math.hypot(mx - px, mz - pz);
       if (d < (first ? 35 : 75) || d > 250) continue;
       if (!first && d < 150) { // görüş alanında belirme
@@ -501,17 +796,18 @@ export function createTrafficSystem(scene, world) {
       if (player && Math.hypot(player.x - mx, player.z - mz) < 16) continue;
       if (cars.some((q) => q.active && q.zone && q.zone.pts.some((p) => Math.hypot(p[0] - mx, p[2] - mz) < a.L / 2 + 4))) continue;
       if (s.len < a.L + 8 && (junction(s.a) || junction(s.b))) continue;
-      a.dg = null; a.odo = 0;
-      a.path = [{ seg: s, dir: oneWay(s) ? 1 : Math.random() < 0.5 ? 1 : -1 }];
+      a.dg = null; a.odo = 0; a.sf = null;
       a.cur = 0; a.s = s.len * 0.4;
-      a.lane = Math.floor(Math.random() * 3);
-      a.path[0].off = laneOffset(s, a.lane);
+      a.lane = Math.floor(rnd() * 3);
+      const sd = oneWay(s) ? 1 : rnd() < 0.5 ? 1 : -1;
+      a.path = [entry(a, s, sd, Math.min(a.lane, laneN(s, sd) - 1))];
       if (!extend(a, 25)) continue;
       a.speed = vmax(s) * 0.7;
       const half = a.L * 0.3, r = Math.min(5, 2 + a.L * 0.4), f = smooth(a, a.s + half, r), b = smooth(a, a.s - half, r);
       a.x = (f[0] + b[0]) / 2; a.y = (f[1] + b[1]) / 2; a.z = (f[2] + b[2]) / 2;
       a.heading = Math.atan2(f[0] - b[0], f[2] - b[2]);
-      a.stuck = 0; a.bump = 0; a.zone = null; a.odo = 0; a.sAt = -99; a.dg = null; a.dgT = 0;
+      a.stuck = 0; a.bump = 0; a.wait = false; a.zone = null; a.odo = 0; a.sAt = -99; a.dg = null; a.dgT = 0; a.cr = null; a.wr = null;
+      if (s.rd.net) { const z = nextZone(a, 45); if (z && z.light) { const de = z.e - a.L / 2 - 0.4; if (de < 1) continue; a.speed = Math.min(a.speed, Math.sqrt(5 * de)); } } // ışığın dibinde, duramayacağı hızla doğmasın
       a.active = true;
       return true;
     }
@@ -525,6 +821,8 @@ export function createTrafficSystem(scene, world) {
   return {
     cars,
     loose,
+    get near() { return nearList; }, // yakındaki park/bırakılmış araçlar (carpisma.js)
+    seed,
     // Oyuncunun bıraktığı aracı sokağa koy
     dropCar(x, y, z, h, type, color) {
       const r = { x, y, z, h, type, color, near: false, gone: false };
@@ -554,6 +852,16 @@ export function createTrafficSystem(scene, world) {
       nearT = 0;
       nearList = nearList.filter((r) => r !== e.ref);
     },
+    // Test (src/dev/nettest.js): seg'den başlayan, len metrelik bir güzergâhın noktaları (trafiğin kullandığı şerit ağıyla)
+    plan(seg, dir, len, type = 'egea') {
+      const a = { id: 0, type, L: 4.3, W: 1.75, odo: 0, s: 0, cur: 0, lane: 0, sf: null, dg: null, path: [] };
+      const n = laneN(seg, dir); a.lane = Math.floor(rnd() * n);
+      a.path = [entry(a, seg, dir, Math.min(a.lane, n - 1))];
+      const ok = extend(a, len), tot = Math.min(len, a.path.reduce((q, e) => q + e.len, 0)), pts = [];
+      for (let d = 0; d < tot; d += 1) pts.push(smooth(a, d, 2.5));
+      return { ok, pts, path: a.path, wrong: a.wrong || 0 };
+    },
+    laneInfo: { clock: signalClock, isSoft, laneN, lanePos, links, entryOf: (a) => a.path[a.cur], lightAt, mouth, clash: (a, b) => zoneClash(a, a.zone, b, b.zone) }, // salt okunur, test
     hold(car, sec) { car.bump = Math.max(car.bump, sec); },
     get activeCount() { return cars.reduce((n, a) => n + (a.active ? 1 : 0), 0); },
     // Oyuncuya çarpışma: itme vektörü döndürür
@@ -584,17 +892,20 @@ export function createTrafficSystem(scene, world) {
     },
     update(dt, px, pz, density, nightGlow, player, cam, ext) {
       tick++;
+      signalClock.t += dt; GFX.uSig.value = (signalClock.t % SIGNAL_T) / SIGNAL_T;
       const peds = ext?.peds || [], rails = [];
       if (ext?.trams) ext.trams.nearCars(px, pz, 170, (p, h, L, v) => rails.push({ x: p.x, y: p.y, z: p.z, h, L, v }));
       poolT -= dt;
       if (poolT <= 0) {
         poolT = 1.2;
-        pool = world.collectSegments(px, pz, 260, (s) => drivable(s) && s.len > 6 && s.k <= 2);
+        pool = world.collectSegments(px, pz, 260, (s) => drivable(s) && s.len > 6 && s.k <= 2 && !isSoft(s));
+        if (fixed) pool.sort(segOrd);
         // ana caddelere ağırlık ver
         const main = pool.filter((s) => s.k <= 1);
         pool = pool.concat(main, main);
       }
       const still = loose.filter((r) => !r.gone && Math.hypot(r.x - px, r.z - pz) < 320).map((r) => { const g = specOf(r.type); return { x: r.x, y: r.y, z: r.z, h: r.h, L: g.L, W: g.W }; });
+      for (const b of cars) if (b.active && b.wr) still.push({ x: b.x, y: b.y, z: b.z, h: b.heading, L: b.L, W: b.W });
       if (player && player.car !== false && Math.abs(player.speed) < 0.4) still.push({ x: player.x, y: player.y, z: player.z, h: player.heading, L: player.L, W: player.W });
       const first = warm < 2.5;
       warm += dt;
@@ -609,21 +920,26 @@ export function createTrafficSystem(scene, world) {
         if (!a.active) continue;
         const dP = Math.hypot(a.x - px, a.z - pz);
         if (dP > 300) { a.active = false; continue; }
+        if (a.wr) { if (!wreckStep(a, dt, world, dP, cam, cars)) a.active = false; continue; } // kaza: şeritten kopmuş serbest gövde (carpisma.js)
 
         const e = a.path[a.cur];
         // --- hedef hız ---
         let v = vmax(e.seg) * (0.85 + ((a.id * 37) % 30) / 100) * (a.type === 'bus' || a.type === 'truck' ? 0.82 : 1);
         // öndeki viraj
-        let look = -a.s + e.seg.len;
-        for (let q = a.cur + 1; q < a.path.length && look < 26; q++) {
+        let look = -a.s + e.len;
+        const netE = e.seg.rd.net, vf = 0.85 + ((a.id * 37) % 30) / 100;
+        if (!a.pp || a.odo - a.sAt > STEP * 2 || (i + tick) % 8 === 0) { extend(a, SN * STEP); if (netE) extend(a, 20 + a.speed * 8); sampleAhead(a); } // v2: yol seçimi erken yapılır, şerit değiştirmeye yer kalsın
+        if (netE) {
+          if (a.vk) v = Math.min(v, curveSpeed(a));
+          for (let q = a.cur + 1, d = look; q < a.path.length && d < 70; d += a.path[q].len, q++) if (a.path[q].seg.k > e.seg.k) v = Math.min(v, Math.sqrt((vmax(a.path[q].seg) * vf) ** 2 + 4.8 * d)); // daha yavaş yola yaklaşırken
+        } else for (let q = a.cur + 1; q < a.path.length && look < 26; q++) {
           const [d0x, d0z] = dirOf(a.path[q - 1]), [d1x, d1z] = dirOf(a.path[q]);
           const al = d0x * d1x + d0z * d1z;
           if (al < 0.9) v = Math.min(v, (al < 0.35 ? 4.2 : 6.5) + look * 0.32);
-          look += a.path[q].seg.len;
+          look += a.path[q].len;
         }
         const fx = Math.sin(a.heading), fz = Math.cos(a.heading);
-        if (!a.pp || a.odo - a.sAt > STEP * 2 || (i + tick) % 8 === 0) { extend(a, SN * STEP); sampleAhead(a); }
-        let blocked = false, queueAt = Infinity;
+        let blocked = false, queueAt = Infinity, lead = null;
         const nose = (a.L - a.W) / 2;
         const obstacle = (ox, oy, oz, oh, oL, oW, osp, margin, stop) => {
           const d = contact(a, ox, oy, oz, oh, oL, oW, margin);
@@ -634,17 +950,28 @@ export function createTrafficSystem(scene, world) {
           if (lim < v) { v = Math.max(0, lim); if (gap < 3) blocked = true; }
         };
         for (const b of cars) {
-          if (b === a || !b.active) continue;
+          if (b === a || !b.active || b.wr) continue; // kaza aracı duran engel listesinde (still)
           const dx = b.x - a.x, dz = b.z - a.z;
           if (dx > 46 || dx < -46 || dz > 46 || dz < -46 || dx * fx + dz * fz < -6) continue;
+          const q0 = queueAt;
           obstacle(b.x, b.y, b.z, b.heading, b.L, b.W, b.speed, 0.22, 1.3);
+          if (queueAt < q0) lead = b;
+          // fermuar: yan yana gidip aynı şeride katılan iki araçtan geride olan, ötekini kendi şeridinde öndeki araç sayar
+          if (netE && b.pp && a.pp && dx * dx + dz * dz < 900 && Math.abs(b.y - a.y) < 2.6 && fx * Math.sin(b.heading) + fz * Math.cos(b.heading) > 0.35 && Math.abs(dx * fz - dz * fx) > (a.W + b.W) * 0.35) {
+            const j = joinAt(a, b);
+            const hx = fx + Math.sin(b.heading), hz = fz + Math.cos(b.heading), f = (dx * hx + dz * hz) / Math.hypot(hx, hz); // b, ortak gidiş yönünde ne kadar önde
+            if (j && (f > 0.2 || (f > -0.2 && a.id > b.id)) && !(b.speed < 0.3 && j[1] > b.L / 2 + 1.5)) {
+              const gap = f - (a.L + b.L) / 2 - 1, lim = gap < 0.15 ? Math.min(b.speed * 0.7, b.speed - 0.4) : Math.sqrt(b.speed * b.speed * 0.9 + 6 * Math.max(0, gap - a.speed * 0.12));
+              if (lim < v) { v = Math.max(0, lim); if (gap < 1) blocked = true; }
+            }
+          }
         }
         if (a.dg && a.odo > a.dg.t) a.dg = null;
         let stillGap = Infinity;
         for (const r of still) {
           const dx = r.x - a.x, dz = r.z - a.z;
           if (dx * dx + dz * dz > 1300 || dx * fx + dz * fz < -4) continue;
-          if (!a.dg) { const d = contact(a, r.x, r.y, r.z, r.h, r.L, r.W, 0.15); stillGap = Math.min(stillGap, d - nose); if (d < 24) tryDodge(a, r, d - nose, still); }
+          if (!a.dg) { const d = contact(a, r.x, r.y, r.z, r.h, r.L, r.W, 0.15); stillGap = Math.min(stillGap, d - nose); if (d < 24 && !(a.zone && lightStops(a, a.zone.light, a.zone.e - a.odo - a.L / 2))) tryDodge(a, r, d - nose, still); }
           obstacle(r.x, r.y, r.z, r.h, r.L, r.W, 0, 0.12, a.dg || (a.L < 6 ? oneWay(e.seg) && laneCount(e.seg) < 2 : true) ? 1.3 : 6.8);
         }
         if (player && !(player.car !== false && Math.abs(player.speed) < 0.4)) { const dx = player.x - a.x, dz = player.z - a.z; if (dx * dx + dz * dz < 2100 && dx * fx + dz * fz > -4) obstacle(player.x, player.y, player.z, player.heading, player.L, player.W, Math.max(0, player.speed), player.car === false ? 0.45 : 0.25, 1.5); }
@@ -652,34 +979,47 @@ export function createTrafficSystem(scene, world) {
           for (const r of rails) { const dx = r.x - a.x, dz = r.z - a.z; if (dx * dx + dz * dz < 2500) obstacle(r.x, r.y, r.z, r.h, r.L, 2.5, r.v, 0.3, 1.6); }
           if (dP < 90) for (const p of peds) { if (!p.active) continue; const dx = p.x - a.x, dz = p.z - a.z; if (dx * dx + dz * dz < 420 && dx * fx + dz * fz > 0) obstacle(p.x, p.y, p.z, p.heading, 0.5, 0.5, 0, 0.12, 1.4); }
         }
-        // kavşak: bölgeyi ayırt, çakışan varsa durma çizgisinde bekle
+        // kavşak: ışığa uy, bölgeyi ayırt, çakışan varsa durma çizgisinde bekle
         if (a.zone && a.odo > a.zone.x + a.L / 2) a.zone = null;
         if (!a.zone) a.zone = nextZone(a, 50 + (a.speed * a.speed) / 5);
-        const z = a.zone;
-        // kavşağa varmadan duran araç ayırttığı hakkı bırakır
-        if (z && z.granted && a.speed < 0.3 && z.e - a.odo - a.L / 2 > 1.5) { z.granted = false; z.t = 0; }
+        let z = a.zone, red = false;
+        if (z && z.old) { z.old = false; z.next = null; z.pts = zonePts(a, Math.max(z.e - a.odo, -12), z.x - a.odo); }
+        const check = (z) => {
+          if (z.granted && a.speed < 0.3 && z.e - a.odo - a.L / 2 > 1.5) { z.granted = false; z.t = 0; } // kavşağa varmadan duran araç ayırttığı hakkı bırakır
+          if (z.light && lightStops(a, z.light, z.e - a.odo - a.L / 2 - 0.4)) { red = true; z.granted = false; z.t = z.w = 0; }
+        };
+        if (z) check(z);
+        // önündeki ışık bölgeyi bölüyorsa: ilk bölgenin hakkı sürerken ışıktan sonrası ayrıca istenir; ışık çizgisi geçilince ikisi birleşir
+        if (z && z.cut && z.granted) {
+          if (!z.next && (z.next = nextZone(a, z.x - a.odo + 70, z.x - 1.5))) z.next.e = Math.max(z.next.e, z.x);
+          const c = z.next;
+          if (c && c.granted && (!c.light || c.e - a.odo - a.L / 2 < -1.6)) { z.x = c.x; z.pts = z.pts.concat(c.pts); z.cut = c.cut; z.next = null; z.light = null; } else if (c) { z = c; check(z); }
+        }
         if (z && !z.granted) {
           const de = z.e - a.odo - a.L / 2 - 0.4; // durma çizgisine kalan
           let ok = true;
-          if (de > 14 + (a.speed * a.speed) / 4.4) ok = false;
-          else if (de > -1.2 || z.t < 4) {
+          if (red) { ok = false; if (de < 3) queueAt = 0; }
+          else if (de > 14 + (a.speed * a.speed) / 4.4) ok = false;
+          else if (de > -1.2 || z.t < (z.seg0.rd.net ? 12 : 4)) { // v2: uzun katılma bölgelerinde içerideyken 4 sn sonra koşulsuz geçiş, iki aracı aynı şeride sokuyordu
             z.t += dt; z.w = (z.w || 0) + dt;
             for (const b of cars) {
               if (b === a || !b.active || !b.zone) continue;
               const zb = b.zone;
               if (!zb.granted && !(zb.t > 5 && zb.t > z.t + 1.5 && zb.e - b.odo - b.L / 2 < 4)) continue;
               if (z.w > 12 && b.speed < 0.3 && (!zb.granted || b.stuck > 10)) continue; // uzun bekleyen, duran araca takılmaz (çarpışmayı güzergâh taraması önler)
-              if (zoneClash(a, z, b, zb)) { ok = false; break; }
+              if (netE && b.speed < 0.3 && zb.granted && b.stuck > 1.5 && b.pp && (de < -1 || contact(b, a.x, a.y, a.z, a.heading, a.L, a.W, 0.22) < b.L / 2 + 8)) continue; // hak onda ama yolunu bu araç kapatıyor: karşılıklı bekleme olmaz
+              if (zoneClash(a, z, b, zb) || (zb.next && zb.next.granted && zoneClash(a, z, b, zb.next))) { ok = false; break; }
             }
             // kavşağın çıkışı doluysa içine girme
             if (ok && z.w < 18 && queueAt < z.x - a.odo + a.L / 2 && queueAt > z.e - a.odo - a.L) { ok = false; z.t = 0; }
           }
           if (ok) z.granted = true;
-          else { v = Math.min(v, Math.sqrt(2 * 2.6 * Math.max(0, de)) * 0.85); if (de < 2) blocked = true; }
+          else { v = Math.min(v, Math.sqrt(2 * 2.6 * Math.max(0, de)) * 0.85); if (de < 2) blocked = true; if (de > 3) red = false; }
         }
+        a.wait = red || Boolean(lead && lead.wait && queueAt < 4); // ışıkta bekleyen kuyruk takılmış sayılmaz
         // şerit azalması / keskin viraj: yandaki araçla fermuar düzeni
         let turn = 0, dOff = 0;
-        for (let q = a.cur + 1, l = e.seg.len - a.s; q < a.path.length && l < 32; l += a.path[q].seg.len, q++) {
+        for (let q = a.cur + 1, l = e.len - a.s; q < a.path.length && l < 32; l += a.path[q].len, q++) {
           const [d0x, d0z] = dirOf(a.path[q - 1]), [d1x, d1z] = dirOf(a.path[q]);
           turn = Math.max(turn, 1 - (d0x * d1x + d0z * d1z));
           const o = a.path[q].off - e.off;
@@ -692,8 +1032,22 @@ export function createTrafficSystem(scene, world) {
           const close = Math.max(0, b.speed - a.speed), len = (a.L + b.L) / 2;
           if (Math.abs(dOff) > 0.8 && l * dOff > 0) { if (f > -(len + 3 + close * 1.5)) v = Math.min(v, Math.max(1.2, b.speed - 2)); } else if (turn > 0.06 && f >= 0 && f < len + 1 && (f > 0.3 || b.id < a.id)) v = Math.min(v, Math.max(1, b.speed - 1.5));
         }
+        // v2 şerit değiştirme: hedef şerit doluysa geçiş ertelenir; ertelenecek yer kalmadıysa yavaşlayıp arkaya girilir
+        if (a.sf) for (const h of a.sf) {
+          if (Math.abs(h.D) < 1.2 || h.p - a.odo > 4 + a.speed * 0.4 || h.p < a.odo - 1) continue;
+          for (const b of cars) {
+            if (b === a || !b.active || Math.abs(b.y - a.y) > 2.6) continue;
+            const dx = b.x - a.x, dz = b.z - a.z, f = dx * fx + dz * fz, l = (dz * fx - dx * fz) * Math.sign(h.D), len = (a.L + b.L) / 2;
+            if (l < 0.9 || l > Math.abs(h.D) + 1.5 || f > len + 2.5 || f < -len - 2 - Math.max(0, b.speed - a.speed) * 2.5 || fx * Math.sin(b.heading) + fz * Math.cos(b.heading) < 0.7) continue;
+            const mv = a.odo + 5 + a.speed * 0.45 - h.p;
+            if (h.p > a.odo && h.q + mv <= h.lim) { h.p += mv; h.q += mv; break; }
+            const swap = b.sf && b.id > a.id && b.sf.some((g) => Math.abs(g.D) > 1.2 && g.p - b.odo < 4 && g.q > b.odo); // ikisi birbirinin şeridine geçiyor: küçük numara önce
+            if (swap) continue;
+            if (h.p > a.odo - 0.3) { if (f > -len - 1 || b.speed > a.speed + 1) { const g = Math.max(0, h.p - a.odo - 0.4); v = Math.min(v, Math.sqrt(5.2 * g)); if (g < 1.5) { blocked = true; if (g < 0.1 && a.speed < 0.3) { h.p = a.odo + 0.4; h.q = Math.max(h.q, h.p + 4); } } } } else if (f > -0.5) v = Math.min(v, Math.max(0, b.speed - 2));
+          }
+        }
         if (a.bump > 0) { a.bump -= dt; v = 0; }
-        if (a.speed < 0.3 && blocked) a.stuck += dt; else a.stuck = Math.max(0, a.stuck - dt * 2);
+        if (a.speed < 0.3 && blocked && !a.wait) a.stuck += dt; else a.stuck = Math.max(0, a.stuck - dt * 2);
         const hidden = dP > 38 && (dP > 130 || (a.x - cam.x) * cam.dx + (a.z - cam.z) * cam.dz < 0);
         if ((a.stuck > 12 && hidden) || (a.stuck > 40 && dP > 45)) { a.active = false; continue; }
 
@@ -701,20 +1055,20 @@ export function createTrafficSystem(scene, world) {
         a.brake = dv < -0.8 || (v < 0.3 && a.speed < 1);
         a.speed = Math.max(0, a.speed + clamp(dv, -8.5 * dt, 2.6 * dt));
         // engele fazla sokulmuş: arkası boşsa yavaşça geri çekil (sonra yanından geçebilir)
-        if (a.speed < 0.2 && stillGap < 6 && a.stuck > 2.5 && a.s > -3 && !cars.some((q) => { if (q === a || !q.active || Math.abs(q.y - a.y) > 3) return false; const dx = q.x - a.x, dz = q.z - a.z, f = dx * fx + dz * fz; return f < 0 && f > -(a.L + q.L) / 2 - 2.5 && Math.abs(dz * fx - dx * fz) < 2.4; })) { a.s -= 1.3 * dt; a.odo -= 1.3 * dt; if (a.s < 0 && a.cur > 0) { a.cur--; a.s += a.path[a.cur].seg.len; } }
+        if (a.speed < 0.2 && stillGap < 6 && a.stuck > 2.5 && a.s > -3 && !cars.some((q) => { if (q === a || !q.active || Math.abs(q.y - a.y) > 3) return false; const dx = q.x - a.x, dz = q.z - a.z, f = dx * fx + dz * fz; return f < 0 && f > -(a.L + q.L) / 2 - 2.5 && Math.abs(dz * fx - dx * fz) < 2.4; })) { a.s -= 1.3 * dt; a.odo -= 1.3 * dt; if (a.s < 0 && a.cur > 0) { a.cur--; a.s += a.path[a.cur].len; } }
         a.s += a.speed * dt;
         a.odo += a.speed * dt;
-        while (a.s > a.path[a.cur].seg.len) {
+        while (a.s > a.path[a.cur].len) {
           if (a.cur + 1 >= a.path.length && !extend(a, a.s + 10)) break;
           if (a.cur + 1 >= a.path.length) break;
-          a.s -= a.path[a.cur].seg.len;
+          a.s -= a.path[a.cur].len;
           a.cur++;
         }
         trim(a);
         if (!extend(a, 34)) {
           // yol sonu: sona yaklaşınca dön ya da kaybol
           const last = a.path[a.path.length - 1];
-          let rest = -a.s; for (let q = a.cur; q < a.path.length; q++) rest += a.path[q].seg.len;
+          let rest = -a.s; for (let q = a.cur; q < a.path.length; q++) rest += a.path[q].len;
           if (rest < 9) {
             // çıkmaz sokak: görüş dışındaysa kaybol, değilse olduğu yerde manevra yapıp dön
             const inView = dP < 70 && (a.x - cam.x) * cam.dx + (a.z - cam.z) * cam.dz > 0;
@@ -724,12 +1078,12 @@ export function createTrafficSystem(scene, world) {
             if (rest < 3 || a.speed < 0.3) {
               // aynı güzergâhı ters çevir: konum süreklidir, yalnız yön değişir
               const cur = a.path[a.cur], after = a.path.length - 1 - a.cur;
-              const rev = a.path.slice().reverse().map((e) => ({ seg: e.seg, dir: -e.dir, off: laneOffset(e.seg, a.lane) }));
-              rev[after].off = -cur.off;
+              const rev = a.path.slice().reverse().map((e) => entry(a, e.seg, -e.dir, Math.min(a.lane, laneN(e.seg, -e.dir) - 1)));
+              rev[after].off = rev[after].oa = rev[after].ob = -cur.off; a.sf = null;
               let end = rev.findIndex((e, i) => i >= after && oneWay(e.seg));
               if (end === after) { a.active = false; continue; }
               if (end < 0) end = rev.length;
-              a.s = cur.seg.len - a.s;
+              a.s = cur.len - a.s;
               a.path = rev.slice(0, end);
               a.cur = after;
               a.zone = null; a.sAt = -99; a.dg = null;
@@ -744,11 +1098,14 @@ export function createTrafficSystem(scene, world) {
 
         const half = a.L * 0.3, r = Math.min(5, 2 + a.L * 0.4);
         const f = smooth(a, a.s + half, r), b = smooth(a, a.s - half, r);
+        if (a.path[a.cur].soft) for (const q of [f, b]) { const y = softY(a, q); if (y === y) q[1] = y; }
         const nx = (f[0] + b[0]) / 2, ny = (f[1] + b[1]) / 2, nz = (f[2] + b[2]) / 2;
         const hd = Math.atan2(f[0] - b[0], f[2] - b[2]);
         a.x = nx; a.y = ny; a.z = nz;
+        if (a.cr) a.heading -= a.cr.oh; // çarpışma yön sapması şerit yönünden ayrı tutulur
         a.heading += clamp(angDiff(hd, a.heading) * Math.min(1, dt * 9), -2.8 * dt, 2.8 * dt);
         a.pitch = -Math.atan2(f[1] - b[1], half * 2);
+        if (a.cr) railStep(a, dt); // çarpışma kayması (carpisma.js)
       }
 
       setHQTrafficNight(nightGlow);
@@ -961,15 +1318,16 @@ export function createCityLife(scene, world, people, playerChar) {
 
   const onWalk = (s) => s.k >= 1 && s.k <= 2;
   function walkable(s, side) { // side: segment a->b yönüne göre +1 sol, -1 sağ
-    if (s.k === 0) return false;
+    if (s.k === 0 || s.hid) return false;
+    if (s.j) return s.k <= 3; // kavşak poligonunda karşıya geçer
     if (onWalk(s)) return Boolean(s.f & (side > 0 ? 1 : 2));
     return s.k <= 5 && !(s.k === 5 && s.w > 6);
   }
-  function offOf(s, side, lat) { return onWalk(s) ? side * (s.hw + 0.95 + lat * 0.35) : side * s.hw * (0.35 + 0.4 * Math.abs(lat)); }
+  function offOf(s, side, lat) { const h = side > 0 ? (s.l0 + s.l1) / 2 : (s.r0 + s.r1) / 2; return onWalk(s) ? side * (h + 0.95 + lat * 0.35) : side * s.hw * (0.35 + 0.4 * Math.abs(lat)); }
   function pedTarget(p, t) {
     const s = p.seg, tt = clamp(p.dir > 0 ? t : s.len - t, 0, s.len);
     const o = offOf(s, p.side, p.lat);
-    return [s.ax + s.dx * tt + s.dz * o, s.ay + ((s.by - s.ay) * tt) / s.len + (onWalk(s) ? 0.14 : 0), s.az + s.dz * tt - s.dx * o];
+    return [s.ax + s.dx * tt + s.dz * o, s.ay + ((s.by - s.ay) * tt) / s.len + (onWalk(s) && !s.j ? 0.14 : 0), s.az + s.dz * tt - s.dx * o];
   }
   function nextSeg(p) {
     const n = p.dir > 0 ? p.seg.b : p.seg.a;
