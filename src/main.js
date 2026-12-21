@@ -15,7 +15,8 @@ import { loadVehicles, specOf, typeOf, CATALOG } from './vehicleModels.js';
 import { createAudioSystem } from './audio.js';
 import { createUI } from './ui.js';
 import { createCrash } from './carpisma.js';
-import { createPlayerPhysics } from './physics/playerPhysics.js';
+import { createPlayerPhysics, MAX_TIRE_STEP } from './physics/playerPhysics.js';
+import { resolveBlock } from './physics/collide.js';
 
 // ---------- Ayarlar & Sahne ----------
 const settings = loadSettings();
@@ -562,6 +563,7 @@ function axleGround(g) {
 // ---------- Araç fiziği: fizik-motoru (kendi araç dinamiği motorumuz, 240 Hz sabit adım) ----------
 // Geliştirmede ?fizik=0 eski (bisiklet modeli) sürüşü açar (karşılaştırma için).
 const PHYSICS = !(import.meta.env.DEV && new URLSearchParams(location.search).get('fizik') === '0');
+const STEP_UP = MAX_TIRE_STEP + 0.05; // aracın sürerek çıkabileceği basamak (m)
 const phys = createPlayerPhysics();
 phys.setGroundFn((x, z, yHint) => world.groundAt(x, z, yHint, carSeg));
 const physPose = {};
@@ -611,32 +613,37 @@ function stepCarPhysics(dt) {
     if (crash.carAt(px, pz, cy) && !world.hitsBuilding(px, pz, cy + 0.9, true)) return false;
     return !(onRoad && !world.hitsProp(px, pz, cy + 0.9) && (world.onCarriageway(px, pz, cy, null, 0.25, world.netV2 ? 2.6 : 4) || world.inPassage(px, pz, cy + 0.9)));
   });
+  // Fiziksel lastik ancak kaldırım boyu basamağa çıkar (MAX_TIRE_STEP); eski sürüşün izin verdiği 1,75 m'lik basamakta araç
+  // zeminin içinden geçiyor ya da fırlıyordu. Daha yüksek basamak engeldir; yol üstünde yarım saniye takılınca (kavşak kenarı,
+  // yol kotu farkı) araç basamağın üstüne kaldırılır (eski "basamağa izin" davranışı, fırlatmadan).
+  let liftG = null;
   const canStand = (x, z) => {
     const g = world.groundAt(x, z, cy, carSeg);
     if (!g || (g.water && cy < 2.2)) return null;
     if (g.foreign && onRoad && groundStuck <= 0.5) return null;
     if (cy - g.y > 1.6 && Math.abs(physPose.vy) < 0.5 && onRoad && !(g.road && groundStuck > 0.5)) return null;
-    if (g.y - cy > (g.road && (onRoad || groundStuck > 0.5) ? 1.75 : 1.1)) return null;
+    const rise = g.y - cy;
+    if (rise > STEP_UP) {
+      if (groundStuck > 0.5 && rise <= (g.road ? 1.75 : 1.1)) { liftG = g; return g; }
+      return null;
+    }
     return g;
   };
   world.carDir.x = fx * (physPose.speed < 0 ? -1 : 1); world.carDir.z = fz * (physPose.speed < 0 ? -1 : 1);
   let nx = physPose.x, nz = physPose.z;
   let g = canStand(nx, nz);
+  const lift = liftG && g === liftG ? liftG : null; liftG = null;
   groundStuck = !g && (up || down) ? groundStuck + dt : g && Math.abs(physPose.speed) > 1 ? 0 : groundStuck;
-  if ((!g || hitsAt(nx, nz)) && Math.hypot(nx - prevX, nz - prevZ) > 1e-5) {
-    const pl = phys.getPlanar(), damp = Math.exp(-3.5 * dt);
-    let fix = null;
-    // duvara sürtünerek kay: hareketin yalnız x ya da yalnız z bileşeni serbest mi
-    if (canStand(nx, prevZ) && !hitsAt(nx, prevZ)) fix = { tx: nx, tz: prevZ, vx: pl.vx * damp, vz: -0.22 * pl.vz };
-    else if (canStand(prevX, nz) && !hitsAt(prevX, nz)) fix = { tx: prevX, tz: nz, vx: -0.22 * pl.vx, vz: pl.vz * damp };
-    else if (hitsAt(prevX, prevZ)) fix = null; // zaten gömülü: serbest bırak (geri çıkabilsin)
-    else fix = { tx: prevX, tz: prevZ, vx: -0.22 * pl.vx, vz: -0.22 * pl.vz };
-    if (fix) {
-      phys.setPlanar({ dx: fix.tx - nx, dz: fix.tz - nz, vx: fix.vx, vz: fix.vz, w: pl.w * 0.5 });
-      phys.getPose(physPose);
+  if (!g || hitsAt(nx, nz)) {
+    if (resolveBlock(phys, physPose, prevX, prevZ, (x, z) => Boolean(canStand(x, z)) && !hitsAt(x, z), hitsAt(prevX, prevZ), dt)) {
       nx = physPose.x; nz = physPose.z;
       g = canStand(nx, nz) || here;
     }
+  }
+  if (lift && g === lift) { // basamağın üstüne kaldır (hız ve yön korunur)
+    phys.reset({ x: physPose.x, y: lift.y, z: physPose.z, heading: physPose.heading, speed: physPose.speed });
+    phys.getPose(physPose);
+    groundStuck = 0;
   }
   Object.assign(carState, { x: physPose.x, y: physPose.y, z: physPose.z, heading: physPose.heading, speed: physPose.speed, lat: physPose.lat, yaw: physPose.yawRate, vy: physPose.vy, pitch: physPose.pitch, grounded: physPose.grounded, gear: physPose.gear, rpm: Math.max(0.14, Math.min(1, physPose.rpm)) });
   carSeg = g && g.road ? g.seg : null; carSegX = carState.x; carSegZ = carState.z;
