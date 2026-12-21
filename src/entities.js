@@ -127,7 +127,7 @@ export function createPlayerCar(scene, style = 'taxi') {
       if (aaa) aaa.setVisible(on);
     },
     openDoor(side, open) { doorAnim.target[side] = open ? 1 : 0; },
-    updateVisuals(speed, steerAngle, braking, handbrake, headPower, dt, slip = 0) {
+    updateVisuals(speed, steerAngle, braking, handbrake, headPower, dt, slip = 0, lean = 1) { // lean 0: gövde yalpası/yunuslaması fizikten geliyor
       const R = spec?.R || 0.33;
       const spinDelta = (speed / R) * dt;
       for (const w of wheels) {
@@ -138,8 +138,8 @@ export function createPlayerCar(scene, style = 'taxi') {
         doorAnim[s] += (doorAnim.target[s] - doorAnim[s]) * Math.min(1, dt * 7);
         if (doors[s]) doors[s].rotation.y = (s === 'FL' ? -1.1 : 1.1) * doorAnim[s];
       }
-      const targetRoll = clamp(steerAngle * Math.min(1, Math.abs(speed) / 14) * 0.045 + slip * 0.02, -0.07, 0.07);
-      const targetPitch = braking ? 0.022 : speed > 1 ? -0.008 : 0;
+      const targetRoll = lean * clamp(steerAngle * Math.min(1, Math.abs(speed) / 14) * 0.045 + slip * 0.02, -0.07, 0.07);
+      const targetPitch = lean * (braking ? 0.022 : speed > 1 ? -0.008 : 0);
       chassis.rotation.z += (targetRoll - chassis.rotation.z) * Math.min(1, dt * 8);
       chassis.rotation.x += (targetPitch - chassis.rotation.x) * Math.min(1, dt * 7);
       const brakeOn = braking || handbrake;

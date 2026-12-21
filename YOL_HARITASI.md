@@ -300,6 +300,17 @@ Test noktaları `kaldirim-sisli`, `kaldirim-kadikoy`, `kaldirim-bakirkoy` (+ `-u
 
 ---
 
+### 0.9n Araç fiziği: fizik-motoru entegrasyonu (dal `feat/fizik-motoru`, 2026-12-21)
+- [x] `vendor/fizik-motoru/`: physics-core ve vehicle-data, fizik-motoru `phase-10/garage-3d` (`2aa570e`), değiştirilmeden; npm çalışma alanı. Yenileme: `scripts/sync-fizik-motoru.sh`.
+- [x] `src/physics/playerPhysics.js`: 240 Hz sabit adım (`World.advance`), görüntü ara değerlemesi, eksen eşlemesi (fizik z yukarı ↔ oyun y yukarı), dışarıdan taşınmayı (ışınlanma, tünel, yeniden doğma, araç değişimi) algılayıp aracı yeniden yerleştirme.
+- [x] Zemin: `world.groundAt` gövdenin yüksekliğiyle sorgulanır (köprü üstü / altı, tünel ayrımı), normal 30 cm'lik farkla; yol kuru/ıslak asfalt (`uWet`), yol dışı "kentsel zemin" (μ 0,8, tahmini).
+- [x] `src/physics/autoDriver.js`: otomatik vites (devir sınırının %93'ünde yukarı), kalkışta devir kontrollü debriyaj, durunca S ile geri vites, rampalı pedal ve hızla azalan direksiyon.
+- [x] `src/physics/vehicleParams.js`: 38 katalog aracı E46'dan türetilir (kütle, dingil, iz, teker, güç, azami hız, tutuş, çekiş düzeni; atalet eşdeğer kutudan, son dişli azami hızdan, sürükleme alanı güç dengesinden). E46 dışındaki değerler tahminidir.
+- [x] Çarpışma: binalar/duvarlar/bariyerler/su eski kurallarla (köşe yoklaması, kayma, sekme) kare sonunda; araç–araç `carpisma.js` ile. Düzeltme gövdenin düzlemsel konum/hızına yazılır.
+- [x] Testler (`npm test`, 8): E46 0–100 5,34 s (fizik-motoru 5,39), 100–0 37,9 m (36,20), bütün araçlar geçerli, azami hızlar kataloğa ±%12, köprü katmanı, yön/işaret, çarpışma arayüzü, adım süresi (~45 µs, Node).
+- [ ] Tarayıcıda denenmedi (geliştirme ortamında tarayıcı yok): elle sürüş, kaldırım/kavşak basamakları, tünel ağızları, köprü kenarı, çarpışma hissi. `?fizik=0` eski sürüşle karşılaştırır.
+- [ ] Bilinen: çarpışma gerçek 3B temas değil (düzlemsel, kare başına); Togg (elektrikli) içten yanmalı motorla yaklaşık; trafik araçları eski modelde.
+
 ## Faz 1 — Altyapı: haritanın büyüyebilmesi
 
 Amaç: İstanbul'un görüntüsü hiç değişmeden, sistemin 1.600 km'lik bir ülkeyi taşıyabilir hale gelmesi.

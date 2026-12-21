@@ -15,6 +15,7 @@ import { loadVehicles, specOf, typeOf, CATALOG } from './vehicleModels.js';
 import { createAudioSystem } from './audio.js';
 import { createUI } from './ui.js';
 import { createCrash } from './carpisma.js';
+import { createPlayerPhysics } from './physics/playerPhysics.js';
 
 // ---------- Ayarlar & Sahne ----------
 const settings = loadSettings();
@@ -558,7 +559,124 @@ function axleGround(g) {
   susp.slope = (yf - yr) / (wz[0] - wz[1]); // dingil mesafesi boyunca eğim (gidiş yönünde)
   return yr + ((yf - yr) * -wz[1]) / (wz[0] - wz[1]);
 }
-function stepCar(dt) {
+// ---------- Araç fiziği: fizik-motoru (kendi araç dinamiği motorumuz, 240 Hz sabit adım) ----------
+// Geliştirmede ?fizik=0 eski (bisiklet modeli) sürüşü açar (karşılaştırma için).
+const PHYSICS = !(import.meta.env.DEV && new URLSearchParams(location.search).get('fizik') === '0');
+const phys = createPlayerPhysics();
+phys.setGroundFn((x, z, yHint) => world.groundAt(x, z, yHint, carSeg));
+const physPose = {};
+let physSync = null; // stepCar'ın carState'e en son yazdığı değerler: farklıysa araç dışarıdan taşınmış (ışınlanma, yeniden doğma, araç değişimi)
+let physOk = false;  // physPose aracın şu anki pozu mu (placeCar fizik kuaterniyonunu kullanır)
+let physHold = 0;    // karo hazır değilken fizik bekletilir (zeminsiz düşmesin)
+function physMovedOutside() {
+  const q = physSync;
+  return !q || q.spec !== playerCar.spec || Math.abs(q.x - carState.x) > 1e-4 || Math.abs(q.z - carState.z) > 1e-4 || Math.abs(q.h - carState.heading) > 1e-5 || Math.abs(q.v - carState.speed) > 1e-4;
+}
+function stepCar(dt) { if (PHYSICS) stepCarPhysics(dt); else stepCarArcade(dt); }
+let taxiSpec = null; // model yüklenmeden önceki yedek tanım: her karede yeni nesne olmasın (fizik her karede yeniden kurulurdu)
+function stepCarPhysics(dt) {
+  const spec = playerCar.spec || (taxiSpec ||= specOf('taxi'));
+  const locked = Boolean(boarding);
+  const up = !locked && (keys.KeyW || keys.ArrowUp);
+  const down = !locked && (keys.KeyS || keys.ArrowDown);
+  const left = !locked && (keys.KeyA || keys.ArrowLeft);
+  const right = !locked && (keys.KeyD || keys.ArrowRight);
+  const handbrake = locked || Boolean(keys.Space);
+  const rebuilt = phys.ensureVehicle(spec);
+  if (rebuilt || physMovedOutside()) phys.reset({ x: carState.x, y: carState.y, z: carState.z, heading: carState.heading, speed: carState.speed });
+  phys.setKeys({ up, down, left, right, handbrake });
+  phys.setWet(G.uWet.value);
+
+  const prevX = carState.x, prevZ = carState.z;
+  // zemin karoları kurulmadıysa bekle (fizik zeminsiz noktada aracı düşürür)
+  if (!world.isReadyAt(carState.x, carState.z)) physHold += dt; else { physHold = 0; phys.advance(dt); }
+  if (phys.halted) { // sayısal sorun: son iyi noktada yeniden başla
+    console.warn('Araç fiziği durdu, son iyi noktadan yeniden başlıyor:', phys.lastError?.message);
+    phys.reset({ x: lastGood.x, y: lastGood.y, z: lastGood.z, heading: carState.heading, speed: 0 });
+  }
+  phys.getPose(physPose);
+
+  // --- binalar, duvarlar, bariyerler, su: oyunun mevcut çarpışma kuralları (eski sürüşle aynı) kare sonunda uygulanır ---
+  const fx = Math.sin(physPose.heading), fz = Math.cos(physPose.heading), rx = fz, rz = -fx;
+  const hl = spec.L / 2 - 0.05, hwid = spec.W / 2 - 0.03;
+  const CORNERS = [[hl, 0], [hl, hwid], [hl, -hwid], [-hl, hwid], [-hl, -hwid], [0, hwid], [0, -hwid]];
+  if (spec.L > 6) CORNERS.push([hl / 2, hwid], [hl / 2, -hwid], [-hl / 2, hwid], [-hl / 2, -hwid]);
+  const cy = carState.y;
+  if (Math.hypot(carState.x - carSegX, carState.z - carSegZ) > 3) carSeg = null;
+  const here = world.groundAt(carState.x, carState.z, cy, carSeg);
+  const onRoad = Boolean(here && here.road);
+  const hitsAt = (x, z) => CORNERS.some(([a, b]) => {
+    const px = x + fx * a + rx * b, pz = z + fz * a + rz * b;
+    if (!world.hitsBuilding(px, pz, cy + 0.9)) return false;
+    if (crash.carAt(px, pz, cy) && !world.hitsBuilding(px, pz, cy + 0.9, true)) return false;
+    return !(onRoad && !world.hitsProp(px, pz, cy + 0.9) && (world.onCarriageway(px, pz, cy, null, 0.25, world.netV2 ? 2.6 : 4) || world.inPassage(px, pz, cy + 0.9)));
+  });
+  const canStand = (x, z) => {
+    const g = world.groundAt(x, z, cy, carSeg);
+    if (!g || (g.water && cy < 2.2)) return null;
+    if (g.foreign && onRoad && groundStuck <= 0.5) return null;
+    if (cy - g.y > 1.6 && Math.abs(physPose.vy) < 0.5 && onRoad && !(g.road && groundStuck > 0.5)) return null;
+    if (g.y - cy > (g.road && (onRoad || groundStuck > 0.5) ? 1.75 : 1.1)) return null;
+    return g;
+  };
+  world.carDir.x = fx * (physPose.speed < 0 ? -1 : 1); world.carDir.z = fz * (physPose.speed < 0 ? -1 : 1);
+  let nx = physPose.x, nz = physPose.z;
+  let g = canStand(nx, nz);
+  groundStuck = !g && (up || down) ? groundStuck + dt : g && Math.abs(physPose.speed) > 1 ? 0 : groundStuck;
+  if ((!g || hitsAt(nx, nz)) && Math.hypot(nx - prevX, nz - prevZ) > 1e-5) {
+    const pl = phys.getPlanar(), damp = Math.exp(-3.5 * dt);
+    let fix = null;
+    // duvara sürtünerek kay: hareketin yalnız x ya da yalnız z bileşeni serbest mi
+    if (canStand(nx, prevZ) && !hitsAt(nx, prevZ)) fix = { tx: nx, tz: prevZ, vx: pl.vx * damp, vz: -0.22 * pl.vz };
+    else if (canStand(prevX, nz) && !hitsAt(prevX, nz)) fix = { tx: prevX, tz: nz, vx: -0.22 * pl.vx, vz: pl.vz * damp };
+    else if (hitsAt(prevX, prevZ)) fix = null; // zaten gömülü: serbest bırak (geri çıkabilsin)
+    else fix = { tx: prevX, tz: prevZ, vx: -0.22 * pl.vx, vz: -0.22 * pl.vz };
+    if (fix) {
+      phys.setPlanar({ dx: fix.tx - nx, dz: fix.tz - nz, vx: fix.vx, vz: fix.vz, w: pl.w * 0.5 });
+      phys.getPose(physPose);
+      nx = physPose.x; nz = physPose.z;
+      g = canStand(nx, nz) || here;
+    }
+  }
+  Object.assign(carState, { x: physPose.x, y: physPose.y, z: physPose.z, heading: physPose.heading, speed: physPose.speed, lat: physPose.lat, yaw: physPose.yawRate, vy: physPose.vy, pitch: physPose.pitch, grounded: physPose.grounded, gear: physPose.gear, rpm: Math.max(0.14, Math.min(1, physPose.rpm)) });
+  carSeg = g && g.road ? g.seg : null; carSegX = carState.x; carSegZ = carState.z;
+
+  // Araçlarla çarpışma (carpisma.js düzlemsel darbe): sonucu fizik gövdesine geri yaz
+  const bx = carState.x, bz = carState.z;
+  const hit = crash.player(carState, spec, (x, z) => hitsAt(x, z));
+  crash.step(dt);
+  let tramPush = false;
+  trams.nearCars(carState.x, carState.z, 24, (p, h, len) => {
+    const dx = carState.x - p.x, dz = carState.z - p.z, sx = Math.sin(h), sz = Math.cos(h);
+    const f = dx * sx + dz * sz, l = dx * sz - dz * sx;
+    if (Math.abs(p.y - carState.y) < 4 && Math.abs(f) < len / 2 + 1.6 && Math.abs(l) < 2.3) {
+      const push = (2.3 - Math.abs(l)) * Math.sign(l || 1);
+      carState.x += sz * push; carState.z -= sx * push;
+      carState.speed *= 0.9; tramPush = true;
+    }
+  });
+  if (hit || tramPush) {
+    const vx = fx * carState.speed + rx * carState.lat, vz = fz * carState.speed + rz * carState.lat;
+    phys.setPlanar({ dx: carState.x - bx, dz: carState.z - bz, vx, vz, w: carState.yaw });
+    phys.getPose(physPose);
+    Object.assign(carState, { x: physPose.x, z: physPose.z, speed: physPose.speed, lat: physPose.lat, yaw: physPose.yawRate });
+  }
+  if (g && !g.water && physPose.grounded) { lastGood.x = carState.x; lastGood.y = carState.y; lastGood.z = carState.z; }
+  physOk = true;
+
+  if (import.meta.env.DEV) window.__yt?.afterCar?.(dt);
+
+  const tod = TODS[todIndex];
+  const headPow = headlightOverride === true ? 1.3 : headlightOverride === false ? 0 : tod.head;
+  const av = Math.abs(carState.speed);
+  // görsel: tekerlek yönlendirme açısı gerçek (pivot = açı × 0,5 olduğu için ×2); gövde yalpası fizikten geldiği için sahte yalpa kapalı
+  playerCar.updateVisuals(carState.speed, physPose.steer * 2, physPose.braking && av > 0.5, handbrake && !locked, headPow, dt, 0, 0);
+  audio.updateEngine(true, carState.speed, Boolean(up || (down && carState.speed < 0.5)), (physPose.slip > 0.12 && av > 6) || physPose.wheelSlip > 0.25, carState.rpm, spec.ev);
+  checkPortals(dt);
+  physSync = { spec: playerCar.spec, x: carState.x, z: carState.z, h: carState.heading, v: carState.speed };
+}
+
+function stepCarArcade(dt) {
   const spec = playerCar.spec || specOf('taxi');
   const locked = Boolean(boarding);
   const up = !locked && (keys.KeyW || keys.ArrowUp);
@@ -854,6 +972,12 @@ function stepFreeCam(dt) {
 
 const carTilt = { p: 0, r: 0 };
 function placeCar(dt = 0.016) {
+  if (PHYSICS && physOk && !physMovedOutside()) { // fizik pozu: gerçek yunuslama ve yalpa (ara değerlenmiş)
+    playerCar.root.position.set(physPose.x, physPose.y, physPose.z);
+    playerCar.root.quaternion.set(physPose.qx, physPose.qy, physPose.qz, physPose.qw);
+    carTilt.p = physPose.pitch; carTilt.r = physPose.roll;
+    return;
+  }
   playerCar.root.position.set(carState.x, carState.y, carState.z);
   const fx = Math.sin(carState.heading), fz = Math.cos(carState.heading);
   const at = (a, b) => { const g = world.groundAt(carState.x + fx * a + fz * b, carState.z + fz * a - fx * b, carState.y, carSeg); return g && Math.abs(g.y - carState.y) < 1.2 ? g.y : carState.y; };
@@ -1189,7 +1313,7 @@ function frame(now) {
           mode,
           camYaw,
           vehName: playerCar.type ? CATALOG[playerCar.type].name : '',
-          gear: playerCar.spec?.ev ? 'E' : carState.speed < -0.5 ? 'R' : Math.abs(carState.speed) < 0.3 ? 'N' : String(carState.gear),
+          gear: playerCar.spec?.ev ? 'E' : carState.gear < 0 || carState.speed < -0.5 ? 'R' : Math.abs(carState.speed) < 0.3 ? 'N' : String(carState.gear),
           rpm: carState.rpm,
         },
         world,
