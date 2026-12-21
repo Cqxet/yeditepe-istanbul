@@ -91,3 +91,76 @@ test('negatif ya da geçersiz kare süresi fizik saatini durdurmaz', () => {
   assert.doesNotThrow(() => { ph.advance(-0.004); ph.advance(NaN); ph.advance(1 / 60); });
   assert.equal(ph.halted, false);
 });
+
+// ---------- Zemin ve çarpışma kenar durumları (canlı sitede bildirilen: sekmede kontrolden çıkma, zeminden fırlama) ----------
+import { resolveBlock } from '../src/physics/collide.js';
+
+function watch(ph, groundFn, keys, t, frame = 1 / 240, each) {
+  ph.setKeys(keys);
+  const p = {}, m = { vz: 0, w: 0, above: -Infinity, below: Infinity, p };
+  for (let i = 0, n = Math.round(t / frame); i < n; i++) {
+    const prev = ph.getPose({});
+    ph.advance(frame);
+    assert.equal(ph.halted, false, 'fizik durdu: ' + ph.lastError?.message);
+    ph.getPose(p);
+    if (each) each(prev, p);
+    const b = ph.vehicle.body;
+    m.vz = Math.max(m.vz, Math.abs(b.linearVelocity.z));
+    m.w = Math.max(m.w, Math.hypot(b.angularVelocity.x, b.angularVelocity.y));
+    const g = groundFn(p.x, p.z, p.y + 0.6);
+    if (g) { m.above = Math.max(m.above, p.y - g.y); m.below = Math.min(m.below, p.y - g.y); }
+  }
+  return m;
+}
+const curb = (h) => (x) => ({ y: x > 10 ? h : 0, road: x <= 10, walk: x > 10 });
+const E = Math.PI / 2; // +x yönü
+
+test('kaldırım (15 cm) dik ve açılı geçişte araç zıplamaz, kontrolden çıkmaz', () => {
+  for (const [h, sp] of [[E, 15], [E - 0.5, 20]]) {
+    const g = curb(0.15), ph = setup(specOf('leon'), g, { x: 0, y: 0, z: 0, heading: h, speed: sp });
+    const m = watch(ph, g, { up: true }, 4);
+    assert.ok(m.vz < 2.5 && m.w < 2.5, `düşey hız ${m.vz.toFixed(2)} m/s, yalpa/yunuslama ${m.w.toFixed(2)} rad/s`);
+    assert.ok(m.above < 0.35, `zeminden ${m.above.toFixed(2)} m yükseldi`);
+    assert.ok(m.p.x > 40, 'kaldırıma çıkıp ilerlemeli');
+  }
+});
+
+test('tırmanılamaz basamak (0,5 m ve 1,2 m) aracı fırlatmaz', () => {
+  for (const h of [0.5, 1.2]) {
+    const g = curb(h), ph = setup(specOf('leon'), g, { x: 0, y: 0, z: 0, heading: E, speed: 10 });
+    const m = watch(ph, g, { up: true }, 4);
+    assert.ok(m.vz < 1.5 && m.w < 1.5, `${h} m basamak: düşey hız ${m.vz.toFixed(2)} m/s, yalpa/yunuslama ${m.w.toFixed(2)} rad/s`);
+    assert.ok(m.p.y < h + 0.3, `${h} m basamak: gövde ${m.p.y.toFixed(2)} m'ye fırladı`);
+  }
+});
+
+test('zemin verisi olmayan noktada araç düşmez', () => {
+  const g = (x) => (x > 6 && x < 9 ? null : { y: 0, road: true }), ph = setup(specOf('egea'), g, { x: 0, y: 0, z: 0, heading: E, speed: 15 });
+  const m = watch(ph, g, { up: true }, 3);
+  assert.ok(m.below > -0.2 && m.vz < 1, `zemine göre en alçak ${m.below.toFixed(2)} m, düşey hız ${m.vz.toFixed(2)}`);
+});
+
+test('köprü rampasından tabliyeye geçişte araç katmanında kalır', () => {
+  const g = (x, z, yh) => { const r = Math.min(6, Math.max(0, (x - 5) * 0.12)); return Math.abs(z) < 6 && yh >= r - 0.8 ? { y: r, road: true } : { y: 0, road: true }; };
+  const ph = setup(specOf('leon'), g, { x: 0, y: 0, z: 0, heading: E, speed: 15 });
+  const m = watch(ph, g, { up: true }, 6);
+  assert.ok(Math.abs(m.p.y - 6) < 0.3 && m.vz < 4, `tabliyede olmalı: y ${m.p.y.toFixed(2)}, düşey hız ${m.vz.toFixed(2)}`);
+});
+
+test('duvara çarpma (oyunun kare sonu çarpışma çözümüyle): seker ama fırlamaz, savrulmaz, duvarı geçmez', () => {
+  const spec = specOf('leon'), hl = spec.L / 2, hw = spec.W / 2;
+  for (const [h, sp] of [[E, 20], [E - 0.5, 20]]) {
+    const ph = setup(spec, flat(), { x: 0, y: 0, z: 0, heading: h, speed: sp });
+    const wallX = 25;
+    const hits = (x, z, hd) => [[hl, hw], [hl, -hw], [-hl, hw], [-hl, -hw]].some(([a, b]) => x + Math.sin(hd) * a + Math.cos(hd) * b > wallX);
+    let maxX = -Infinity, contacts = 0;
+    const m = watch(ph, flat(), { up: true }, 5, 1 / 60, (prev, p) => {
+      if (hits(p.x, p.z, p.heading) && resolveBlock(ph, p, prev.x, prev.z, (x, z) => !hits(x, z, p.heading), hits(prev.x, prev.z, p.heading), 1 / 60)) contacts++;
+      maxX = Math.max(maxX, p.x);
+    });
+    assert.ok(contacts > 0, 'duvara değmeli');
+    assert.ok(maxX < wallX, `duvarın içine girdi: x ${maxX.toFixed(2)}`);
+    assert.ok(m.vz < 3 && m.w < 3, `düşey hız ${m.vz.toFixed(2)} m/s, yalpa/yunuslama ${m.w.toFixed(2)} rad/s`);
+    assert.ok(Math.abs(m.p.y) < 0.3, `yerde kalmalı: y ${m.p.y.toFixed(2)}`);
+  }
+});

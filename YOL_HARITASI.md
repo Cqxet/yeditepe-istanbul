@@ -318,6 +318,7 @@ Test noktaları `kaldirim-sisli`, `kaldirim-kadikoy`, `kaldirim-bakirkoy` (+ `-u
 - [x] Testler (`npm test`, 8): E46 0–100 5,34 s (fizik-motoru 5,39), 100–0 37,9 m (36,20), bütün araçlar geçerli, azami hızlar kataloğa ±%12, köprü katmanı, yön/işaret, çarpışma arayüzü, adım süresi (~45 µs, Node).
 - [ ] Tarayıcıda denenmedi (geliştirme ortamında tarayıcı yok): elle sürüş, kaldırım/kavşak basamakları, tünel ağızları, köprü kenarı, çarpışma hissi. `?fizik=0` eski sürüşle karşılaştırır.
 - [ ] Bilinen: çarpışma gerçek 3B temas değil (düzlemsel, kare başına); Togg (elektrikli) içten yanmalı motorla yaklaşık; trafik araçları eski modelde.
+- [x] **Düzeltme (2026-12-21, canlıdan gelen bildirim: sekmede kontrolden çıkma, zeminden fırlama):** lastiğe 0,3 m'den yüksek ani kot sıçraması (duvar, istinat, başka katmandaki yol) verilince yay kuvveti gövdeyi metrelerce fırlatıyordu; böyle sıçrama artık lastik için engel (teker eski kotunda kalır, gerçekten üstündeyse saniyede 0,4 m ile yükselir). Zemin verisi olmayan noktada teker düzlemi sürer (eskiden 50 m aşağı verilip araç gömülüyordu). Oyunun çarpışmasında aracın sürerek çıkabileceği basamak 1,75 m'den 0,35 m'ye indi; yol üstünde yarım saniye takılınca araç basamağın üstüne kaldırılır. Güvenlik ağı: yukarı hız 6 m/s, yalpa/yunuslama hızı 4 rad/s ile sınırlı. 5 yeni test (14/14).
 
 ## Faz 1 — Altyapı: haritanın büyüyebilmesi
 
