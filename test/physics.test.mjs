@@ -85,3 +85,9 @@ test('performans: adım başına süre 240 Hz bütçesinin küçük bir payı (<
   assert.ok(us < 400, `adım ${us.toFixed(0)} µs`);
   console.log(`  adım başına ${us.toFixed(0)} µs (bütçe 4167 µs)`);
 });
+
+test('negatif ya da geçersiz kare süresi fizik saatini durdurmaz', () => {
+  const ph = setup(specOf('egea'));
+  assert.doesNotThrow(() => { ph.advance(-0.004); ph.advance(NaN); ph.advance(1 / 60); });
+  assert.equal(ph.halted, false);
+});

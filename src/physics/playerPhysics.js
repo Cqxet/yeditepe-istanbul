@@ -110,6 +110,8 @@ export function createPlayerPhysics() {
     setKeys(k) { keys.up = !!k.up; keys.down = !!k.down; keys.left = !!k.left; keys.right = !!k.right; keys.handbrake = !!k.handbrake; },
     /** Kare süresi kadar ilerler (sabit adımlar). Döner: atılan adım sayısı. */
     advance(frameDt) {
+      // rAF zaman damgası ilk karede performance.now()'dan önce olabilir: negatif/NaN süre fizik saatini durdurmasın (fizik-motoru 4fe1755'teki düzeltmenin aynısı)
+      frameDt = frameDt > 0 ? frameDt : 0;
       const t0 = typeof performance !== 'undefined' ? performance.now() : 0;
       const r = world.advance(frameDt);
       if (r.steps && typeof performance !== 'undefined') { stepUs = stepUs * 0.95 + ((performance.now() - t0) * 1000 / r.steps) * 0.05; }
