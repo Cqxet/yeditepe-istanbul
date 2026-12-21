@@ -18,6 +18,7 @@ Derleme: `npm run build` (çıktı `dist/`).
 
 - `?surus=mahmutbey` (`sultanahmet`, `levent`, `galata`, `15temmuz`) elle sürüş testini açar; oyun içinde I tuşu da açar. Mavi oklar görevi gösterir. K: tamam, J: burada sorun var, I: sıradaki görev, Shift+I: sıradaki bölge, Y: başa dön, U: paneli gizle. Kayıt: `.shots/surus/`
 - `?net=0` eski yol ağıyla açar (karşılaştırma için)
+- `?sehir=0` fotoğraf tabanlı cephe/meydan malzemesini, yakın 3D cephe detayını ve güçlü temas gölgesini kapatır (önce/sonra ölçümü için)
 - `?dizi=1` çizilen geometrinin işlemci kopyasını tutar (geometri okuyan testler ister)
 
 Başsız testler (Chrome ya da Edge, ek paket yok; `<adres>` çalışan geliştirme sunucusu):
