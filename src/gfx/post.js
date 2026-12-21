@@ -84,7 +84,7 @@ export function createPost(renderer, sky, ocean) {
 
   // ---------- Sahne birleştirme: AO + SSR + hava perspektifi ----------
   const compMat = mk(/* glsl */ `
-    uniform sampler2D tHdr, tAo; uniform float uAoK, uSsr, uFogD, uFogH, uFogFill, uMist; uniform vec4 uPilot;
+    uniform sampler2D tHdr, tAo; uniform float uAoK, uSsr, uFogD, uFogH, uFogFill, uMist; uniform vec4 uPilot; uniform float uCity;
     uniform vec3 uCam; uniform vec3 uFogSun;
     ${SKY_SAMPLE_GLSL}
     ${WAVE_GLSL}
@@ -112,6 +112,7 @@ export function createPost(renderer, sky, ocean) {
         float v = min(ao.x, mix(1.0, ao.y, 0.62));
         // gerçekçi grafik pilotu: yakın AO ve temas gölgeleri daha belirgin (sınırda 10 m'de yumuşak geçiş)
         float pk = clamp(min(min(W.x - uPilot.x, uPilot.z - W.x), min(W.z - uPilot.y, uPilot.w - W.z)) / 10.0, 0.0, 1.0);
+        pk = max(pk, uCity); // pilot şehre yayıldı
         v = mix(v, pow(v, 1.7), pk);
         float lum = dot(col, vec3(0.2126, 0.7152, 0.0722));
         vec3 alb = clamp(col / (lum * 1.6 + 0.05), 0.0, 1.0) * 0.55;
@@ -205,7 +206,7 @@ vec3 N = waterN(w, waterGust(W.xz), -rd), R = reflect(rd, N); R.y = abs(R.y) + 0
       vec3 fc = skyClear(hd) * uFogFill + uFogSun * pow(max(dot(rd, uSkySun), 0.0), 8.0) * 0.06;
       col = mix(col, fc, clamp(f, 0.0, 1.0));
       gl_FragColor = vec4(col, 1.0);
-    }`, { ...sky, ...ocean.wave, tHdr: { value: null }, tAo: { value: null }, uPilot: G.uPilot, uAoK: { value: 1 }, uSsr: { value: 1 }, uFogD: { value: 1e-4 }, uFogH: { value: 260 }, uFogFill: { value: 1 }, uMist: { value: 0 }, uCam: { value: new THREE.Vector3() }, uFogSun: { value: new THREE.Color() } });
+    }`, { ...sky, ...ocean.wave, tHdr: { value: null }, tAo: { value: null }, uPilot: G.uPilot, uCity: G.uCity, uAoK: { value: 1 }, uSsr: { value: 1 }, uFogD: { value: 1e-4 }, uFogH: { value: 260 }, uFogFill: { value: 1 }, uMist: { value: 0 }, uCam: { value: new THREE.Vector3() }, uFogSun: { value: new THREE.Color() } });
 
   // ---------- Bloom ----------
   const down = mk(/* glsl */ `

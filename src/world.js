@@ -6,7 +6,7 @@ import { CATALOG, pickType, boatModels } from './vehicleModels.js';
 import { vehicleGeometries } from './vehicles.js';
 import { createFarCity } from './farCity.js';
 import { createSquareKit, fillOpenAreas, themeAt, SQUARE_ZONES, zoneAt } from './squares.js';
-import { G, facadeMaterial, roadMaterial, lineMaterial, shoulderMaterial, signalLensMaterial, paverMaterial, terrainMaterial, roofMaterial, masonryMaterial } from './gfx/materials.js';
+import { G, CITY_PBR, facadeMaterial, roadMaterial, lineMaterial, shoulderMaterial, signalLensMaterial, paverMaterial, terrainMaterial, roofMaterial, masonryMaterial } from './gfx/materials.js';
 import { META, isLink, roadsHash, applyNet, section, saneLanes, unpackJunc, parseTurns, T_LEFT, T_RIGHT, T_THROUGH, T_SLIGHT_L, T_SLIGHT_R, signalEntry, signalAxis, signalShift } from './roadnet.js';
 
 const TILE = 500;
@@ -292,9 +292,10 @@ export function createWorld(scene, textures, waterMat, treeKit) {
   // Parça küçüldükçe gölge azalır ama çizim çağrısı artar: 250 m dengeli (en fazla 36)
   const BALC_CELL = 250;
   const Q_WORLD = {
-    high: { balcR: Infinity, balcShadowR: 200, parkR: Infinity, lampDd: 2, sqDd: 1, roofDd: 1 },
-    medium: { balcR: 280, balcShadowR: 0, parkR: 480, lampDd: 1, sqDd: 1, roofDd: 1 },
-    low: { balcR: 160, balcShadowR: 0, parkR: 300, lampDd: 1, sqDd: 0, roofDd: 0 },
+    // facR: 3D cephe detayının kurulup göründüğü yarıçap (m), facShadowR: gölge düşürdüğü yarıçap (Ortaköy pilotunun şehre yayılması)
+    high: { balcR: Infinity, balcShadowR: 200, parkR: Infinity, lampDd: 2, sqDd: 1, roofDd: 1, facR: 180, facShadowR: 80 },
+    medium: { balcR: 280, balcShadowR: 0, parkR: 480, lampDd: 1, sqDd: 1, roofDd: 1, facR: 120, facShadowR: 0 },
+    low: { balcR: 160, balcShadowR: 0, parkR: 300, lampDd: 1, sqDd: 0, roofDd: 0, facR: 0, facShadowR: 0 },
   };
   let quality = 'high';
   let lastPos = [0, 0];
@@ -315,6 +316,7 @@ export function createWorld(scene, textures, waterMat, treeKit) {
           m.castShadow = m.visible && dist < cfg.balcShadowR;
         }
       }
+      if (t.facCells && dd <= 1) updateFacadeCells(t, x, z, cfg);
       if (t.parkMesh) {
         const pVis = cfg.parkR === Infinity || Math.hypot(t.ox + TILE / 2 - x, t.oz + TILE / 2 - z) < cfg.parkR;
         for (const pair of Object.values(t.parkMesh)) { pair[0].visible = pVis; pair[1].visible = pVis; }
@@ -1454,7 +1456,11 @@ export function createWorld(scene, textures, waterMat, treeKit) {
           w(y - 5, y, -1.6, -0.0005);
           w(y, y + gh, 0.0005, 0.9995);
           if (floors) w(y + gh, top, 1.0005, 1 + floors - 0.0005);
-          if (outward && pilotB) facadeDetails(fd, sg, { ax, az, bx, bz, len, cols, u0, y, gh, fh, floors, st, seed, top, wallC });
+          if (outward && (pilotB || CITY_PBR) && st !== 2 && st !== 4 && len >= 1.2) {
+            const e = { ax, az, bx, bz, len, cols, u0, y, gh, fh, floors, st, seed, top, wallC };
+            if (CITY_PBR) addFacadeEdge(d, e); // şehir geneli: oyuncuya yakın hücrelerde sonradan kurulur
+            else facadeDetails(fd, sg, e);
+          }
           // balkonlar: gölgelendiricideki "mod(kolon+tohum,4)==1" ile aynı kolonlar (klasik ve 70'ler apartman)
           if (outward && (st === 1 || st === 6) && floors >= 2 && cols >= 2 && len > 6.4 && d.balc.length < 2600) {
             for (let c = 0; c < cols; c++) {
@@ -1700,6 +1706,74 @@ export function createWorld(scene, textures, waterMat, treeKit) {
   }
   const signUV = (k) => { const c = k % 2, r = Math.floor(k / 2); return [c * 0.5, 1 - (r + 1) / 8, c * 0.5 + 0.5, 1 - r / 8]; };
   const cTrimStone = C(0xcfc5b2), cTrimDark = C(0x5a4636), cSignBody = C(0x26272a);
+  // ---------- Pilotun şehre yayılması: yakın 3D cephe detayı ----------
+  // Bütün şehirde kurmak karo başına 1–2 milyon üçgen eder; bu yüzden kenarlar 100 m'lik hücrelere ayrılıp yalnızca oyuncuya
+  // yakın hücreler (kaliteye göre 120–180 m) zaman dilimli olarak kurulur, uzaklaşınca bırakılır. Gölgeyi en yakın hücreler düşürür.
+  const FAC_CELL = 100, FAC_HALF = FAC_CELL * 0.7072; // hücre merkezinden köşeye
+  const facQueue = new Set(); // kurulmayı bekleyen hücreler
+  let facJob = null;
+  function addFacadeEdge(d, e) {
+    const cx = Math.floor((e.ax + e.bx) / 2 / FAC_CELL), cz = Math.floor((e.az + e.bz) / 2 / FAC_CELL), k = cx + '_' + cz;
+    d.facCells ||= new Map();
+    let c = d.facCells.get(k);
+    if (!c) d.facCells.set(k, (c = { tile: d, x: (cx + 0.5) * FAC_CELL, z: (cz + 0.5) * FAC_CELL, edges: [], group: null, det: null }));
+    c.edges.push(e);
+  }
+  function dropFacadeCell(c) {
+    facQueue.delete(c);
+    if (!c.group) return;
+    c.tile.group.remove(c.group);
+    c.group.traverse((o) => { if (o.geometry) o.geometry.dispose(); });
+    c.group = c.det = null;
+  }
+  function dropFacadeCells(t) { if (t.facCells) for (const c of t.facCells.values()) dropFacadeCell(c); }
+  function updateFacadeCells(t, x, z, cfg) {
+    for (const c of t.facCells.values()) {
+      const dist = Math.hypot(c.x - x, c.z - z) - FAC_HALF;
+      if (dist > cfg.facR + 60) { if (c.group || facQueue.has(c)) dropFacadeCell(c); continue; }
+      if (!c.group) { if (dist < cfg.facR && !c.empty) facQueue.add(c); continue; }
+      c.group.visible = dist < cfg.facR;
+      if (c.det) {
+        const bs = c.det.geometry.boundingSphere, sd = bs ? Math.hypot(bs.center.x - x, bs.center.z - z) - bs.radius : dist;
+        c.det.castShadow = c.group.visible && sd < cfg.facShadowR;
+      }
+    }
+  }
+  // En yakın bekleyen hücreyi zaman dilimli kurar (updateTiles içinden, karo kurulumu boştayken ya da yalnız uzak karolar bekliyorken)
+  function nextFacadeJob() {
+    let best = null, bd = Infinity;
+    const [x, z] = lastPos;
+    for (const c of facQueue) {
+      if (loaded.get(c.tile.key) !== c.tile || !c.tile.done) { facQueue.delete(c); continue; }
+      const dd = Math.hypot(c.x - x, c.z - z);
+      if (dd < bd) { bd = dd; best = c; }
+    }
+    if (!best) return null;
+    facQueue.delete(best);
+    return buildFacadeCell(best);
+  }
+  function* buildFacadeCell(c) {
+    const fd = new Buf(false), sg = new Buf();
+    for (let i = 0; i < c.edges.length; i++) {
+      facadeDetails(fd, sg, c.edges[i]);
+      if ((i & 15) === 15 && over()) {
+        yield;
+        if (loaded.get(c.tile.key) !== c.tile) return; // karo bu arada silindi
+      }
+    }
+    const det = fd.mesh(facadeDetMat, false), sgm = sg.i.length ? sg.mesh(getSignMat(), false) : null;
+    const grp = new THREE.Group();
+    grp.matrixAutoUpdate = false;
+    for (const m of [det, sgm]) if (m) { m.matrixAutoUpdate = false; m.updateMatrix(); grp.add(m); }
+    if (sgm) sgm.userData.signs = true;
+    if (!grp.children.length) { c.empty = true; return; }
+    releaseArrays(grp); // sınır küresi hesaplanır, kopya ekran kartına gidince bırakılır
+    c.group = grp; c.det = det;
+    c.tile.group.add(grp);
+    guard(grp);
+    updateFacadeCells(c.tile, lastPos[0], lastPos[1], Q_WORLD[quality]);
+  }
+
   // Bir dış duvar kenarı için 3D cephe detayları
   function facadeDetails(fd, sg, e) {
     const { ax, az, bx, bz, len, cols, u0, y, gh, fh, floors, st, seed, top, wallC } = e;
@@ -2434,6 +2508,7 @@ export function createWorld(scene, textures, waterMat, treeKit) {
     if (d.treeHi) { d.treeHi.visible = dd <= 0; d.treeLo.visible = dd > 0; }
     if (d.sqProps) d.sqProps.visible = dd <= cfg.sqDd;
     if (d.roofDet) d.roofDet.visible = dd <= cfg.roofDd;
+    if (dd > 1 || !cfg.facR) dropFacadeCells(d);
     if (d.balcMeshes) for (const m of d.balcMeshes) m.visible = dd <= 1;
     const sh = dd <= 1;
     d.group.traverse((o) => { if (o.userData.cast) o.castShadow = sh; });
@@ -2450,6 +2525,7 @@ export function createWorld(scene, textures, waterMat, treeKit) {
   function removeTile(key) {
     const t = loaded.get(key);
     if (!t) return;
+    dropFacadeCells(t);
     scene.remove(t.group);
     t.group.traverse((o) => {
       if (o.isInstancedMesh) o.dispose();
@@ -2510,6 +2586,17 @@ export function createWorld(scene, textures, waterMat, treeKit) {
     const t0 = performance.now();
     sliceEnd = t0 + budgetMs;
     while (performance.now() - t0 < budgetMs) {
+      // yakın cephe detayı: kurulacak karo yoksa ya da bekleyenler uzaksa önce o (oyuncunun gözünün önündeki eksik daha belirgin)
+      if (!building && (facJob || facQueue.size) && (!queue.length || Math.min(...queue.map((q) => Math.max(Math.abs(q.tx - ctx), Math.abs(q.tz - ctz)))) > 1)) {
+        if (!facJob) facJob = nextFacadeJob();
+        if (facJob) {
+          const s0 = performance.now();
+          if (facJob.next().done) facJob = null;
+          const sm = performance.now() - s0;
+          if (sm > 6 && stepLog.length < 2000) stepLog.push(['cephe-detay', +sm.toFixed(1)]);
+          continue;
+        }
+      }
       if (!building) {
         if (!queue.length) break;
         queue.sort((a, b) => (a.tx - ctx) ** 2 + (a.tz - ctz) ** 2 - (b.tx - ctx) ** 2 - (b.tz - ctz) ** 2);
@@ -3348,7 +3435,7 @@ export function createWorld(scene, textures, waterMat, treeKit) {
     setWarmup(r, cam) { warmR = r; warmCam = cam; },
     stepLog,
     contextRestored, keepsArrays: KEEP_ARRAYS,
-    isPending: () => Boolean(building || queue.length || loading.size),
+    isPending: () => Boolean(building || queue.length || loading.size || facJob || facQueue.size),
     setQuality(q) {
       quality = Q_WORLD[q] ? q : 'high';
       for (const t of loaded.values()) if (t.done) applyLOD(t);

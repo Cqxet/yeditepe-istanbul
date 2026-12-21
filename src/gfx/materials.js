@@ -5,6 +5,8 @@ import { SIGNAL, SIGNAL_T } from '../roadnet.js';
 // Sahte oda (interior mapping) ve yıpranma fikirleri Earth Online rooms.wgsl / weathering.wgsl / facade_age.wgsl'den
 // (Apache-2.0, (c) 2026 Duola) sadeleştirilerek GLSL'e uyarlandı.
 
+export const CITY_PBR = !(import.meta.env.DEV && new URLSearchParams(location.search).get('sehir') === '0');
+
 export const G = {
   uLampMap: { value: null },
   uLampC: { value: new THREE.Vector3(0, 0, 1024) },
@@ -30,6 +32,9 @@ export const G = {
   // pilot cephe malzemeleri (5 katman): 0 boyalı sıva, 1 eski sıva, 2 kesme taş, 3 beton, 4 tuğla
   uPilotWallA: { value: null },
   uPilotWallN: { value: null },
+  // Ortaköy pilotunun şehre yayılması: fotoğraf tabanlı cephe ve meydan taşı, bina dibi AO, güçlü temas gölgesi her yerde.
+  // 1 = açık. Geliştirmede ?sehir=0 ile kapatılıp aynı derlemede önce/sonra karşılaştırılabilir (Ortaköy pilotu ayrıca ?pilot=0).
+  uCity: { value: CITY_PBR ? 1 : 0 },
 };
 // Poly Haven (CC0): katman sırası ve gerçek boyutu (m)
 export const PILOT_WALLS = [
@@ -39,7 +44,7 @@ export const PILOT_WALLS = [
 // Pilot bölgesinde taş döşeme: Poly Haven "cobblestone_square" (Rob Tuytel, CC0), 1 m × 1 m.
 // Tekrar belli olmasın diye iki yönde (0° ve 90°) örneklenip düşük frekanslı gürültüyle karıştırılır.
 const PILOT_PAVE = /* glsl */ `
-  uniform sampler2D uPaveA, uPaveNRA; uniform vec4 uPilot;
+  uniform sampler2D uPaveA, uPaveNRA; uniform vec4 uPilot; uniform float uCity;
   float pilotIn(vec2 p) { return step(uPilot.x, p.x) * step(p.x, uPilot.z) * step(uPilot.y, p.y) * step(p.y, uPilot.w); }
   void pilotPave(vec2 p, out vec3 alb, out vec3 nW, out float rough, out float ao) {
     vec2 u1 = p, u2 = vec2(p.y, -p.x) + vec2(0.37, 0.61);
@@ -378,7 +383,7 @@ export function signalLensMaterial(kind) {
 export function paverMaterial(mat, key) {
   return chain(mat, (s) => {
     worldVary(s);
-    for (const k of ['uPaveA', 'uPaveNRA', 'uPilot']) s.uniforms[k] = G[k];
+    for (const k of ['uPaveA', 'uPaveNRA', 'uPilot', 'uCity']) s.uniforms[k] = G[k];
     // kaldırım: aRd (world.js buildRoads) = (yol boyunca m, bordürden uzaklık m, 1, yol sınıfı); 0 ise eski dünya eksenli doku
     s.vertexShader = s.vertexShader
       .replace('#include <common>', '#include <common>\nattribute vec4 aRd; varying vec4 vRd;')
@@ -436,7 +441,7 @@ export function terrainMaterial(mat) {
   return chain(mat, (s) => {
     worldVary(s);
     s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nattribute float aPave; varying float vPave;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvPave = aPave;');
-    for (const k of ['uPaveA', 'uPaveNRA', 'uPilot']) s.uniforms[k] = G[k];
+    for (const k of ['uPaveA', 'uPaveNRA', 'uPilot', 'uCity']) s.uniforms[k] = G[k];
     s.fragmentShader = s.fragmentShader.replace('#include <common>', '#include <common>\nvarying float vPave;')
       .replace('void main() {', `${PILOT_PAVE}\nfloat pz = 0.0; vec3 pA, pN; float pR, pAO;\nvoid main() {`);
     s.fragmentShader = s.fragmentShader
@@ -464,7 +469,8 @@ export function terrainMaterial(mat) {
           vec2 bd = abs(fract(tp / 9.6) - 0.5); st *= mix(1.0, 0.62, step(0.458, max(bd.x, bd.y)));
           diffuseColor.rgb = mix(diffuseColor.rgb, st * (1.0 - 0.5 * jt * pk), pv);
           // pilot bölgesi: fotoğraf tabanlı taş
-          pz = pilotIn(tp) * pv;
+          // şehir geneli: yakında fotoğraf tabanlı taş, uzakta prosedürel taşa yumuşak geçiş (uzak tekrar görünmesin)
+          pz = max(pilotIn(tp), uCity * (1.0 - smoothstep(140.0, 260.0, tD))) * pv;
           if (pz > 0.0) { pilotPave(tp, pA, pN, pR, pAO); diffuseColor.rgb = mix(diffuseColor.rgb, pA * mix(1.0, pAO, 0.75), pz); }
         }
         if (yd > 0.01) {
@@ -522,7 +528,7 @@ export function masonryMaterial(mat, bw = 0, bh = 0, mott = 1, band = 0) {
 // uv: x bölme (kolon) koordinatı, y kat koordinatı (0..1 zemin kat). aF: tohum, stil, kolon genişliği (m), kat sayısı
 const FACADE_PARS = /* glsl */ `
   precision highp sampler2DArray;
-  uniform sampler2DArray uPilotWallA, uPilotWallN; uniform vec4 uPilot;
+  uniform sampler2DArray uPilotWallA, uPilotWallN; uniform vec4 uPilot; uniform float uCity;
   float pilotInF(vec2 p) { return step(uPilot.x, p.x) * step(p.x, uPilot.z) * step(uPilot.y, p.y) * step(p.y, uPilot.w); }
   // vF bina başına sabittir: enterpolasyon hatası hash'lerde büyüyüp piksel piksel farklı stil seçtiriyordu (karıncalanma)
   varying vec2 vFuv; flat varying vec4 vF; varying vec3 vGW; varying vec3 vGN;
@@ -601,7 +607,8 @@ const FACADE_MAIN = /* glsl */ `
   float bh = gh(vec2(seed * 91.7, 3.1)), bh2 = gh(vec2(seed * 37.3, 8.2)), bh3 = gh(vec2(seed * 53.9, 1.4));
   // pilot bölgesi: dükkân kararı JS'teki 3D tabelalarla birebir aynı olsun diye tam sayı formülü (world.js pilotBh3)
   float seedI = floor(seed * 256.0);
-  if (pilotInF(vGW.xz) > 0.5) bh3 = fract((seedI * 7.0 + 0.5) / 13.0);
+  bool pilotW = uCity > 0.5 || pilotInF(vGW.xz) > 0.5; // şehir geneli ya da Ortaköy pilotu
+  if (pilotW) bh3 = fract((seedI * 7.0 + 0.5) / 13.0);
 
   // ---- duvar malzemesi (wall-albedo katmanları: 0..2 tuğla, 3..5 sıva, 6..7 beton) ----
   float layer = 4.0;
@@ -626,7 +633,6 @@ const FACADE_MAIN = /* glsl */ `
 
   // ---- gerçekçi grafik pilotu: fotoğraf tabanlı cephe malzemesi (Poly Haven, CC0) ----
   // eski katman → pilot katmanı: tuğla → tuğla, kaba sıva → eski sıva, sıva → boyalı sıva, beton → beton, taş → kesme taş
-  bool pilotW = pilotInF(vGW.xz) > 0.5;
   if (pilotW) {
     float pl = layer < 2.5 ? 4.0 : layer < 3.5 ? 1.0 : layer < 5.5 ? 0.0 : layer < 6.5 ? 3.0 : 2.0;
     if (style < 0.5 && bh > 0.86) pl = 2.0; // tarihi kâgir binaların bir kısmı çıplak kesme taş
@@ -637,7 +643,8 @@ const FACADE_MAIN = /* glsl */ `
     vec3 pavg = textureLod(uPilotWallA, vec3(0.5, 0.5, pl), 12.0).rgb; // malzemenin ortalama rengi (en küçük mip)
     float plum = dot(pa, vec3(0.333)) / max(0.02, dot(pavg, vec3(0.333)));
     // sıva: binanın kendi rengi × fotoğrafın yüzey deseni; taş/beton/tuğla: fotoğrafın rengi, binaya doğru hafif
-    wallC = pl < 1.5 ? tint * mix(1.0, plum, 0.95) : mix(pa, tint * plum, 0.18);
+    // modern mantolama (stil 7) temiz kalsın: sıva deseni yarı şiddette
+    wallC = pl < 1.5 ? tint * mix(1.0, plum, style > 6.5 && style < 7.5 ? 0.5 : 0.95) : mix(pa, tint * plum, 0.18);
     wallC *= mix(1.0, pn.w, 0.85); // AO: derz ve oyuklar
     fNrm = vec3(pn.xy * 2.0 - 1.0, 1.0);
     fRough = pn.z;
@@ -924,7 +931,7 @@ const FACADE_MAIN = /* glsl */ `
 export function facadeMaterial() {
   const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.86, metalness: 0 });
   return chain(mat, (s) => {
-    for (const k of ['uNight', 'uWet', 'uTime', 'uWallA', 'uWallN', 'uSunW', 'uSunC', 'uPilotWallA', 'uPilotWallN', 'uPilot']) s.uniforms[k] = G[k];
+    for (const k of ['uNight', 'uWet', 'uTime', 'uWallA', 'uWallN', 'uSunW', 'uSunC', 'uPilotWallA', 'uPilotWallN', 'uPilot', 'uCity']) s.uniforms[k] = G[k];
     s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nattribute vec4 aF; attribute vec2 fuv; varying vec2 vFuv; flat varying vec4 vF; varying vec3 vGW; varying vec3 vGN;')
       .replace('#include <project_vertex>', '#include <project_vertex>\nvFuv = fuv; vF = aF; vGW = (modelMatrix * vec4(transformed, 1.0)).xyz; vGN = normal;');
     s.fragmentShader = s.fragmentShader

@@ -219,7 +219,7 @@ Amaç: küçük bir bölgede "oyun gibi" görünümden gerçekçiliğe; beğenil
   - Geliştirmede `?pilot=0` pilotu kapatır (karşılaştırma için; simge yapı ve zemin düzlemesi kalır).
 - [x] **Kontrol (12 test noktası, pilot kapalı ↔ açık, `.shots/fark-pilot-kapali-pilot-acik/`):** pilot dışındaki 8 noktada fark yalnızca hareket eden araç, vapur ve kuşlar (%0–0,9 piksel). GPU süresi (120 kare × 3 ortanca, yüksek ayar, 1280×720), kapalı → açık: `ortakoy-meydan` 16,78 → 16,65, `ortakoy-cami` 16,47 → 16,09, `ortakoy-cephe` 18,61 → 18,40, `sultanahmet` 15,74 → 15,81 ms. Yani bu bilgisayarda ölçülebilir maliyet yok. Zayıf laptopta ayrıca denenmeli. Ek ekran kartı belleği ~56 MB (cephe dokuları).
 - [x] **Düzeltme: klasik lambalar gece yanmıyordu** (dal `fix/pilot-fener-isik`): fener camları ayrı parça (`lampOldGlass`) olarak sokak lambası ampul malzemesiyle (`lampBulbMat`) çiziliyor; lamba konumları `d.sqLights` ile lamba haritasına (`lampPos`) ekleniyor → meydan ve rıhtım zemini aydınlanıyor; her fenere hale. Gece kareleri: `.shots/fener/`.
-- [ ] **Karar:** pilot beğenilirse tekniği şehre yayma sırası (önerilen: 1. zemin ve cephe malzemeleri tüm meydanlara, 2. cephe derinliği yakın mesafede her yere, 3. rıhtım eşyaları tüm sahil şeridine, 4. simge camiler tek tek özel model).
+- [x] **Karar (2026-12-21):** kullanıcı "Ortaköy'ü yay" dedi → 0.9m. Önerilen sıra (önerilen: 1. zemin ve cephe malzemeleri tüm meydanlara, 2. cephe derinliği yakın mesafede her yere, 3. rıhtım eşyaları tüm sahil şeridine, 4. simge camiler tek tek özel model).
 - [ ] **İstanbul sokak yoğunluğu:** kavşak trafik ışıkları, İETT otobüs durakları, çöp konteynerleri, kaldırım dubaları, park çalıları ve sahil/meydan detayları.
 - [ ] **Performans kuralı:** tüm yeni geometri karo içi birleştirilmiş (`merged`) / `InstancedMesh` olacak ve 1080p Orta ayarda ≥ 60 FPS korunacak.
 
@@ -300,6 +300,14 @@ Test noktaları `kaldirim-sisli`, `kaldirim-kadikoy`, `kaldirim-bakirkoy` (+ `-u
 
 ---
 
+### 0.9m Ortaköy pilotunu şehre yayma (dal `feat/ortakoy-sehre-yayilim`, 2026-12-21)
+- [x] **Cephe malzemeleri her yerde:** fotoğraf tabanlı sıva/eski sıva/kesme taş/beton/tuğla (0.9e'deki Poly Haven CC0 dokuları, yeni doku yok) bütün binalarda. Modern mantolamada (stil 7) sıva deseni yarı şiddette. Dükkân/pencere tipi kararı her yerde tam sayı formülüyle (3D detayla hizalı).
+- [x] **Meydan taşı:** boş zemin "meydan" olan her yerde fotoğraf tabanlı taş; 140–260 m arasında prosedürel taşa yumuşak geçiş (uzakta doku tekrarı görünmesin). Kaldırımların yola hizalı parkesi aynen kaldı (Ortaköy içinde pilottaki gibi taş).
+- [x] **Işık:** bina dibi ortam gölgelemesi ve dip kiri, güçlendirilmiş yakın AO (`pow 1.7`) ve temas gölgesi (0,62) her yerde.
+- [x] **Yakın 3D cephe detayı** (`world.js` → `addFacadeEdge`, `updateFacadeCells`, `buildFacadeCell`): saçak kornişi, kat silmesi, denizlik, pervaz, alınlık ve okunur tabelalar. Bütün şehirde kurmak yoğun karoda 1–2 milyon üçgen ediyor (tahmin, `-6_-6` en yoğunu), bu yüzden kenarlar 100 m'lik hücrelere ayrılıyor; yalnızca oyuncuya yakın hücreler zaman dilimli kuruluyor (yüksek 180 m, orta 120 m, düşük kapalı), 60 m ötede bırakılıyor. Gölgeyi yüksekte 80 m içi düşürüyor, ortada düşürmüyor. Tahmini ek üçgen: yüksekte 0,4–1,3 milyon, ortada 0,2–0,4 milyon (yoğun semtte).
+- [x] Geliştirmede `?sehir=0` hepsini kapatır (aynı derlemede önce/sonra; Ortaköy pilotu `?pilot=0` ile ayrıca).
+- [ ] **Ölçüm (yapılmadı):** geliştirme ortamında tarayıcı yoktu. RTX 3050'de: `node scripts/test/fps.mjs <adres>/?sehir=0 once` ve `node scripts/test/fps.mjs <adres> sonra` (dönüşümlü iki kez), `bellek.mjs` ile karo kurma süresi ve `uzun-surus.mjs` ile sürüşte takılma (adım günlüğünde `cephe-detay`).
+- [ ] Sırada (öneri): rıhtım eşyaları bütün sahil şeridine, cumba/tente kabartmaları, simge camiler.
 ### 0.9n Araç fiziği: fizik-motoru entegrasyonu (dal `feat/fizik-motoru`, 2026-12-21)
 - [x] `vendor/fizik-motoru/`: physics-core ve vehicle-data, fizik-motoru `phase-10/garage-3d` (`2aa570e`), değiştirilmeden; npm çalışma alanı. Yenileme: `scripts/sync-fizik-motoru.sh`.
 - [x] `src/physics/playerPhysics.js`: 240 Hz sabit adım (`World.advance`), görüntü ara değerlemesi, eksen eşlemesi (fizik z yukarı ↔ oyun y yukarı), dışarıdan taşınmayı (ışınlanma, tünel, yeniden doğma, araç değişimi) algılayıp aracı yeniden yerleştirme.
