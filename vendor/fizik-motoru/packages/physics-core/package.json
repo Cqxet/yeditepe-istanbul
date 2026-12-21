@@ -1,0 +1,13 @@
+{
+  "name": "@ccs/physics-core",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Bağımsız araç fiziği çekirdeği. Tarayıcı, DOM, Three.js veya hazır fizik motoru bağımlılığı yoktur.",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json"
+  }
+}

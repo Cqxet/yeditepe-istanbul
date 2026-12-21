@@ -12,12 +12,24 @@ npm run dev
 
 Derleme: `npm run build` (çıktı `dist/`).
 
+## Araç fiziği
+
+Oyuncu aracı kendi fizik motorumuzla sürülür: [fizik-motoru](https://github.com/Cqxet/fizik-motoru) (gövde, dört süspansiyon,
+Magic Formula lastikler, motor, şanzıman, diferansiyel, fren, ABS/TCS/ESC). Kopyası `vendor/fizik-motoru/` altında, kaynak commit
+`VENDOR.md`'de. Oyun tarafı `src/physics/`: 240 Hz sabit adım ve görüntü ara değerlemesi, köprü/tünel için yüksekliğe duyarlı zemin
+sorgusu, otomatik vites (S ile geri vites), katalogdaki araçların fizik tanımları. Tam veri yalnızca BMW E46 M3 için var; diğer araçlar
+kataloğun kütle, güç, azami hız, tutuş, ölçü ve çekiş bilgisiyle E46'dan türetilir (tahmini). Binalar, duvarlar ve araçlarla çarpışma
+oyunun mevcut kurallarıyla çözülüp gövdeye yazılır. Trafik araçları eski hafif modelde kalır.
+
+Testler (tarayıcı gerekmez, Node 22.18+): `npm test`
+
 ## Sürüş testi ve ölçümler (geliştirme sürümü)
 
 `npm run dev` ile açılan oyunda:
 
 - `?surus=mahmutbey` (`sultanahmet`, `levent`, `galata`, `15temmuz`) elle sürüş testini açar; oyun içinde I tuşu da açar. Mavi oklar görevi gösterir. K: tamam, J: burada sorun var, I: sıradaki görev, Shift+I: sıradaki bölge, Y: başa dön, U: paneli gizle. Kayıt: `.shots/surus/`
 - `?net=0` eski yol ağıyla açar (karşılaştırma için)
+- `?fizik=0` eski (bisiklet modeli) sürüşle açar; varsayılan sürüş fizik-motoru'dur (karşılaştırma için)
 - `?dizi=1` çizilen geometrinin işlemci kopyasını tutar (geometri okuyan testler ister)
 
 Başsız testler (Chrome ya da Edge, ek paket yok; `<adres>` çalışan geliştirme sunucusu):

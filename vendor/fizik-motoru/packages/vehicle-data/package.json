@@ -1,0 +1,16 @@
+{
+  "name": "@ccs/vehicle-data",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Araç ve parça verileri, şemalar ve veri kaynağı (ölçülmüş / kalibre / tahmini) takibi.",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "@ccs/physics-core": "0.0.0"
+  }
+}
